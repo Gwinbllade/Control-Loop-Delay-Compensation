@@ -83,7 +83,10 @@ def frame_errors(run):
         out["e_t"] = out["phi_ref_t"] - out["theta_t"]
         out["e"] = np.hypot(out["e_p"], out["e_t"])
         hfov, vfov = run.cfg("CAMERA_HFOV_DEG", 60.0), run.cfg("CAMERA_VFOV_DEG", 45.0)
-        out["in_fov"] = (out["e_p"].abs() <= hfov / 2) & (out["e_t"].abs() <= vfov / 2)
+        # Без еталону або θ на кадрі (краї прогону) -- невідомо, NaN, а не «поза FOV».
+        valid_e = out["e_p"].notna() & out["e_t"].notna()
+        in_fov = (out["e_p"].abs() <= hfov / 2) & (out["e_t"].abs() <= vfov / 2)
+        out["in_fov"] = in_fov.where(valid_e)
     else:
         out["visible"] = True
 
@@ -100,7 +103,7 @@ def frame_errors(run):
         missed_vis[i] = count
     lost = (missed_vis > max_missed) & out["visible"].to_numpy(bool)
     if has_truth:
-        lost |= out["visible"].to_numpy(bool) & ~out["in_fov"].fillna(True).to_numpy(bool)
+        lost |= out["visible"].to_numpy(bool) & ~out["in_fov"].fillna(True).astype(bool).to_numpy()
     out["lost"] = lost
     return out
 
@@ -284,7 +287,7 @@ def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
         s["center_deg"] = center_deg
         s["center_ratio"] = float((err.loc[valid, "e"] <= center_deg).mean()) if valid.any() else None
         vis = err["visible"] & valid
-        s["fov_ratio"] = float(err.loc[vis, "in_fov"].mean()) if vis.any() else None
+        s["fov_ratio"] = float(err.loc[vis, "in_fov"].astype(float).mean()) if vis.any() else None
         s["pred_err_rms"] = pred_error(run, err)
 
         stops = stop_intervals(err, run.truth)

@@ -129,6 +129,9 @@ class RunLogger:
             self._csv.put("cmds", self._pending_cmds.pop(cmd_id))
 
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         with self._lock:
             for row in self._pending_cmds.values():
                 self._csv.put("cmds", row)

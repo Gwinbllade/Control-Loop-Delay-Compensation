@@ -1,0 +1,792 @@
+"""Графічний інтерфейс: віртуальна сцена і супровід цілі поворотною камерою (PySide6).
+
+Запуск: python gui.py
+
+Ліва панель -- джерело кадрів (реальна камера / симуляція), драйвер серво
+(Serial -- справжні серво, HIL / віртуальні), параметри симуляції, Старт/Стоп.
+Головне поле -- оглядова 3D-сцена з вільної камери (ЛКМ -- орбіта, колесо --
+зум, ПКМ -- зсув), вставка "Кадр камери" -- кадр трекера з накладками.
+
+Конвеєр (tracker.pipeline) працює в окремому потоці; кадри приходять у GUI
+сигналом Qt, оглядова сцена перемальовується таймером (~30 кадр/с).
+"""
+
+import sys
+import threading
+import traceback
+
+import numpy as np
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
+                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+                               QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from tracker import clock, config
+from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
+from tracker.runlog import finish_run_logging, run_config, start_run_logging
+from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
+from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
+                                  OverviewRenderer, estimate_direction)
+
+TITLE = "Віртуальна сцена: супровід цілі поворотною камерою"
+
+SCENARIO_NAMES = {
+    "complex": "Складна 3D-траєкторія",
+    "C1": "C1 — дуга, ω ступенями",
+    "C2": "C2 — гармонічний рух",
+    "C3": "C3 — різка зміна напрямку",
+    "C4": "C4 — рух із зупинками",
+    "C5": "C5 — зникнення цілі",
+}
+RESOLUTIONS = [(640, 480), (800, 600), (1280, 720)]
+MAX_RENDER_WIDTH = 1400  # ширше -- рендеримо менше і масштабуємо
+
+STYLE = """
+QWidget { background: #1c2027; color: #d6dbe3; font-size: 13px; }
+QLabel { background: transparent; }
+QLabel#title { font-size: 18px; font-weight: 600; color: #eef2f7; padding: 4px 2px; }
+QLabel#caption { color: #9aa5b4; font-size: 12px; padding: 2px; }
+QLabel#status { color: #9aa5b4; font-size: 12px; }
+QScrollArea, QWidget#panel { background: #232831; border: none; }
+QGroupBox { background: #232831; border: 1px solid #353c48; border-radius: 8px;
+            margin-top: 14px; padding: 10px 8px 8px 8px; font-weight: 600; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #8fb4ff; }
+QGroupBox:disabled { color: #626b78; }
+QComboBox, QSpinBox, QDoubleSpinBox { background: #2c323d; border: 1px solid #3c4452;
+            border-radius: 5px; padding: 3px 6px; min-height: 20px; }
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: #5d6573; background: #262b33; }
+QComboBox QAbstractItemView { background: #2c323d; selection-background-color: #2f6fe4; }
+QPushButton, QToolButton { background: #2f3642; border: 1px solid #424a59; border-radius: 6px;
+            padding: 6px 10px; }
+QPushButton:hover, QToolButton:hover { background: #38404e; }
+QPushButton:disabled { color: #5d6573; background: #262b33; border-color: #323844; }
+QPushButton#start { background: #2563eb; border-color: #3b82f6; color: white; font-weight: 600; }
+QPushButton#start:disabled { background: #22304a; color: #6b7a96; }
+QPushButton#stop { background: #9f2d2d; border-color: #c24141; color: white; font-weight: 600; }
+QPushButton#stop:disabled { background: #3a2a2a; color: #7d6a6a; border-color: #4a3434; }
+QPushButton#view { background: rgba(20, 24, 31, 190); border: 1px solid rgba(255,255,255,40);
+            color: #e8edf5; padding: 4px 10px; border-radius: 6px; }
+QPushButton#view:hover { background: rgba(37, 99, 235, 210); }
+QRadioButton, QCheckBox { background: transparent; spacing: 7px; }
+QRadioButton::indicator, QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #5c6678;
+            background: #2c323d; }
+QRadioButton::indicator { border-radius: 7px; }
+QCheckBox::indicator { border-radius: 3px; }
+QRadioButton::indicator:checked { border: 1px solid #3b82f6;
+            background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+                        stop:0 #5b9bff, stop:0.45 #3b82f6, stop:0.55 #2c323d, stop:1 #2c323d); }
+QCheckBox::indicator:checked { background: #3b82f6; border-color: #3b82f6; }
+QRadioButton::indicator:disabled, QCheckBox::indicator:disabled { border-color: #3a414c; }
+QRadioButton:disabled, QCheckBox:disabled { color: #5d6573; }
+"""
+
+
+def segment_label(seg):
+    """Мітка фази сценарію (trajectory.py) -> підпис у плашці."""
+    names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка"}
+    if isinstance(seg, str) and seg.startswith("leg"):
+        return f"відрізок {int(seg[3:]) + 1}"
+    return names.get(seg, str(seg))
+
+
+def bgr_to_qimage(img):
+    img = np.ascontiguousarray(img)
+    h, w = img.shape[:2]
+    return QImage(img.data, w, h, 3 * w, QImage.Format.Format_BGR888).copy()
+
+
+def qcolor_bgr(bgr):
+    return QColor(int(bgr[2]), int(bgr[1]), int(bgr[0]))
+
+
+# ---------------------------------------------------------------- конвеєр у потоці
+class PipelineWorker(QObject):
+    """Збирає і крутить TrackingPipeline у фоновому потоці.
+
+    frame_ready(dict) -- стан кожного кадру (кадр з накладками, кути, ціль,
+    стан сцени); status(str) -- повідомлення; finished(str) -- текст помилки
+    або порожній рядок.
+    """
+
+    frame_ready = Signal(object)
+    status = Signal(str)
+    finished = Signal(str)
+
+    def __init__(self, opts, log_dir=None):
+        super().__init__()
+        self.opts = opts
+        self.log_dir = log_dir  # None -- прогін не записується, інакше папка прогонів (runs)
+        self.logger = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="Pipeline", daemon=True)
+        self.pipeline = None
+        self._fps_t, self._fps_n, self.fps = clock.now(), 0, 0.0
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def join(self, timeout=None):
+        self._thread.join(timeout)
+
+    def is_alive(self):
+        return self._thread.is_alive()
+
+    def _run(self):
+        error = ""
+        try:
+            self.status.emit("Запуск…")
+            self.pipeline = build_pipeline(self.opts, log=self.status.emit)
+            if self.log_dir:
+                o = self.opts
+                cfg = run_config(self.pipeline, source=o.source, driver=o.driver,
+                                 scenario=o.scenario if o.source == "sim" else None,
+                                 sim_params=o.sim_params if o.source == "sim" else None, port=o.port,
+                                 camera_index=o.camera_index if o.source == "camera" else None,
+                                 note="gui")
+                self.logger = start_run_logging(self.pipeline, self.log_dir, cfg)
+            if not self._stop.is_set():
+                self.status.emit("Камера їде в домашню позицію…")
+                self.pipeline.home(details="старт")
+                self.status.emit("Працює" + (f" · запис: {self.logger.path}" if self.logger else ""))
+                self.pipeline.run(self._stop, on_frame=self._on_frame)
+        except Exception as exc:
+            traceback.print_exc()
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            p = self.pipeline
+            if p is not None:
+                # Як у main.py: додому (без очікування), закрити лог, драйвер і камеру.
+                for action in (lambda: p.home(wait=False, details="вихід"),
+                               lambda: finish_run_logging(p, self.logger), p.driver.close, p.camera.close):
+                    try:
+                        action()
+                    except Exception:
+                        traceback.print_exc()
+            self.finished.emit(error)
+
+    def _on_frame(self, state):
+        p = self.pipeline
+        truth = state["truth"]
+        payload = dict(state)
+        payload["overlay"] = draw_overlay(state["frame"], state["detection"], state["target"],
+                                          state["pan"], state["tilt"], state["measured"])
+        payload["scene"] = p.camera.scene_state() if hasattr(p.camera, "scene_state") else None
+        # Кут камери для оглядової сцени: виміряний на момент, який показує кадр
+        # (у симуляції -- t_display), інакше зараз.
+        t = truth["t_display"] if truth else clock.now()
+        payload["meas_scene"] = p.driver.angles_at(t)
+        payload["frame_angles"] = ((truth["cam_pan"], truth["cam_tilt"]) if truth
+                                   else (state["measured"] or (state["pan"], state["tilt"])))
+        payload["frame_size"] = (state["frame"].shape[1], state["frame"].shape[0])
+        payload["hfov"] = config.CAMERA_HFOV_DEG
+        self._fps_n += 1
+        now = clock.now()
+        if now - self._fps_t >= 1.0:
+            self.fps = self._fps_n / (now - self._fps_t)
+            self._fps_t, self._fps_n = now, 0
+        payload["fps"] = self.fps
+        self.frame_ready.emit(payload)
+        return True
+
+
+# ---------------------------------------------------------------- вставка "Кадр камери"
+class InsetView(QWidget):
+    """Кадр трекера в синій заокругленій рамці; клік -- збільшити/зменшити."""
+
+    clicked = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._image = None
+        self.enlarged = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Клік — збільшити / зменшити")
+
+    def set_image(self, image):
+        self._image = image
+        self.update()
+
+    def aspect(self):
+        if self._image is None:
+            return 0.75
+        return self._image.height() / max(1, self._image.width())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        cap_h = 22
+        frame_rect = QRectF(1.5, cap_h + 1.5, self.width() - 3, self.height() - cap_h - 3)
+        path = QPainterPath()
+        path.addRoundedRect(frame_rect, 10, 10)
+        p.fillPath(path, QColor(16, 19, 25, 245))
+        if self._image is not None:
+            p.save()
+            p.setClipPath(path)
+            p.drawImage(frame_rect, self._image)
+            p.restore()
+        else:
+            p.setPen(QColor("#8a94a3"))
+            p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, "Немає кадру")
+        p.setPen(QPen(QColor("#3b82f6"), 3))
+        p.drawPath(path)
+        # Підпис-вкладка над рамкою.
+        font = QFont(self.font())
+        font.setPointSizeF(9.5)
+        font.setBold(True)
+        p.setFont(font)
+        text = "Кадр камери" + ("  (клік — зменшити)" if self.enlarged else "")
+        tw = p.fontMetrics().horizontalAdvance(text) + 18
+        tab = QRectF(10, 0, tw, cap_h + 4)
+        tab_path = QPainterPath()
+        tab_path.addRoundedRect(tab, 6, 6)
+        p.fillPath(tab_path, QColor("#3b82f6"))
+        p.setPen(QColor("white"))
+        p.drawText(tab.adjusted(0, 0, 0, -4), Qt.AlignmentFlag.AlignCenter, text)
+        p.end()
+
+
+# ---------------------------------------------------------------- оглядова сцена
+class SceneView(QWidget):
+    """Оглядова 3D-сцена: зображення рендерера + плашки, легенда, кнопки, вставка."""
+
+    view_changed = Signal()
+
+    LEGEND = [(COLOR_TRUE, "Напрям на ціль"), (COLOR_AXIS, "Вісь камери (виміряний кут)"),
+              (COLOR_CMD, "Уставка на MCU (команда)"), (COLOR_EST, "Оцінка фільтра")]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(640, 420)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.orbit = OrbitCamera("back")
+        self._image = None
+        self.time_text = "t = 0.0 с"
+        self.mode_text = "Очікування"
+        self.extra_text = ""
+        self._drag = None
+        self.inset = InsetView(self)
+        self.inset.clicked.connect(self._toggle_inset)
+        self._buttons = []
+        for text, slot in (("Ззаду", lambda: self._preset("back")), ("Зверху", lambda: self._preset("top")),
+                           ("Збоку", lambda: self._preset("side")), ("+", lambda: self._zoom(1 / 1.25)),
+                           ("−", lambda: self._zoom(1.25))):
+            b = QPushButton(text, self)
+            b.setObjectName("view")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(slot)
+            self._buttons.append(b)
+
+    def render_size(self):
+        w, h = self.width(), self.height()
+        if w > MAX_RENDER_WIDTH:
+            h = int(h * MAX_RENDER_WIDTH / w)
+            w = MAX_RENDER_WIDTH
+        return max(w, 16), max(h, 16)
+
+    def set_image(self, image):
+        self._image = image
+        self.update()
+
+    def _preset(self, name):
+        self.orbit.set_preset(name)
+        self.view_changed.emit()
+
+    def _zoom(self, factor):
+        self.orbit.zoom(factor)
+        self.view_changed.emit()
+
+    def _toggle_inset(self):
+        self.inset.enlarged = not self.inset.enlarged
+        self.layout_children()
+        self.inset.update()
+
+    def resizeEvent(self, event):
+        self.layout_children()
+        self.view_changed.emit()
+
+    def layout_children(self):
+        w, h = self.width(), self.height()
+        frac = 0.62 if self.inset.enlarged else 0.33
+        iw = int(w * frac)
+        ih = int(iw * self.inset.aspect()) + 22
+        if ih > h - 70:
+            ih = h - 70
+            iw = int((ih - 22) / self.inset.aspect())
+        self.inset.setGeometry(w - iw - 12, 12, iw, ih)
+        x = 12
+        for b in self._buttons:
+            b.adjustSize()
+            bw = max(b.sizeHint().width(), 36)
+            b.setGeometry(x, h - b.sizeHint().height() - 12, bw, b.sizeHint().height())
+            x += bw + 6
+
+    # ---- миша: ЛКМ -- орбіта, ПКМ -- зсув, колесо -- зум ----
+    def mousePressEvent(self, event):
+        self._drag = (event.button(), event.position())
+
+    def mouseMoveEvent(self, event):
+        if self._drag is None:
+            return
+        button, last = self._drag
+        pos = event.position()
+        dx, dy = pos.x() - last.x(), pos.y() - last.y()
+        if button == Qt.MouseButton.LeftButton:
+            self.orbit.orbit(dx, dy)
+        elif button in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self.orbit.shift(dx, dy)
+        self._drag = (button, pos)
+        self.view_changed.emit()
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120.0
+        self.orbit.zoom(0.88 ** steps)
+        self.view_changed.emit()
+
+    # ---- малювання ----
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._image is not None:
+            p.drawImage(QRectF(0, 0, self.width(), self.height()), self._image)
+        else:
+            p.fillRect(self.rect(), QColor("#20252d"))
+        self._draw_plaque(p)
+        self._draw_legend(p)
+        p.end()
+
+    def _panel(self, p, rect):
+        path = QPainterPath()
+        path.addRoundedRect(rect, 8, 8)
+        p.fillPath(path, QColor(18, 22, 29, 185))
+
+    def _draw_plaque(self, p):
+        big = QFont(self.font())
+        big.setPointSizeF(15)
+        big.setBold(True)
+        small = QFont(self.font())
+        small.setPointSizeF(10)
+        lines = [(big, self.time_text, QColor("white")), (small, self.mode_text, QColor("#cfd8e6"))]
+        if self.extra_text:
+            lines.append((small, self.extra_text, QColor("#9fb0c6")))
+        width = max(_Metrics.width(p, f, t) for f, t, _ in lines) + 28
+        height = sum(_Metrics.height(p, f) for f, _, _ in lines) + 18
+        rect = QRectF(12, 12, width, height)
+        self._panel(p, rect)
+        y = rect.top() + 9
+        for font, text, color in lines:
+            p.setFont(font)
+            p.setPen(color)
+            fh = _Metrics.height(p, font)
+            p.drawText(QRectF(rect.left() + 14, y, width, fh), Qt.AlignmentFlag.AlignVCenter, text)
+            y += fh
+
+    def _draw_legend(self, p):
+        font = QFont(self.font())
+        font.setPointSizeF(9.5)
+        p.setFont(font)
+        fh = _Metrics.height(p, font) + 4
+        tw = max(_Metrics.width(p, font, t) for _, t in self.LEGEND)
+        w, h = tw + 64, fh * len(self.LEGEND) + 14
+        rect = QRectF(self.width() - w - 12, self.height() - h - 12, w, h)
+        self._panel(p, rect)
+        y = rect.top() + 7
+        for color, text in self.LEGEND:
+            p.setPen(QPen(qcolor_bgr(color), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(rect.left() + 14, y + fh / 2), QPointF(rect.left() + 42, y + fh / 2))
+            p.setPen(QColor("#e3e8ef"))
+            p.drawText(QRectF(rect.left() + 52, y, tw + 8, fh), Qt.AlignmentFlag.AlignVCenter, text)
+            y += fh
+
+
+class _Metrics:
+    """Розміри тексту заданим шрифтом (QPainter перемикає шрифт)."""
+
+    @staticmethod
+    def width(p, font, text):
+        p.setFont(font)
+        return p.fontMetrics().horizontalAdvance(text)
+
+    @staticmethod
+    def height(p, font):
+        p.setFont(font)
+        return p.fontMetrics().height()
+
+
+# ---------------------------------------------------------------- головне вікно
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(TITLE)
+        self.resize(1440, 860)
+        self.worker = None
+        self._payload = None
+        self._dirty = True
+        self._run_t0 = None
+
+        self.scene = Scene()
+        self.renderer = Renderer(self.scene.ground)
+        self.overview = OverviewRenderer(self.scene, self.renderer)
+
+        root = QWidget()
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
+        layout.addWidget(self._build_panel())
+
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        title = QLabel(TITLE)
+        title.setObjectName("title")
+        right.addWidget(title)
+        self.view = SceneView()
+        self.view.view_changed.connect(self._mark_dirty)
+        right.addWidget(self.view, 1)
+        caption = QLabel("Позначки: червона — напрям на ціль (правда сцени); синя — вісь камери за "
+                         "виміряним кутом серво; фіолетова — уставка, надіслана на MCU; зелена — оцінка "
+                         "фільтра (Target предиктора в кутах); синій каркас — поле зору камери трекера; "
+                         "рожева крива — слід цілі. Миша: ЛКМ — обертати, колесо — зум, ПКМ — зсув.")
+        caption.setObjectName("caption")
+        caption.setWordWrap(True)
+        right.addWidget(caption)
+        layout.addLayout(right, 1)
+        self.setCentralWidget(root)
+
+        self._update_enabled()
+        self._refresh_ports()
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(33)
+
+    # ---- ліва панель ----
+    def _build_panel(self):
+        panel = QWidget()
+        panel.setObjectName("panel")
+        v = QVBoxLayout(panel)
+        v.setContentsMargins(8, 4, 8, 8)
+        v.setSpacing(6)
+
+        g = QGroupBox("Джерело відео")
+        f = QFormLayout(g)
+        self.rb_camera = QRadioButton("Реальна камера")
+        self.rb_sim = QRadioButton("Симуляція")
+        self.rb_sim.setChecked(True)
+        self.source_group = QButtonGroup(self)
+        for rb in (self.rb_camera, self.rb_sim):
+            self.source_group.addButton(rb)
+            f.addRow(rb)
+            rb.toggled.connect(self._on_options_changed)
+        self.sp_camera = QSpinBox()
+        self.sp_camera.setRange(0, 9)
+        f.addRow("Індекс камери", self.sp_camera)
+        v.addWidget(g)
+
+        g = QGroupBox("Сервоприводи")
+        f = QFormLayout(g)
+        self.rb_serial = QRadioButton("Serial — справжні серво (HIL)")
+        self.rb_virtual = QRadioButton("Віртуальні серво")
+        self.rb_virtual.setChecked(True)
+        self.driver_group = QButtonGroup(self)
+        for rb in (self.rb_serial, self.rb_virtual):
+            self.driver_group.addButton(rb)
+            f.addRow(rb)
+            rb.toggled.connect(self._on_options_changed)
+        row = QHBoxLayout()
+        self.cb_port = QComboBox()
+        self.cb_port.setEditable(True)
+        self.cb_port.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.bt_ports = QToolButton()
+        self.bt_ports.setText("⟳")
+        self.bt_ports.setToolTip("Оновити список портів")
+        self.bt_ports.clicked.connect(self._refresh_ports)
+        row.addWidget(self.cb_port)
+        row.addWidget(self.bt_ports)
+        f.addRow("COM-порт", row)
+        self.ch_calibrate = QCheckBox("Калібрувати потенціометри при старті")
+        f.addRow(self.ch_calibrate)
+        self.ch_log = QCheckBox("Записувати прогін у runs/ (CSV, docs/METRICS.md)")
+        self.ch_log.setChecked(True)
+        self.ch_log.setToolTip("frames/servo/truth/events/cmds.csv і config.json для analyze.py")
+        f.addRow(self.ch_log)
+        v.addWidget(g)
+
+        g = QGroupBox("Параметри симуляції")
+        self.sim_group = g
+        f = QFormLayout(g)
+        f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.cb_res = QComboBox()
+        for w, h in RESOLUTIONS:
+            self.cb_res.addItem(f"{w}×{h}", (w, h))
+        f.addRow("Роздільність", self.cb_res)
+        self.cb_scenario = QComboBox()
+        for key in settings.SCENARIOS:
+            self.cb_scenario.addItem(SCENARIO_NAMES[key], key)
+        f.addRow("Сценарій", self.cb_scenario)
+        self.sp_speed = self._dspin(0.2, 10.0, settings.DEFAULT_SPEED_M_S, 0.1, " м/с",
+                                    "Середня лінійна швидкість цілі вздовж траєкторії, м/с.\n"
+                                    "Сценарій C1 її не використовує: там кутова швидкість росте "
+                                    "ступенями 10, 20, … 90 °/с.")
+        f.addRow("Швидкість об'єкта", self.sp_speed)
+        self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " м",
+                                       "Середня горизонтальна відстань від установки до цілі")
+        f.addRow("Відстань до цілі", self.sp_distance)
+        self.sp_height = self._dspin(1.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
+                                     "Висота центру траєкторії над землею (камера — на 1.2 м)")
+        f.addRow("Висота траєкторії", self.sp_height)
+        self.sp_hfov = self._dspin(20.0, 100.0, settings.DEFAULT_HFOV_DEG, 1.0, "°",
+                                   "Горизонтальний кут огляду; вертикальний рахується з пропорції кадру")
+        f.addRow("Кут огляду HFOV", self.sp_hfov)
+        self.lb_vfov = QLabel()
+        self.lb_vfov.setObjectName("status")
+        f.addRow(self.lb_vfov)
+        self.sp_size = self._dspin(0.2, 3.0, settings.DEFAULT_TARGET_SIZE_M, 0.1, " м",
+                                   "Розмах цілі-дрона (від пропелера до пропелера)")
+        f.addRow("Розмір цілі", self.sp_size)
+        self.sp_latency = QSpinBox()
+        self.sp_latency.setRange(0, 500)
+        self.sp_latency.setSingleStep(10)
+        self.sp_latency.setSuffix(" мс")
+        self.sp_latency.setValue(int(round(settings.DEFAULT_LATENCY_S * 1000)))
+        self.sp_latency.setToolTip("Імітована затримка камери: кадр показує сцену такою, якою вона "
+                                   "була стільки мілісекунд тому")
+        f.addRow("Латентність камери", self.sp_latency)
+        for w in (self.cb_res, self.cb_scenario):
+            w.currentIndexChanged.connect(self._on_options_changed)
+        for w in (self.sp_speed, self.sp_distance, self.sp_height, self.sp_hfov, self.sp_size):
+            w.valueChanged.connect(self._on_options_changed)
+        v.addWidget(g)
+
+        row = QHBoxLayout()
+        self.bt_start = QPushButton("▶  Старт")
+        self.bt_start.setObjectName("start")
+        self.bt_start.clicked.connect(self.start)
+        self.bt_stop = QPushButton("■  Стоп")
+        self.bt_stop.setObjectName("stop")
+        self.bt_stop.clicked.connect(self.stop)
+        self.bt_stop.setEnabled(False)
+        row.addWidget(self.bt_start)
+        row.addWidget(self.bt_stop)
+        v.addLayout(row)
+        self.lb_status = QLabel("Готово до запуску")
+        self.lb_status.setObjectName("status")
+        self.lb_status.setWordWrap(True)
+        v.addWidget(self.lb_status)
+        v.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(350)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        return scroll
+
+    @staticmethod
+    def _dspin(lo, hi, value, step, suffix, tip):
+        s = QDoubleSpinBox()
+        s.setMinimumWidth(96)
+        s.setRange(lo, hi)
+        s.setSingleStep(step)
+        s.setDecimals(1)
+        s.setSuffix(suffix)
+        s.setValue(value)
+        s.setToolTip(tip)
+        return s
+
+    def _refresh_ports(self):
+        current = self.cb_port.currentText()
+        self.cb_port.clear()
+        try:
+            from serial.tools import list_ports
+            ports = sorted(p.device for p in list_ports.comports())
+        except Exception:
+            ports = []
+        self.cb_port.addItems(ports)
+        if current:
+            self.cb_port.setCurrentText(current)
+
+    def _on_options_changed(self, *_):
+        self._update_enabled()
+        self._mark_dirty()
+
+    def _update_enabled(self):
+        running = self.worker is not None
+        sim = self.rb_sim.isChecked()
+        serial = self.rb_serial.isChecked()
+        for w in (self.rb_camera, self.rb_sim, self.rb_serial, self.rb_virtual):
+            w.setEnabled(not running)
+        self.sp_camera.setEnabled(not running and not sim)
+        self.cb_port.setEnabled(not running and serial)
+        self.bt_ports.setEnabled(not running and serial)
+        self.ch_calibrate.setEnabled(not running and serial)
+        self.ch_log.setEnabled(not running)
+        self.sim_group.setEnabled(not running and sim)
+        self.bt_start.setEnabled(not running)
+        self.bt_stop.setEnabled(running)
+        w, h = self.cb_res.currentData()
+        self.lb_vfov.setText(f"VFOV = {settings.vfov_from_hfov(self.sp_hfov.value(), w, h):.1f}° "
+                             f"— з пропорції кадру {w}×{h}")
+
+    def sim_params(self):
+        w, h = self.cb_res.currentData()
+        return SimParams(width=w, height=h, hfov_deg=self.sp_hfov.value(), distance_m=self.sp_distance.value(),
+                         speed_m_s=self.sp_speed.value(), height_m=self.sp_height.value(),
+                         target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0)
+
+    def mode_text(self):
+        if self.rb_sim.isChecked():
+            src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
+        else:
+            src = f"Реальна камера #{self.sp_camera.value()}"
+        drv = "серво HIL" if self.rb_serial.isChecked() else "віртуальні серво"
+        return f"{src} · {drv}"
+
+    # ---- старт / стоп ----
+    def start(self):
+        if self.worker is not None:
+            return
+        if self.rb_serial.isChecked() and not self.cb_port.currentText().strip():
+            self.lb_status.setText("Вкажіть COM-порт для драйвера Serial.")
+            return
+        opts = PipelineOptions(source="sim" if self.rb_sim.isChecked() else "camera",
+                               driver="serial" if self.rb_serial.isChecked() else "virtual",
+                               port=self.cb_port.currentText().strip() or None,
+                               camera_index=self.sp_camera.value(),
+                               calibrate=self.ch_calibrate.isChecked(),
+                               scenario=self.cb_scenario.currentData(), sim_params=self.sim_params())
+        self.overview.set_target_size(self.sp_size.value())
+        self._payload = None
+        self._run_t0 = None
+        self.view.inset.set_image(None)
+        self.worker = PipelineWorker(opts, log_dir="runs" if self.ch_log.isChecked() else None)
+        self.worker.frame_ready.connect(self._on_frame)
+        self.worker.status.connect(self.lb_status.setText)
+        self.worker.finished.connect(self._on_finished)
+        self._update_enabled()
+        self.worker.start()
+
+    def stop(self):
+        if self.worker is not None:
+            self.lb_status.setText("Зупинка…")
+            self.bt_stop.setEnabled(False)
+            self.worker.stop()
+
+    def _on_finished(self, error):
+        saved = None
+        if self.worker is not None:
+            self.worker.join(2.0)
+            saved = self.worker.logger.path if self.worker.logger else None
+        self.worker = None
+        text = f"Помилка: {error}" if error else "Зупинено"
+        if saved:
+            text += f". Прогін: {saved} (python analyze.py run {saved} --plot)"
+        self.lb_status.setText(text)
+        self._update_enabled()
+        self._mark_dirty()
+
+    def closeEvent(self, event):
+        if self.worker is not None:
+            self.worker.stop()
+            self.worker.join(3.0)
+        super().closeEvent(event)
+
+    # ---- оновлення сцени ----
+    def _on_frame(self, payload):
+        self._payload = payload
+        self._dirty = True
+
+    def _mark_dirty(self):
+        self._dirty = True
+
+    def _tick(self):
+        if not self._dirty:
+            return
+        self._dirty = False
+        state, payload = self._scene_state()
+        w, h = self.view.render_size()
+        img = self.overview.render(self.view.orbit, w, h, state)
+        self.view.set_image(bgr_to_qimage(img))
+        if payload is not None:
+            self.view.inset.set_image(bgr_to_qimage(payload["overlay"]))
+            self.view.layout_children()
+
+    def _scene_state(self):
+        """Стан для оглядової сцени: з останнього кадру конвеєра або попередній перегляд."""
+        payload = self._payload if self.worker is not None else None
+        self.view.mode_text = self.mode_text()
+        if payload is None:
+            return self._preview_state(), None
+
+        scene = payload["scene"]
+        w, h = payload["frame_size"]
+        state = {"cmd": (payload["pan"], payload["tilt"]), "meas": payload["meas_scene"],
+                 "hfov": payload["hfov"], "aspect": h / w}
+        if payload["target"] is not None:
+            state["est_dir"] = estimate_direction((payload["target"].x, payload["target"].y),
+                                                  payload["frame_angles"], w, h, payload["hfov"])
+        if scene is not None:
+            state.update(target_pos=scene["target_pos"], visible=scene["visible"], trail=scene["trail"])
+            t = scene["t_scen"]
+            seg = scene["segment"]
+            if isinstance(seg, (int, float)):
+                extra = f"ω = {seg} °/с"
+            else:
+                extra = "" if seg in ("complex", "harmonic") else f"фаза: {segment_label(seg)}"
+        else:
+            if self._run_t0 is None:
+                self._run_t0 = payload["t_cap"]
+            t = payload["t_cap"] - self._run_t0
+            extra = ""
+        det = "ціль знайдено" if payload["detection"] is not None else "ціль не знайдено"
+        self.view.time_text = f"t = {t:.1f} с"
+        self.view.extra_text = f"{extra}{' · ' if extra else ''}{det} · {payload['fps']:.0f} кадр/с"
+        return state, payload
+
+    def _preview_state(self):
+        """До старту: установка в домашній позиції і (для симуляції) ціль у момент t = 0."""
+        self.view.time_text = "t = 0.0 с"
+        self.view.extra_text = "Натисніть «Старт»"
+        w, h = self.cb_res.currentData()
+        state = {"cmd": settings.SIM_HOME, "meas": settings.SIM_HOME, "hfov": self.sp_hfov.value(),
+                 "aspect": h / w}
+        if self.rb_sim.isChecked():
+            p = self.sim_params()
+            traj = make_trajectory(self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m)
+            state["target_pos"] = np.array(traj.sample(0.0, 0).pos)
+            state["trail"] = np.array([traj.sample(t, 0).pos for t in np.arange(0.0, 4.0, 0.05)])
+            self.overview.set_target_size(p.target_size_m)
+        return state
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    pal = app.palette()
+    for role, color in ((QPalette.ColorRole.Window, "#1c2027"), (QPalette.ColorRole.Base, "#2c323d"),
+                        (QPalette.ColorRole.Text, "#d6dbe3"), (QPalette.ColorRole.WindowText, "#d6dbe3"),
+                        (QPalette.ColorRole.Button, "#2f3642"), (QPalette.ColorRole.ButtonText, "#d6dbe3"),
+                        (QPalette.ColorRole.Highlight, "#2f6fe4")):
+        pal.setColor(role, QColor(color))
+    app.setPalette(pal)
+    app.setStyleSheet(STYLE)
+    win = MainWindow()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

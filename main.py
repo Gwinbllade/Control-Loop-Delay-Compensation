@@ -2,12 +2,10 @@ import argparse
 
 import cv2
 
-from tracker import clock, config
-from tracker.camera import Camera
-from tracker.control import PanTiltController, SerialServoDriver
-from tracker.detection import RedBlobDetector, pick_primary
-from tracker.prediction import EmaPredictor
-from tracker.runlog import NullLogger, RunLogger, TrackingRecorder, make_run_id
+from tracker import clock
+from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
+from tracker.runlog import finish_run_logging, run_config, start_run_logging
+from tracker.sim import settings as sim_settings
 
 # Режими наведення з ТЗ експериментів. Реалізовано лише reactive (без прогнозу).
 MODES = ("reactive", "pred_img", "pred_ang")
@@ -16,28 +14,43 @@ FILTERS = ("ema", "ab", "kalman")
 IMPLEMENTED_FILTERS = ("ema",)
 
 
-def draw_overlay(frame, detection, target, pan, tilt, measured):
-    if detection is not None:
-        x, y, w, h = detection.x, detection.y, detection.w, detection.h
-        cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-    if target is not None:
-        cv2.circle(frame, (int(target.x), int(target.y)), 4, (0, 0, 255), -1)
-    center = (config.FRAME_WIDTH // 2, config.FRAME_HEIGHT // 2)
-    cv2.drawMarker(frame, center, (255, 255, 0), cv2.MARKER_CROSS, 16, 1)
-    cv2.putText(frame, f"pan={int(pan)} tilt={int(tilt)}", (10, 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-    # Виміряні потенціометрами кути на момент кадру; "--", якщо зворотного зв'язку немає.
-    fb = "--" if measured is None else f"{measured[0]:.1f} / {measured[1]:.1f}"
-    cv2.putText(frame, f"fb={fb}", (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+def parse_resolution(text):
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("роздільність у форматі WxH, напр. 640x480")
+    return w, h
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Тест pan-tilt без YOLO: трекінг червоної плями")
-    parser.add_argument("--port", required=True, help="Serial-порт Arduino, напр. /dev/ttyACM0 або COM5")
+    parser = argparse.ArgumentParser(description="Трекінг червоної цілі pan-tilt камерою (реальною або віртуальною)")
+    parser.add_argument("--source", choices=["camera", "sim"], default="camera",
+                        help="Джерело кадрів: USB-камера або віртуальна сцена")
+    parser.add_argument("--driver", choices=["serial", "virtual"], default="serial",
+                        help="Серво: Arduino по Serial або віртуальна модель")
+    parser.add_argument("--port", help="Serial-порт Arduino, напр. COM5 (обов'язковий для --driver serial)")
     parser.add_argument("--camera", type=int, default=0, help="Індекс USB-камери")
     parser.add_argument("--calibrate", action="store_true",
                         help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
+
+    sim = parser.add_argument_group("симуляція (--source sim)")
+    sim.add_argument("--scenario", choices=sim_settings.SCENARIOS, default=None,
+                     help=f"Траєкторія цілі (за замовч. {sim_settings.DEFAULT_SCENARIO}); "
+                          "для реальної камери -- лише мітка в config.json")
+    sim.add_argument("--sim-res", type=parse_resolution, default=sim_settings.DEFAULT_RES,
+                     help="Роздільність кадру віртуальної камери, WxH (за замовч. 640x480)")
+    sim.add_argument("--sim-hfov", type=float, default=sim_settings.DEFAULT_HFOV_DEG,
+                     help="Горизонтальний кут огляду віртуальної камери, °; вертикальний -- з пропорції кадру")
+    sim.add_argument("--sim-speed", type=float, default=sim_settings.DEFAULT_SPEED_M_S,
+                     help="Середня лінійна швидкість цілі, м/с (C1 не використовує)")
+    sim.add_argument("--sim-distance", type=float, default=sim_settings.DEFAULT_DISTANCE_M,
+                     help="Середня відстань від установки до цілі, м")
+    sim.add_argument("--sim-height", type=float, default=sim_settings.DEFAULT_HEIGHT_M,
+                     help="Висота центру траєкторії над землею, м")
+    sim.add_argument("--sim-latency", type=float, default=sim_settings.DEFAULT_LATENCY_S,
+                     help="Імітована затримка камери, с")
+    sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
+                     help="Розмах цілі-дрона, м")
 
     exp = parser.add_argument_group("експеримент і логування (docs/METRICS.md)")
     exp.add_argument("--mode", choices=MODES, default="reactive", help="Режим наведення")
@@ -45,7 +58,6 @@ def parse_args(argv=None):
     exp.add_argument("--filter", choices=FILTERS, default="ema", help="Фільтр оцінки стану")
     exp.add_argument("--filter-q", type=float, default=None, help="Параметр q фільтра (для config.json)")
     exp.add_argument("--filter-r", type=float, default=None, help="Параметр R фільтра (для config.json)")
-    exp.add_argument("--scenario", default=None, help="Сценарій руху цілі (C1..C5, complex); для живого відео -- порожньо")
     exp.add_argument("--repeat", type=int, default=None, help="Номер повтору в серії")
     exp.add_argument("--run-id", default=None, help="Назва прогону; за замовчуванням дата_сценарій_режим_rN")
     exp.add_argument("--runs-dir", default="runs", help="Куди писати прогони")
@@ -55,91 +67,79 @@ def parse_args(argv=None):
     exp.add_argument("--note", default="", help="Довільна примітка в config.json")
     args = parser.parse_args(argv)
 
+    if args.driver == "serial" and not args.port:
+        parser.error("--port обов'язковий для --driver serial")
     if args.mode not in IMPLEMENTED_MODES:
         parser.error(f"режим {args.mode} ще не реалізовано (є: {', '.join(IMPLEMENTED_MODES)})")
     if args.filter not in IMPLEMENTED_FILTERS:
         parser.error(f"фільтр {args.filter} ще не реалізовано (є: {', '.join(IMPLEMENTED_FILTERS)})")
+    if args.source == "sim" and args.scenario is None:
+        args.scenario = sim_settings.DEFAULT_SCENARIO
     return args
-
-
-def run_config(args, detector, camera_desc):
-    """Параметри прогону для config.json (п. «Загальні вимоги» ТЗ)."""
-    return {
-        "mode": args.mode, "horizon_s": args.horizon, "scenario": args.scenario, "repeat": args.repeat,
-        "filter": {"name": args.filter, "q": args.filter_q, "R": args.filter_r,
-                   "alpha": config.POS_SMOOTHING_ALPHA, "max_missed": config.MAX_MISSED_FRAMES},
-        "controller": {"K_no_feedback": config.TRACK_GAIN, "K_feedback": config.FB_TRACK_GAIN,
-                       "deadzone_px": config.DEADZONE_PX, "max_speed_deg_s": config.MAX_SPEED_DEG_S,
-                       "camera_delay_s": config.CAMERA_DELAY_S, "send_interval_s": config.SEND_INTERVAL_S},
-        "detector": {"name": type(detector).__name__,
-                     "input_size": [config.FRAME_WIDTH, config.FRAME_HEIGHT]},
-        "source": camera_desc, "port": args.port, "duration_s": args.duration, "note": args.note,
-    }
 
 
 def main(argv=None):
     args = parse_args(argv)
 
-    # Компоненти конвеєра -- кожен можна замінити іншою реалізацією
+    from tracker.sim import SimParams
+    sim_params = SimParams(width=args.sim_res[0], height=args.sim_res[1], hfov_deg=args.sim_hfov,
+                           distance_m=args.sim_distance, speed_m_s=args.sim_speed,
+                           height_m=args.sim_height, target_size_m=args.target_size,
+                           latency_s=args.sim_latency)
+    opts = PipelineOptions(source=args.source, driver=args.driver, port=args.port,
+                           camera_index=args.camera, calibrate=args.calibrate,
+                           scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params)
+
+    # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
+    # створює build_pipeline -- кожен можна замінити іншою реалізацією
     # того самого інтерфейсу (напр. YoloDetector замість RedBlobDetector).
-    camera = Camera(args.camera)
-    detector = RedBlobDetector()
-    predictor = EmaPredictor()
-    driver = SerialServoDriver(args.port)
-    controller = PanTiltController(driver)
+    pipeline = build_pipeline(opts)
+    camera, driver = pipeline.camera, pipeline.driver
 
-    if args.no_log:
-        logger = NullLogger()
-    else:
-        run_id = args.run_id or make_run_id(args.mode, args.scenario, args.repeat)
-        logger = RunLogger(args.runs_dir, run_id, run_config(args, detector, f"camera:{args.camera}"))
-        print(f"Прогін: {logger.path}")
-    recorder = TrackingRecorder(logger, driver, camera, args.mode, args.horizon)
-
-    if args.calibrate:
-        driver.calibrate()
-    if not driver.calibrated:
-        print("Потенціометри не відкалібровано -- працюю без зворотного зв'язку. "
-              "Запустіть з --calibrate.")
-
-    recorder.home("старт")
-    controller.home()
-    recorder.start()
-
-    t_stop = None if args.duration is None else clock.now() + args.duration
+    logger = None
     try:
-        while t_stop is None or clock.now() < t_stop:
-            frame, t_cap = camera.read()
-            if frame is None:
-                recorder.frame_dropped(t_cap)
-                continue
-
-            t_det_start = clock.now()
-            detections = detector.detect(frame, t_cap)
-            detection = pick_primary(detections)
-            t_det_end = clock.now()
-            target = predictor.update(detection, t_cap)
-            t_est_end = clock.now()
-            pan, tilt = controller.update(target, t_cap)
-
-            recorder.record({"t_cap": t_cap, "t_det_start": t_det_start, "t_det_end": t_det_end,
-                             "t_est_end": t_est_end}, detections, detection, target, predictor, controller)
-
-            if not args.no_display:
-                draw_overlay(frame, detection, target, pan, tilt, controller.measured)
-                cv2.imshow("Pan-tilt tracking", frame)
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    break
-    finally:
-        # Повертаємо камеру додому перед виходом.
-        recorder.home("вихід")
-        controller.home(wait=False)
-        recorder.close()
+        if not args.no_log:
+            cfg = run_config(pipeline, source=args.source, driver=args.driver, mode=args.mode,
+                             horizon_s=args.horizon, scenario=args.scenario, repeat=args.repeat,
+                             filter_name=args.filter, filter_q=args.filter_q, filter_r=args.filter_r,
+                             sim_params=sim_params if args.source == "sim" else None, port=args.port,
+                             camera_index=args.camera if args.source == "camera" else None,
+                             duration_s=args.duration, note=args.note)
+            logger = start_run_logging(pipeline, args.runs_dir, cfg, args.run_id)
+            print(f"Прогін: {logger.path}")
+        pipeline.home(details="старт")
+    except BaseException:
+        finish_run_logging(pipeline, logger)
         driver.close()
         camera.close()
-        logger.close()
+        raise
+
+    def show(state):
+        if args.no_display:
+            return True
+        # Накладки -- на копії: кадр для детектора не змінюємо.
+        frame = draw_overlay(state["frame"], state["detection"], state["target"],
+                             state["pan"], state["tilt"], state["measured"])
+        cv2.imshow("Pan-tilt tracking", frame)
+        return (cv2.waitKey(1) & 0xFF) != ord("q")
+
+    start = clock.now()
+    try:
+        pipeline.run(on_frame=show, duration=args.duration)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        elapsed = clock.now() - start
+        if elapsed > 0:
+            print(f"Оброблено кадрів: {pipeline.frames} за {elapsed:.1f} с "
+                  f"({pipeline.frames / elapsed:.1f} кадр/с).")
+        # Повертаємо камеру додому перед виходом.
+        pipeline.home(wait=False, details="вихід")
+        finish_run_logging(pipeline, logger)
+        driver.close()
+        camera.close()
         cv2.destroyAllWindows()
-        if logger.enabled:
+        if logger is not None:
             print(f"Збережено: {logger.path}. Метрики: python analyze.py run {logger.path}")
 
 

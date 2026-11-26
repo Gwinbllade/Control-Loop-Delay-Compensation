@@ -25,7 +25,10 @@
 main.py ── кадр ──► TrackingRecorder.record() ──► RunLogger ──► AsyncCsvWriter ──► runs/<run_id>/*.csv
                          ▲                            ▲
 SerialServoDriver ───────┘ sample/echo/event_listener ┘   (потік читання Serial)
-SimCamera.last_truth ──► truth.csv                         (гілка симуляції)
+SimCamera.last_truth ──► truth.csv                         (симуляція, tracker/sim)
+
+main.py і gui.py під'єднують логування однаково: build_pipeline → start_run_logging
+(tracker/runlog/session.py) → TrackingPipeline.step() викликає recorder.record()
 
 identify.py ──► runs/<id>/flash.csv, steps.csv, servo.csv, cmds.csv
 
@@ -160,8 +163,10 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 
 ### truth.csv — еталон від сценарію
 
-Пишеться, якщо джерело кадрів має атрибут `last_truth` (симуляція, гілка
-`feature/simulation-gui`). Один рядок на кадр.
+Пишеться, якщо джерело кадрів має атрибут `last_truth` (`SimCamera`, `--source sim`).
+Один рядок на кадр. `t_display` — момент, який показує кадр (`t_cap − latency_s`):
+ціль і кут камери в одному записі узгоджені в часі. Додаткові ключі `last_truth`
+(`t_cap`, `cam_pan`, `cam_tilt`) у файл не пишуться.
 
 | Колонка | Зміст |
 |---|---|
@@ -402,13 +407,13 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 # 1. Ідентифікація затримки
 python identify.py flash --camera 1                   # монітор перед камерою, ≥ 100 спалахів
 python identify.py step --port COM3 --axis pan tilt   # ~7 хв на вісь
-python main.py --port COM3 --duration 60 --run-id lat_probe   # τ_det, τ_proc, τ_tx
+python main.py --port COM3 --duration 60 --run-id lat_probe   # τ_det, τ_proc, τ_tx (реальна камера)
 python analyze.py latency --runs runs/lat_probe --flash runs/<flash> --steps runs/<step>
 #    -> runs/_latency/latency.json: horizon_recommended_s = τ
 
 # 2. Серія експериментів
-python experiments.py --tau 0.25 --main-args "--port COM3" --dry-run
-python experiments.py --tau 0.25 --main-args "--port COM3"
+python experiments.py --tau 0.25 --main-args "--source sim --driver virtual" --dry-run
+python experiments.py --tau 0.25 --main-args "--source sim --driver virtual"   # або "--source sim --port COM3" (HIL)
 
 # 3. Аналіз
 python analyze.py all runs/matrix --latency runs/_latency/latency.json
@@ -420,6 +425,10 @@ python analyze.py run runs/matrix/C2_reactive_h0_ema_r01 --plot   # один п�
 - **Режими `pred_img`, `pred_ang` і фільтри `ab`, `kalman` ще не реалізовані**: CLI їх
   приймає лише для матриці і завершується з помилкою. Колонки `omega_*`, `phi_pred_*` і
   метрика `pred_err_rms` порожні, доки предиктор не виставить атрибути `omega`, `phi_pred`.
+- **Віртуальні серво не мають echo:** у `cmds.csv` `t_cmd_mcu` порожній, τ_tx рахується
+  за формулою без echo; `servo.csv` без `t_mcu` і АЦП.
+- **C1 у симуляції:** ω росте ступенями 10…90 °/с по 6 с (54 с), далі цикл; щоб знайти
+  ω_max, прогін має тривати щонайменше 54 с (`experiments.py` — 90 с).
 - **Еталон є лише в симуляції.** Для живого відео `truth.csv` порожній; тоді рахуються
   тільки метрики з детекції (`e_img_*`, `n_losses` за пропусками, технічні).
 - **θ — у шкалі серво з похибкою калібрування.** `e = φ_ref − θ_meas` містить статичну
