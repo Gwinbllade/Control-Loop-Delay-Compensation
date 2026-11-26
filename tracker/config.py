@@ -76,12 +76,16 @@ SERIAL_BOOT_TIMEOUT_S = 4.0
 SEND_INTERVAL_S = 0.03
 
 # ---- Зворотний зв'язок: потенціометри серво ----
-# Arduino раз на 20 мс надсилає виміряні кути pan/tilt (pan_tilt_control.ino,
+# Arduino раз на 10 мс надсилає виміряні кути pan/tilt (pan_tilt_control.ino,
 # FEEDBACK_PERIOD_MS). Без калібрування (python main.py --calibrate) кути
 # не надсилаються, і регулятор працює як раніше, без зворотного зв'язку.
 FEEDBACK_ENABLED = True
 FEEDBACK_HISTORY_S = 1.0  # скільки секунд вимірювань тримати для пошуку кута на момент кадру
 FEEDBACK_TIMEOUT_S = 0.2  # якщо вимірювань немає довше -- вважаємо, що зв'язку немає
+# Синхронізація годинника Arduino з ПК (запити "T", див. control/clocksync.py):
+# серія запитів на старті і далі по одному раз на CLOCK_SYNC_PERIOD_S (дрейф резонатора Uno).
+CLOCK_SYNC_INITIAL = 20
+CLOCK_SYNC_PERIOD_S = 0.25  # кілька запитів на інтервал 1 с -- обирається найкращий
 # На скільки кадр знято раніше, ніж його повернув Camera.read()
 # (експозиція + передача по USB). Кут камери беремо на момент
 # timestamp - CAMERA_DELAY_S. Замале значення дає перерегулювання (камера
