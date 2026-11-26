@@ -12,7 +12,7 @@ class Detection:
     y: int
     w: int
     h: int
-    timestamp: float  # час захоплення кадру, с (time.time())
+    timestamp: float  # час захоплення кадру, с (clock.now())
     confidence: float = 1.0
     label: Optional[str] = None  # клас об'єкта (для YOLO)
 

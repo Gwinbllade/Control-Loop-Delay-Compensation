@@ -3,7 +3,7 @@
 import time
 from typing import Optional
 
-from .. import config
+from .. import clock, config
 from ..models import Target
 from .driver import ServoDriver
 
@@ -81,15 +81,15 @@ class PanTiltController:
         Без зворотного зв'язку просто чекає HOME_SETTLE_S.
         """
         # Одразу після старту перше вимірювання може ще не надійти.
-        start = time.time()
-        while self._measured_now(time.time()) is None:
-            if time.time() - start > config.FEEDBACK_TIMEOUT_S:
+        start = clock.now()
+        while self._measured_now(clock.now()) is None:
+            if clock.now() - start > config.FEEDBACK_TIMEOUT_S:
                 time.sleep(config.HOME_SETTLE_S)
                 return
             time.sleep(0.02)
-        deadline = time.time() + config.HOME_TIMEOUT_S
-        while time.time() < deadline:
-            measured = self._measured_now(time.time())
+        deadline = clock.now() + config.HOME_TIMEOUT_S
+        while clock.now() < deadline:
+            measured = self._measured_now(clock.now())
             if (measured is not None
                     and abs(measured[0] - self.pan) <= config.HOME_TOLERANCE_DEG
                     and abs(measured[1] - self.tilt) <= config.HOME_TOLERANCE_DEG):

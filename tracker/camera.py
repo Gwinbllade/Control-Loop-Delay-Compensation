@@ -1,6 +1,6 @@
 """Джерело кадрів."""
 
-import time
+from . import clock
 
 import cv2
 
@@ -22,7 +22,7 @@ class Camera:
     def read(self):
         """Повертає (frame, timestamp) або (None, timestamp), якщо кадр не прочитано."""
         ok, frame = self._cap.read()
-        timestamp = time.time()
+        timestamp = clock.now()
         return (frame if ok else None), timestamp
 
     def close(self):

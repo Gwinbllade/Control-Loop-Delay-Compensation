@@ -2,14 +2,13 @@
 
 import math
 import threading
-import time
 from abc import ABC, abstractmethod
 from collections import deque
 from typing import Optional, Tuple
 
 import serial
 
-from .. import config
+from .. import clock, config
 
 
 class ServoDriver(ABC):
@@ -27,7 +26,7 @@ class ServoDriver(ABC):
         self.move_to(pan, tilt, force=True)
 
     def angles_at(self, t: float) -> Optional[Tuple[float, float]]:
-        """Виміряні кути (pan, tilt) на момент t (час time.time()).
+        """Виміряні кути (pan, tilt) на момент t (час clock.now()).
 
         None -- зворотного зв'язку немає, тоді контролер вважає, що серво
         вже в заданих кутах. Драйвер без датчиків цей метод не перевизначає.
@@ -71,7 +70,7 @@ class SerialServoDriver(ServoDriver):
 
     def move_to(self, pan, tilt, force=False):
         cmd = (round(pan), round(tilt))
-        now = time.time()
+        now = clock.now()
         if not force and (cmd == self._last_sent or now - self._last_send < self._send_interval):
             return
         self._send_line(f"{cmd[0]},{cmd[1]}")
@@ -83,7 +82,7 @@ class SerialServoDriver(ServoDriver):
         self._send_line(f"P{cmd[0]},{cmd[1]}")
         # Ті самі кути звичайною командою не надсилаємо: вона перемкнула б
         # Arduino на швидкий рух посеред паркування.
-        self._last_send = time.time()
+        self._last_send = clock.now()
         self._last_sent = cmd
 
     def calibrate(self, timeout=config.CALIBRATION_TIMEOUT_S):
@@ -102,7 +101,7 @@ class SerialServoDriver(ServoDriver):
     def angles_at(self, t):
         with self._lock:
             samples = list(self._history)
-        if not samples or time.time() - samples[-1][0] > config.FEEDBACK_TIMEOUT_S:
+        if not samples or clock.now() - samples[-1][0] > config.FEEDBACK_TIMEOUT_S:
             return None
         if t >= samples[-1][0]:
             return samples[-1][1], samples[-1][2]
@@ -152,7 +151,7 @@ class SerialServoDriver(ServoDriver):
                 break
             if not data:
                 continue
-            now = time.time()
+            now = clock.now()
             *lines, buf = (buf + data).split(b"\n")
             if len(buf) > 1024:  # сміття без кінця рядка
                 buf = b""
