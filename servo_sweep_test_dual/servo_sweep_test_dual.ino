@@ -19,7 +19,7 @@ const uint8_t TILT_PIN = 9;
 // Ті самі межі, що й у pan_tilt_control.ino (див. README, "Межі кутів і домашня позиція").
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 5;    // 0° -- камера біля стіни; 5° запасу, щоб серво не тиснуло в неї
+const int TILT_MIN = 15;   // нижня межа: нижче камера не опускається (запас від стіни)
 const int TILT_MAX = 180;
 
 Servo panServo;

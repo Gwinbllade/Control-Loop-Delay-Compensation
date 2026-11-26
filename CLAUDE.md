@@ -123,7 +123,7 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
 | Камера | `FRAME_WIDTH=640`, `FRAME_HEIGHT=480`, `CAMERA_HFOV_DEG=60`, `CAMERA_VFOV_DEG=45` |
 | Детекція | `RED_HSV_RANGES` — два діапазони HSV (H 0–10 і 170–180, S ≥ 120, V ≥ 70), бо червоний лежить на обох кінцях шкали H; `MIN_CONTOUR_AREA=100` |
 | Згладжування | `POS_SMOOTHING_ALPHA=0.7`, `MAX_MISSED_FRAMES=3` |
-| Регулятор | `PAN_DIR=-1`, `TILT_DIR=1`, `TRACK_GAIN=3.0` (1/с, без зворотного зв'язку), `FB_TRACK_GAIN=8.0` (1/с, зі зворотним зв'язком), `MAX_SPEED_DEG_S=150`, `MAX_DT_S=0.1`, `DEADZONE_PX=12`, межі `PAN_MIN/MAX = 0/180`, `TILT_MIN/MAX = 5/180`, `HOME_PAN/HOME_TILT = 90/5`, `HOME_SETTLE_S=1.5` (очікування без зворотного зв'язку), `HOME_TIMEOUT_S=5.0`, `HOME_TOLERANCE_DEG=3.0` |
+| Регулятор | `PAN_DIR=-1`, `TILT_DIR=1`, `TRACK_GAIN=3.0` (1/с, без зворотного зв'язку), `FB_TRACK_GAIN=8.0` (1/с, зі зворотним зв'язком), `MAX_SPEED_DEG_S=150`, `MAX_DT_S=0.1`, `DEADZONE_PX=12`, межі `PAN_MIN/MAX = 0/180`, `TILT_MIN/MAX = 15/180`, `HOME_PAN/HOME_TILT = 90/15`, `HOME_SETTLE_S=1.5` (очікування без зворотного зв'язку), `HOME_TIMEOUT_S=5.0`, `HOME_TOLERANCE_DEG=3.0` |
 | Serial | `SERIAL_BAUD=115200`, `SERIAL_BOOT_TIMEOUT_S=4.0` (максимум очікування `READY`), `SEND_INTERVAL_S=0.03` |
 | Зворотний зв'язок | `FEEDBACK_ENABLED=True`, `FEEDBACK_HISTORY_S=1.0`, `FEEDBACK_TIMEOUT_S=0.2`, `CAMERA_DELAY_S=0.05` — на скільки кадр знято раніше за `timestamp`; `OFFSET_SETTLE_S=0.3`, `OFFSET_MOTION_DEG=0.5`, `OFFSET_ALPHA=0.1`, `OFFSET_MAX_DEG=3.0` — оцінка статичної різниці «виміряний − заданий»; `FEEDBACK_FAULT_DEG=30`, `FEEDBACK_FAULT_S=1.0` — захист від хибного зворотного зв'язку; `CALIBRATION_TIMEOUT_S=60`; `CLOCK_SYNC_INITIAL=20`, `CLOCK_SYNC_PERIOD_S=0.25` — синхронізація часу Arduino |
 
@@ -218,7 +218,7 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
 yaw   = −PAN_DIR  · (pan  − PAN_FORWARD_DEG)     PAN_FORWARD_DEG = 90
 pitch = −TILT_DIR · (tilt − TILT_LEVEL_DEG)      TILT_LEVEL_DEG  = 90
 ```
-Знаки виведено з регулятора: ціль праворуч від центру (`x > cx`) → `off_pan = PAN_DIR·(x−cx)·DEG_PER_PX_X` → такий зсув pan повертає камеру праворуч (yaw зменшується); ціль нижче центру (y кадру росте донизу) → tilt змінюється на `TILT_DIR·(y−cy)·DEG_PER_PX_Y` → камера опускається. Тобто контур збігається за будь-яких знаків `PAN_DIR/TILT_DIR`. З поточними `PAN_DIR = −1`, `TILT_DIR = 1`: pan росте — камера ліворуч; tilt росте — камера вниз (tilt 5° — майже зеніт). `phi_ref` — кути серво, при яких ціль точно в центрі: `atan2` від центру обертання до цілі (`direction_to_yaw_pitch`) і обернене відображення (`map_camera_to_servo`). Домашня позиція симуляції `SIM_HOME = (90, 90)` — горизонт (з `config.HOME_TILT = 5` ціль не видно).
+Знаки виведено з регулятора: ціль праворуч від центру (`x > cx`) → `off_pan = PAN_DIR·(x−cx)·DEG_PER_PX_X` → такий зсув pan повертає камеру праворуч (yaw зменшується); ціль нижче центру (y кадру росте донизу) → tilt змінюється на `TILT_DIR·(y−cy)·DEG_PER_PX_Y` → камера опускається. Тобто контур збігається за будь-яких знаків `PAN_DIR/TILT_DIR`. З поточними `PAN_DIR = −1`, `TILT_DIR = 1`: pan росте — камера ліворуч; tilt росте — камера вниз (tilt 15° — майже зеніт). `phi_ref` — кути серво, при яких ціль точно в центрі: `atan2` від центру обертання до цілі (`direction_to_yaw_pitch`) і обернене відображення (`map_camera_to_servo`). Домашня позиція симуляції `SIM_HOME = (90, 90)` — горизонт (з `config.HOME_TILT = 15` ціль не видно).
 
 **Узгодження з `config`.** `apply_camera_config(width, height, hfov)` записує в модуль `config` `FRAME_WIDTH/HEIGHT`, `CAMERA_HFOV_DEG`, `CAMERA_VFOV_DEG = 2·atan(tan(HFOV/2)·H/W)` (пінхол, VFOV з пропорції) і `DEG_PER_PX_X/Y`. Викликається в `build_pipeline` до створення контролера; контролер читає `DEG_PER_PX_*` з `config` на кожному кроці, а `frame_size` йому передається явно (значення за замовчуванням зчитано при імпорті). `CAMERA_DELAY_S` не змінюється: `--sim-latency` за замовчуванням дорівнює йому, а різні значення дозволяють перевірити вплив помилки його оцінки.
 
@@ -253,7 +253,7 @@ pitch = −TILT_DIR · (tilt − TILT_LEVEL_DEG)      TILT_LEVEL_DEG  = 90
 4. Створюються `RedBlobDetector`, `EmaPredictor`, `PanTiltController(driver, frame_size, home)`.
 5. Якщо `--calibrate` — `driver.calibrate()`. Якщо калібрування немає — повідомлення, далі робота без зворотного зв'язку.
 6. Без `--no-log` (або з прапорцем у GUI): `run_config` + `start_run_logging` — `RunLogger` (папка прогону, `config.json` зі знімком `config` уже з параметрами віртуальної камери) і `TrackingRecorder`, який підписується на слухачі драйвера (`servo.csv` пишеться з цього моменту) і пише подію `mode_switch`.
-7. `pipeline.home(details="старт")` → подія `home` і `controller.home()`: надсилає `P<home>#id` (реальна камера з Arduino — `"P90,5"`, симуляція — `"P90,90"`) і чекає, поки серво доїдуть (не довше `HOME_TIMEOUT_S`). Скетч на старті вже сам повільно їде додому від виміряного положення.
+7. `pipeline.home(details="старт")` → подія `home` і `controller.home()`: надсилає `P<home>#id` (реальна камера з Arduino — `"P90,15"`, симуляція — `"P90,90"`) і чекає, поки серво доїдуть (не довше `HOME_TIMEOUT_S`). Скетч на старті вже сам повільно їде додому від виміряного положення.
 
 **Цикл обробки кадру** (`TrackingPipeline.step`, викликається з `run`; до `--duration`, `stop_event` або `q`).
 1. `camera.read()` → `frame, t_cap`. Якщо кадру немає — `recorder.frame_dropped(t_cap)`, `None` (у `run` — `continue`).
@@ -286,7 +286,7 @@ Arduino → ПК (розбирає `SerialServoDriver._handle_line`):
 
 | Рядок | Коли |
 |---|---|
-| `READY CAL=1 PAN=0-180 TILT=5-180` | наприкінці `setup()`; `CAL` — чи є калібрування в EEPROM, далі межі кутів зі скетча |
+| `READY CAL=1 PAN=0-180 TILT=15-180` | наприкінці `setup()`; `CAL` — чи є калібрування в EEPROM, далі межі кутів зі скетча |
 | `A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>`, напр. `A 51234567,306.4,483.2,90,5,93.4,88.0` | раз на `FEEDBACK_PERIOD_MS = 10` мс після `F1`; `t_us` — `micros()` у середині читання АЦП, `cmd` — `currentPan/Tilt`, кути `nan` без калібрування. Драйвер розуміє і старий `A <pan>,<tilt>` |
 | `T <seq> <micros>` | відповідь на `T<seq>` |
 | `E <id> <micros>` | echo команди з міткою `#id` |
@@ -310,7 +310,7 @@ Arduino → ПК (розбирає `SerialServoDriver._handle_line`):
 | Логування | `tracker/runlog` → `runs/<run_id>/` | — |
 
 **Скетч `pan_tilt_control.ino`:**
-- Константи: межі `PAN_MIN/MAX = 0/180`, `TILT_MIN/MAX = 5/180`, `HOME_PAN/TILT = 90/5`, `STEP_DELAY_MS = 4` (трекінг), `PARK_DELAY_MS = 20` (≈ 50°/с, паркування і калібрування), `START_TOLERANCE_DEG = 90`.
+- Константи: межі `PAN_MIN/MAX = 0/180`, `TILT_MIN/MAX = 15/180`, `HOME_PAN/TILT = 90/15`, `STEP_DELAY_MS = 4` (трекінг), `PARK_DELAY_MS = 20` (≈ 50°/с, паркування і калібрування), `START_TOLERANCE_DEG = 90`.
 - Глобальні змінні: `currentPan/Tilt` — кут, на який серво зараз виставлено; `targetPan/Tilt` — цільовий кут; `slowMove` — рух зі швидкістю паркування; `inputBuffer` (`String`) — символи поточної команди; `cal` (`CalData`: `magic`, `angle[2][7]` і `raw[2][7]` — кути точок калібрування і показ АЦП у них для pan і tilt), `calibrated`, `streamFeedback`.
 - Показ потенціометра однаковий для серво під керуванням і відпущеного (перевірено: різниця ≤ 0.4 відліку), тому `startAngle()` до `attach()` і режим `m` використовують ту саму таблицю. Виміряно ~2.08 відліку АЦП на градус, показ спадає з ростом кута (45° ≈ 400, 135° ≈ 210).
 - `setup()`: `Serial.begin(115200)`; `loadCal()` з EEPROM; якщо калібрування є — `startAngle()` для кожної осі: виміряний кут, обмежений межами — якщо вал за межами, серво стрибає лише до найближчої межі (якщо він далі ніж `START_TOLERANCE_DEG = 90` від меж — HOME, напр. серво без живлення дає АЦП ≈ 0). `write(start)` викликається до `attach()`, щоб перший імпульс одразу вів у цей кут без ривка через 1500 мкс; `attach(pin, 500, 2500)` розширює діапазон імпульсу. Далі ціль = HOME з `slowMove = true`, вітальний рядок і `READY CAL=… PAN=…-… TILT=…-…`. `delay(1000)` прибрано: Python сам чекає, поки серво доїдуть.

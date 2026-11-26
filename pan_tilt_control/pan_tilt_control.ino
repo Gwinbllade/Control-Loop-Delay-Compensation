@@ -38,7 +38,7 @@
   дізнається, коли саме команда дійшла до Arduino (складова затримки τ_tx).
 
   Рядки, які скетч надсилає на ПК і які розбирає Python:
-    "READY CAL=1 PAN=0-180 TILT=5-180" — скетч запущено; CAL=1 — калібрування є;
+    "READY CAL=1 PAN=0-180 TILT=15-180" — скетч запущено; CAL=1 — калібрування є;
                        далі межі кутів, щоб Python перевірив, що вони збігаються з config.py
     "A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>" — раз на FEEDBACK_PERIOD_MS:
                        t_us — micros() у момент вимірювання, adc — усереднений показ АЦП,
@@ -67,13 +67,13 @@ const uint8_t TILT_FB_PIN = A1;
 // Мають збігатися з PAN/TILT_MIN/MAX у tracker/config.py.
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 5;    // 0° -- камера біля стіни; 5° запасу, щоб серво не тиснуло в неї
+const int TILT_MIN = 15;   // нижня межа: нижче камера не опускається (запас від стіни)
 const int TILT_MAX = 180;
 
 // ---- Домашня позиція (при ввімкненні і по команді "C") ----
 // Має бути всередині меж і збігатися з HOME_PAN / HOME_TILT у tracker/config.py.
 const int HOME_PAN  = 90;
-const int HOME_TILT = 5;   // найнижче положення, далі лише вгору (кут росте)
+const int HOME_TILT = 15;  // найнижче дозволене положення (TILT_MIN), далі лише вгору
 
 // ---- Плавність руху ----
 const int STEP_DELAY_MS = 4;   // трекінг: пауза між мікрокроками, 4мс ~ 250 град/с

@@ -42,10 +42,10 @@
 // Межі кутів і домашня позиція -- такі самі, як у pan_tilt_control.ino.
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 5;    // 0° -- камера біля стіни; 5° запасу, щоб серво не тиснуло в неї
+const int TILT_MIN = 15;   // нижня межа: нижче камера не опускається (запас від стіни)
 const int TILT_MAX = 180;
 const int HOME_PAN  = 90;
-const int HOME_TILT = 5;   // найнижче положення, далі лише вгору (кут росте)
+const int HOME_TILT = 15;  // найнижче дозволене положення (TILT_MIN), далі лише вгору
 
 const int MOVE_DELAY_MS = 20;       // плавний рух: 1° за 20 мс ~ 50 °/с
 const int START_TOLERANCE_DEG = 90; // див. startAngle()
