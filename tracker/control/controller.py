@@ -19,10 +19,37 @@ def apply_deadzone(err, deadzone):
     return err - deadzone if err > 0 else err + deadzone
 
 
+class _OffsetEstimator:
+    """Статична різниця "виміряний - заданий кут" однієї осі.
+
+    Під час руху серво відстає від команди, і ця різниця не статична,
+    тому оцінка оновлюється лише тоді, коли серво стоїть.
+    """
+
+    def __init__(self):
+        self.value = 0.0
+        self._anchor = None  # команда, від якої відлічуємо час нерухомості
+        self._since = 0.0
+
+    def update(self, command, measured_now, measured_before, now):
+        if self._anchor is None or abs(command - self._anchor) > config.OFFSET_MOTION_DEG:
+            self._anchor, self._since = command, now
+            return
+        if (now - self._since < config.OFFSET_SETTLE_S
+                or abs(measured_now - measured_before) > config.OFFSET_MOTION_DEG):
+            return
+        self.value = clamp(self.value + config.OFFSET_ALPHA * (measured_now - command - self.value),
+                           -config.OFFSET_MAX_DEG, config.OFFSET_MAX_DEG)
+
+
 class PanTiltController:
     """Тягне камеру так, щоб ціль опинилася в центрі кадру.
 
     Нічого не знає про детекцію і прогноз -- отримує лише Target.
+
+    Якщо драйвер повертає виміряні кути (angles_at), похибка рахується
+    від реального положення камери в момент зйомки кадру. Інакше --
+    від заданого кута, тобто вважається, що серво вже доїхало.
     """
 
     def __init__(self, driver: ServoDriver,
@@ -33,33 +60,112 @@ class PanTiltController:
         self._center_y = frame_size[1] / 2
         self._home = home
         self.pan, self.tilt = float(home[0]), float(home[1])
+        self.measured = None  # виміряні (pan, tilt) на момент останнього кадру або None
+        self._pan_offset = _OffsetEstimator()
+        self._tilt_offset = _OffsetEstimator()
+        self._feedback_ok = True  # False -- зворотний зв'язок визнано хибним
+        self._fault_since = None
         self._last_time = None
 
-    def home(self, wait=config.HOME_SETTLE_S):
-        """Скидання в домашню позицію: щоразу стартуємо з того самого місця."""
+    def home(self, wait=True):
+        """Повільно веде камеру в домашню позицію; wait -- дочекатися, поки доїде."""
         self.pan, self.tilt = float(self._home[0]), float(self._home[1])
-        self._driver.move_to(self.pan, self.tilt, force=True)
+        self._driver.park(self.pan, self.tilt)
         if wait:
-            time.sleep(wait)
+            self._wait_settled()
         self._last_time = None
+
+    def _wait_settled(self):
+        """Чекає, поки серво доїдуть у задані кути, але не довше HOME_TIMEOUT_S.
+
+        Без зворотного зв'язку просто чекає HOME_SETTLE_S.
+        """
+        # Одразу після старту перше вимірювання може ще не надійти.
+        start = time.time()
+        while self._measured_now(time.time()) is None:
+            if time.time() - start > config.FEEDBACK_TIMEOUT_S:
+                time.sleep(config.HOME_SETTLE_S)
+                return
+            time.sleep(0.02)
+        deadline = time.time() + config.HOME_TIMEOUT_S
+        while time.time() < deadline:
+            measured = self._measured_now(time.time())
+            if (measured is not None
+                    and abs(measured[0] - self.pan) <= config.HOME_TOLERANCE_DEG
+                    and abs(measured[1] - self.tilt) <= config.HOME_TOLERANCE_DEG):
+                return
+            time.sleep(0.02)
+        print("Серво не доїхали в домашню позицію за HOME_TIMEOUT_S.")
+
+    def _measured_now(self, t):
+        return self._driver.angles_at(t) if self._feedback_ok else None
+
+    def _check_feedback(self, now):
+        """Оновлює статичну різницю і перевіряє, чи зворотному зв'язку можна вірити."""
+        measured_now = self._driver.angles_at(now)
+        measured_before = self._driver.angles_at(now - 0.1)
+        if measured_now is None or measured_before is None:
+            return
+        self._pan_offset.update(self.pan, measured_now[0], measured_before[0], now)
+        self._tilt_offset.update(self.tilt, measured_now[1], measured_before[1], now)
+
+        # Несправність: серво довго не там, куди його послали, або статична
+        # різниця вперлася в OFFSET_MAX_DEG (стоїть не там, навіть коли не рухається).
+        pan_gap = measured_now[0] - self._pan_offset.value - self.pan
+        tilt_gap = measured_now[1] - self._tilt_offset.value - self.tilt
+        saturated = max(abs(self._pan_offset.value), abs(self._tilt_offset.value)) >= config.OFFSET_MAX_DEG
+        if max(abs(pan_gap), abs(tilt_gap)) <= config.FEEDBACK_FAULT_DEG:
+            self._fault_since = None
+        elif self._fault_since is None:
+            self._fault_since = now
+        lagging = self._fault_since is not None and now - self._fault_since > config.FEEDBACK_FAULT_S
+        if saturated or lagging:
+            self._feedback_ok = False
+            print(f"Зворотний зв'язок вимкнено: виміряні кути {measured_now[0]:.0f}/{measured_now[1]:.0f}° "
+                  f"не відповідають заданим {self.pan:.0f}/{self.tilt:.0f}°. "
+                  "Перевірте проводи A0/A1 і перекалібруйте (--calibrate).")
 
     def update(self, target: Optional[Target], now: float):
         """Один крок регулятора. target=None -- тримаємо поточну позицію."""
         dt = 0.0 if self._last_time is None else min(now - self._last_time, config.MAX_DT_S)
         self._last_time = now
+        self.measured = None
 
         if target is not None:
             err_x = apply_deadzone(target.x - self._center_x, config.DEADZONE_PX)
             err_y = apply_deadzone(target.y - self._center_y, config.DEADZONE_PX)
+            # Зміщення цілі від центру кадру в градусах повороту серво.
+            off_pan = config.PAN_DIR * err_x * config.DEG_PER_PX_X
+            off_tilt = config.TILT_DIR * err_y * config.DEG_PER_PX_Y
+
+            self.measured = self._measured_now(target.timestamp - config.CAMERA_DELAY_S)
+            if self.measured is not None:
+                self._check_feedback(now)
+                if not self._feedback_ok:
+                    self.measured = None
+            if self.measured is None:
+                # Без зворотного зв'язку: похибка -- це зміщення в кадрі. Вона
+                # надходить із затримкою, тому підсилення мусить бути малим.
+                gain = config.TRACK_GAIN
+                pan_err, tilt_err = off_pan, off_tilt
+            else:
+                # Зі зворотним зв'язком: кут цілі = кут камери в момент зйомки
+                # + зміщення в кадрі. Похибка -- скільки до нього лишилося від
+                # заданого кута; рух, який серво ще не завершило, вже враховано.
+                # Виміряний кут переводимо в шкалу команд, віднявши статичну різницю.
+                gain = config.FB_TRACK_GAIN
+                pan_err = self.measured[0] - self._pan_offset.value + off_pan - self.pan
+                tilt_err = self.measured[1] - self._tilt_offset.value + off_tilt - self.tilt
 
             # Похибка в градусах -> швидкість повороту (град/с) -> крок за dt.
             # Залежить від реального часу, а не від кількості кадрів.
-            pan_speed = clamp(config.PAN_DIR * config.TRACK_GAIN * err_x * config.DEG_PER_PX_X,
-                              -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
-            tilt_speed = clamp(config.TILT_DIR * config.TRACK_GAIN * err_y * config.DEG_PER_PX_Y,
-                               -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
-            self.pan = clamp(self.pan + pan_speed * dt, config.PAN_MIN, config.PAN_MAX)
-            self.tilt = clamp(self.tilt + tilt_speed * dt, config.TILT_MIN, config.TILT_MAX)
+            # Ціль у мертвій зоні -- вісь стоїть, навіть якщо серво ще не доїхало.
+            if err_x:
+                pan_speed = clamp(gain * pan_err, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
+                self.pan = clamp(self.pan + pan_speed * dt, config.PAN_MIN, config.PAN_MAX)
+            if err_y:
+                tilt_speed = clamp(gain * tilt_err, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
+                self.tilt = clamp(self.tilt + tilt_speed * dt, config.TILT_MIN, config.TILT_MAX)
 
         self._driver.move_to(self.pan, self.tilt)
         return self.pan, self.tilt

@@ -1,7 +1,7 @@
 /*
   servo_sweep_test_dual.ino
   ---------------------------
-  Обидва серво (Pan і Tilt) самі безперервно крутяться туди-сюди,
+  Обидва серво (Pan і Tilt) самі безперервно крутяться туди-сюди в межах MIN..MAX,
   без будь-якого вводу з клавіатури.
 
   Pan  серво: сигнальний провід (жовтий/оранжевий) -> пін D10
@@ -16,12 +16,10 @@
 const uint8_t PAN_PIN  = 10;
 const uint8_t TILT_PIN = 9;
 
-// Tilt-кронштейн зазвичай має менший хід, ніж pan -- обмежте, щоб
-// не впертись у механічний стопор. Якщо у вашого кронштейну повний
-// хід 0-180 -- можна поставити такі самі межі, як у pan.
+// Ті самі межі, що й у pan_tilt_control.ino (див. README, "Межі кутів і домашня позиція").
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 0;
+const int TILT_MIN = 5;    // 0° -- камера біля стіни; 5° запасу, щоб серво не тиснуло в неї
 const int TILT_MAX = 180;
 
 Servo panServo;
@@ -33,7 +31,7 @@ void setup() {
 }
 
 void loop() {
-  // Pan: 0 -> 180, Tilt: рухається синхронно в своєму діапазоні
+  // MIN -> MAX, обидві осі синхронно, кожна у своєму діапазоні
   for (int i = 0; i <= 100; i++) {
     int panAngle  = map(i, 0, 100, PAN_MIN, PAN_MAX);
     int tiltAngle = map(i, 0, 100, TILT_MIN, TILT_MAX);
@@ -42,7 +40,7 @@ void loop() {
     delay(15);
   }
 
-  // Назад: 180 -> 0
+  // Назад: MAX -> MIN
   for (int i = 100; i >= 0; i--) {
     int panAngle  = map(i, 0, 100, PAN_MIN, PAN_MAX);
     int tiltAngle = map(i, 0, 100, TILT_MIN, TILT_MAX);
