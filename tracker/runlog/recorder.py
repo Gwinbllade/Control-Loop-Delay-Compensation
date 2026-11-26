@@ -9,6 +9,7 @@ from collections import deque
 from statistics import median
 
 from .. import config
+from ..control.controller import pan_scale
 
 
 class TrackingRecorder:
@@ -89,23 +90,27 @@ class TrackingRecorder:
             "cmd_p": controller.pan, "cmd_t": controller.tilt,
         }
 
-        # Кутове відхилення цілі від оптичної осі (за сирою детекцією, без мертвої зони).
-        alpha = beta = None
-        if detection is not None:
-            u, v = detection.center
-            cx, cy = self._frame_center()
-            alpha = config.PAN_DIR * (u - cx) * config.DEG_PER_PX_X
-            beta = config.TILT_DIR * (v - cy) * config.DEG_PER_PX_Y
-            row.update(bbox_x=detection.x, bbox_y=detection.y, bbox_w=detection.w,
-                       bbox_h=detection.h, conf=detection.confidence, u_px=u, v_px=v,
-                       alpha_deg=alpha, beta_deg=beta, track_id=1)
-
         # Кути приводів на момент зйомки кадру (та сама поправка, що в регуляторі).
         t_theta = t_cap - config.CAMERA_DELAY_S
         theta = self._driver.angles_at(t_theta)
         row["t_theta"] = t_theta
         if theta is not None:
             row["theta_p_meas"], row["theta_t_meas"] = theta
+
+        # Кутове відхилення цілі від оптичної осі в кутах серво (за сирою детекцією,
+        # без мертвої зони). Для pan -- з поправкою на нахил камери, як у регуляторі.
+        alpha = beta = None
+        if detection is not None:
+            u, v = detection.center
+            cx, cy = self._frame_center()
+            tilt_now = theta[1] if theta is not None else controller.tilt
+            alpha = config.PAN_DIR * (u - cx) * config.DEG_PER_PX_X * pan_scale(tilt_now)
+            beta = config.TILT_DIR * (v - cy) * config.DEG_PER_PX_Y
+            row.update(bbox_x=detection.x, bbox_y=detection.y, bbox_w=detection.w,
+                       bbox_h=detection.h, conf=detection.confidence, u_px=u, v_px=v,
+                       alpha_deg=alpha, beta_deg=beta, track_id=1)
+
+        if theta is not None:
             if alpha is not None:
                 row["phi_p"], row["phi_t"] = theta[0] + alpha, theta[1] + beta
 

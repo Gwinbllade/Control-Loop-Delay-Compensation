@@ -27,11 +27,13 @@ import math
 from .. import config
 
 # ---- Відображення кутів серво ----
-PAN_FORWARD_DEG = 90.0  # pan, при якому камера дивиться вздовж +y
-# tilt, при якому камера дивиться на горизонт. Як на реальній установці:
-# 180° -- прямо вперед, 90° -- у зеніт, 0° -- назад (кут меншає -- камера
-# піднімається). Нижче горизонту камера не опускається: TILT_MAX = 180.
-TILT_LEVEL_DEG = 180.0
+# Беруться з config.py (там їх використовує і регулятор):
+# PAN_FORWARD_DEG -- pan, при якому камера дивиться вздовж +y;
+# TILT_LEVEL_DEG -- tilt, при якому камера дивиться на горизонт. Як на реальній
+# установці: 180° -- прямо вперед, 90° -- у зеніт, 0° -- назад (кут меншає --
+# камера піднімається). Нижче горизонту камера не опускається: TILT_MAX = 180.
+PAN_FORWARD_DEG = config.PAN_FORWARD_DEG
+TILT_LEVEL_DEG = config.TILT_LEVEL_DEG
 # Домашня позиція в симуляції: прямо вперед на горизонт.
 SIM_HOME = (PAN_FORWARD_DEG, TILT_LEVEL_DEG)
 
@@ -48,7 +50,7 @@ DEFAULT_HEIGHT_M = 3.0  # висота центру траєкторії над 
 DEFAULT_TARGET_SIZE_M = 0.6  # розмах "дрона" (від пропелера до пропелера)
 DEFAULT_LATENCY_S = config.CAMERA_DELAY_S  # імітована затримка камери
 DEFAULT_SCENARIO = "complex"
-SCENARIOS = ("complex", "C1", "C2", "C3", "C4", "C5")
+SCENARIOS = ("complex", "C1", "C2", "C3", "C4", "C5", "sweep", "overhead", "dome", "random")
 
 # ---- Віртуальні серво (VirtualServoDriver) ----
 VSERVO_RATE_HZ = 100.0  # частота моделювання і вимірювань

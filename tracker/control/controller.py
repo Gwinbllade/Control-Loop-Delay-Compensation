@@ -1,5 +1,6 @@
 """Регулятор pan-tilt: положення цілі в кадрі -> кути сервоприводів."""
 
+import math
 import time
 from typing import Optional
 
@@ -10,6 +11,22 @@ from .driver import ServoDriver
 
 def clamp(value, lo, hi):
     return max(lo, min(hi, value))
+
+
+def pan_scale(tilt):
+    """Скільки градусів pan треба на 1° зсуву цілі в кадрі по горизонталі, зі знаком.
+
+    Поворот pan на Δ зсуває картинку на Δ·cos(нахилу), де нахил -- кут
+    камери від горизонту: tilt − TILT_LEVEL_DEG. Біля зеніту pan майже не
+    зсуває картинку, а за зенітом (камера дивиться назад «догори ногами»)
+    зсуває її у протилежний бік. Тому зміщення в кадрі ділиться на
+    cos(нахилу); |cos| обмежено знизу PAN_TILT_COS_MIN (біля зеніту --
+    сингулярність).
+    """
+    c = math.cos(math.radians(tilt - config.TILT_LEVEL_DEG))
+    if abs(c) < config.PAN_TILT_COS_MIN:
+        c = math.copysign(config.PAN_TILT_COS_MIN, c)
+    return 1.0 / c
 
 
 def apply_deadzone(err, deadzone):
@@ -138,7 +155,8 @@ class PanTiltController:
             err_x = apply_deadzone(target.x - self._center_x, config.DEADZONE_PX)
             err_y = apply_deadzone(target.y - self._center_y, config.DEADZONE_PX)
             # Зміщення цілі від центру кадру в градусах повороту серво.
-            off_pan = config.PAN_DIR * err_x * config.DEG_PER_PX_X
+            # pan_scale: поправка на нахил камери (біля зеніту і за ним).
+            off_pan = config.PAN_DIR * err_x * config.DEG_PER_PX_X * pan_scale(self.tilt)
             off_tilt = config.TILT_DIR * err_y * config.DEG_PER_PX_Y
 
             self.measured = self._measured_now(target.timestamp - config.CAMERA_DELAY_S)

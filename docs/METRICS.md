@@ -129,7 +129,7 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `detected`, `n_det` | 1/0 — ціль знайдено; кількість детекцій до `pick_primary` | detector |
 | `bbox_x`, `bbox_y`, `bbox_w`, `bbox_h`, `conf` | рамка обраної детекції, px; впевненість | Detection |
 | `u_px`, `v_px` | центр рамки, px | `Detection.center` |
-| `alpha_deg`, `beta_deg` | кутове відхилення цілі від оптичної осі: `α = PAN_DIR·(u − W/2)·DEG_PER_PX_X`, `β = TILT_DIR·(v − H/2)·DEG_PER_PX_Y` (без мертвої зони, у шкалі серво) | recorder |
+| `alpha_deg`, `beta_deg` | кутове відхилення цілі від оптичної осі в кутах серво: `α = PAN_DIR·(u − W/2)·DEG_PER_PX_X·pan_scale(θ_t)`, `β = TILT_DIR·(v − H/2)·DEG_PER_PX_Y` (без мертвої зони; `pan_scale = 1/cos(θ_t − TILT_LEVEL_DEG)` — поправка на нахил, як у регуляторі) | recorder |
 | `theta_p_meas`, `theta_t_meas` | кути приводів за потенціометрами на момент `t_theta` (лінійна інтерполяція історії драйвера) | `driver.angles_at` |
 | `t_theta` | `t_cap − CAMERA_DELAY_S` — момент, на який узято θ (та сама поправка, що в регуляторі) | recorder |
 | `phi_p`, `phi_t` | стабілізований кут цілі `φ = θ + α` (`φ_t = θ_t + β`) | recorder |
@@ -412,8 +412,8 @@ python analyze.py latency --runs runs/lat_probe --flash runs/<flash> --steps run
 #    -> runs/_latency/latency.json: horizon_recommended_s = τ
 
 # 2. Серія експериментів
-python experiments.py --tau 0.25 --main-args "--source sim --driver virtual" --dry-run
-python experiments.py --tau 0.25 --main-args "--source sim --driver virtual"   # або "--source sim --port COM3" (HIL)
+python experiments.py --tau 0.25 --main-args "--port COM3" --dry-run
+python experiments.py --tau 0.25 --main-args "--port COM3"   # віртуальна камера + справжні серво
 
 # 3. Аналіз
 python analyze.py all runs/matrix --latency runs/_latency/latency.json
@@ -425,7 +425,7 @@ python analyze.py run runs/matrix/C2_reactive_h0_ema_r01 --plot   # один п�
 - **Режими `pred_img`, `pred_ang` і фільтри `ab`, `kalman` ще не реалізовані**: CLI їх
   приймає лише для матриці і завершується з помилкою. Колонки `omega_*`, `phi_pred_*` і
   метрика `pred_err_rms` порожні, доки предиктор не виставить атрибути `omega`, `phi_pred`.
-- **Віртуальні серво не мають echo:** у `cmds.csv` `t_cmd_mcu` порожній, τ_tx рахується
+- **Віртуальні серво (лише для автоматичної перевірки, з `main.py`/GUI недоступні) не мають echo:** у `cmds.csv` `t_cmd_mcu` порожній, τ_tx рахується
   за формулою без echo; `servo.csv` без `t_mcu` і АЦП.
 - **C1 у симуляції:** ω росте ступенями 10…90 °/с по 6 с (54 с), далі цикл; щоб знайти
   ω_max, прогін має тривати щонайменше 54 с (`experiments.py` — 90 с).
@@ -435,6 +435,7 @@ python analyze.py run runs/matrix/C2_reactive_h0_ema_r01 --plot   # один п�
   різницю «виміряний − заданий» (до `OFFSET_MAX_DEG`), яку регулятор компенсує, а метрика —
   ні. У симуляції з віртуальними серво її немає.
 - **`α`, `β` лінійні** (`FOV / ширина`), без `atan`: похибка на краю кадру кілька відсотків.
+- **Похибка e рахується в кутах серво.** Біля зеніту (tilt ≈ 90°) різниця по pan перебільшує справжній кутовий промах (там pan майже не змінює напрям камери), тож на сценаріях `overhead` і `dome` e_rms трохи завищена порівняно з кутовою відстанню між напрямами.
 - **`t_cap` — час отримання кадру, а не експозиції.** τ_cap з `identify.py flash`
   показує, наскільки він пізніший за подію.
 - **Часи `t_pc_recv` рядків з одного `read()` однакові**; тому аналіз бере `t_mcu_pc`.

@@ -39,7 +39,29 @@ SCENARIO_NAMES = {
     "C3": "C3 — різка зміна напрямку",
     "C4": "C4 — рух із зупинками",
     "C5": "C5 — зникнення цілі",
+    "sweep": "Горизонтальний проліт (pan 5–175°)",
+    "overhead": "Проліт через зеніт (tilt 20–178°)",
+    "dome": "Обліт усього купола",
+    "random": "Випадкові точки по всьому полю",
 }
+# Підказки до сценаріїв (показуються в списку і на самому списку).
+SCENARIO_TIPS = {
+    "complex": "Плавна 3D-«вісімка» перед установкою: ліворуч-праворуч, вгору-вниз, ближче-далі.",
+    "C1": "Рух по дузі з кутовою швидкістю, що росте ступенями 10, 20, … 90 °/с по 6 с — для ω_max. "
+          "Швидкість об'єкта не використовує.",
+    "C2": "Гармонічні коливання по горизонталі і вертикалі з різними періодами.",
+    "C3": "Рух по ламаній з постійною швидкістю: різка зміна напрямку у вершинах.",
+    "C4": "Та сама «вісімка», але 3 с рух, 2 с зупинка — перерегулювання і час встановлення.",
+    "C5": "«Вісімка», ціль періодично зникає на 3–10 кадрів — повторне захоплення.",
+    "sweep": "Проліт від лівого до правого краю (pan 5–175°) низько над горизонтом.",
+    "overhead": "Проліт спереду через зеніт назад і знову вперед (tilt 178° → 90° → 20°): "
+                "камера переходить через зеніт і дивиться назад догори ногами.",
+    "dome": "Ліссажу по pan і tilt: за кілька циклів ціль проходить усі допустимі кути — "
+            "спереду, згори і позаду.",
+    "random": "Випадкові точки по всьому діапазону кутів, рух між ними по прямих: "
+              "різкі зміни напрямку в будь-якій частині поля.",
+}
+MAX_SPEED_M_S = 30.0  # максимальна швидкість цілі в інтерфейсі, м/с
 RESOLUTIONS = [(640, 480), (800, 600), (1280, 720)]
 MAX_RENDER_WIDTH = 1400  # ширше -- рендеримо менше і масштабуємо
 
@@ -88,6 +110,8 @@ def segment_label(seg):
     names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка"}
     if isinstance(seg, str) and seg.startswith("leg"):
         return f"відрізок {int(seg[3:]) + 1}"
+    if isinstance(seg, str) and seg.startswith("wp"):
+        return f"до точки {int(seg[2:]) + 2}"
     return names.get(seg, str(seg))
 
 
@@ -483,7 +507,10 @@ class MainWindow(QMainWindow):
         g = QGroupBox("Джерело відео")
         f = QFormLayout(g)
         self.rb_camera = QRadioButton("Реальна камера")
-        self.rb_sim = QRadioButton("Симуляція")
+        self.rb_camera.setToolTip("Кадри з USB-камери на установці. Параметри симуляції неактивні.")
+        self.rb_sim = QRadioButton("Симуляція (віртуальна камера)")
+        self.rb_sim.setToolTip("Кадри рендеряться у віртуальній 3D-сцені з кутів, які виміряли "
+                               "потенціометри справжніх серво (режим HIL). Ціль літає за обраним сценарієм.")
         self.rb_sim.setChecked(True)
         self.source_group = QButtonGroup(self)
         for rb in (self.rb_camera, self.rb_sim):
@@ -492,23 +519,19 @@ class MainWindow(QMainWindow):
             rb.toggled.connect(self._on_options_changed)
         self.sp_camera = QSpinBox()
         self.sp_camera.setRange(0, 9)
+        self.sp_camera.setToolTip("Номер USB-камери в системі (0 — перша). Якщо не відкривається, спробуйте 1.")
         f.addRow("Індекс камери", self.sp_camera)
         v.addWidget(g)
 
-        g = QGroupBox("Сервоприводи")
+        g = QGroupBox("Сервоприводи (Arduino)")
+        g.setToolTip("Завжди справжні серво: Arduino з pan_tilt_control.ino по Serial.")
         f = QFormLayout(g)
-        self.rb_serial = QRadioButton("Serial — справжні серво (HIL)")
-        self.rb_virtual = QRadioButton("Віртуальні серво")
-        self.rb_virtual.setChecked(True)
-        self.driver_group = QButtonGroup(self)
-        for rb in (self.rb_serial, self.rb_virtual):
-            self.driver_group.addButton(rb)
-            f.addRow(rb)
-            rb.toggled.connect(self._on_options_changed)
         row = QHBoxLayout()
         self.cb_port = QComboBox()
         self.cb_port.setEditable(True)
         self.cb_port.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cb_port.setToolTip("Serial-порт Arduino (COM3 тощо). Можна вписати вручну. "
+                                "Закрийте Serial Monitor в Arduino IDE — інакше порт зайнятий.")
         self.bt_ports = QToolButton()
         self.bt_ports.setText("⟳")
         self.bt_ports.setToolTip("Оновити список портів")
@@ -517,10 +540,14 @@ class MainWindow(QMainWindow):
         row.addWidget(self.bt_ports)
         f.addRow("COM-порт", row)
         self.ch_calibrate = QCheckBox("Калібрувати потенціометри при старті")
+        self.ch_calibrate.setToolTip("Серво по черзі повільно пройдуть свої межі (~10–20 с), калібрування "
+                                     "збережеться в EEPROM. Потрібно один раз і після зміни меж "
+                                     "або перестановки кронштейна.")
         f.addRow(self.ch_calibrate)
         self.ch_log = QCheckBox("Записувати прогін у runs/ (CSV, docs/METRICS.md)")
         self.ch_log.setChecked(True)
-        self.ch_log.setToolTip("frames/servo/truth/events/cmds.csv і config.json для analyze.py")
+        self.ch_log.setToolTip("Записати прогін у runs/<дата>_<сценарій>_reactive/: frames/servo/truth/"
+                               "events/cmds.csv і config.json.\nМетрики: python analyze.py run <папка> --plot")
         f.addRow(self.ch_log)
         v.addWidget(g)
 
@@ -532,33 +559,49 @@ class MainWindow(QMainWindow):
         self.cb_res = QComboBox()
         for w, h in RESOLUTIONS:
             self.cb_res.addItem(f"{w}×{h}", (w, h))
+        self.cb_res.setToolTip("Роздільність кадру віртуальної камери. Більша — точніше, але повільніший рендер.")
         f.addRow("Роздільність", self.cb_res)
         self.cb_scenario = QComboBox()
         for key in settings.SCENARIOS:
             self.cb_scenario.addItem(SCENARIO_NAMES[key], key)
+            self.cb_scenario.setItemData(self.cb_scenario.count() - 1, SCENARIO_TIPS[key],
+                                         Qt.ItemDataRole.ToolTipRole)
+        self.cb_scenario.currentIndexChanged.connect(
+            lambda _: self.cb_scenario.setToolTip(SCENARIO_TIPS[self.cb_scenario.currentData()]))
+        self.cb_scenario.setToolTip(SCENARIO_TIPS[self.cb_scenario.currentData()])
         f.addRow("Сценарій", self.cb_scenario)
-        self.sp_speed = self._dspin(0.2, 10.0, settings.DEFAULT_SPEED_M_S, 0.1, " м/с",
-                                    "Середня лінійна швидкість цілі вздовж траєкторії, м/с.\n"
+        self.sp_speed = self._dspin(0.2, MAX_SPEED_M_S, settings.DEFAULT_SPEED_M_S, 0.5, " м/с",
+                                    f"Середня лінійна швидкість цілі вздовж траєкторії, 0.2–{MAX_SPEED_M_S:.0f} м/с.\n"
+                                    "Кутова швидкість ≈ лінійна / відстань: 8 м/с на 8 м ≈ 57 °/с. "
+                                    "Серво повертається до ~150 °/с (обмеження регулятора), тож на великих "
+                                    "швидкостях ціль вилітатиме з кадру.\n"
                                     "Сценарій C1 її не використовує: там кутова швидкість росте "
                                     "ступенями 10, 20, … 90 °/с.")
         f.addRow("Швидкість об'єкта", self.sp_speed)
         self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " м",
-                                       "Середня горизонтальна відстань від установки до цілі")
+                                       "Середня відстань від установки до цілі. Ближче — та сама швидкість "
+                                       "дає більшу кутову швидкість, а ціль у кадрі більша.")
         f.addRow("Відстань до цілі", self.sp_distance)
         # Не нижче 2.5 м: траєкторії коливаються по висоті на ±1.2 м, а камера (на 1.2 м)
         # нижче горизонту не опускається (tilt 180° -- горизонт, це межа TILT_MAX).
         self.sp_height = self._dspin(2.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
                                      "Висота центру траєкторії над землею (камера — на 1.2 м і нижче "
-                                     "горизонту не дивиться, тому не менше 2.5 м)")
+                                     "горизонту не дивиться, тому не менше 2.5 м).\n"
+                                     "Сценарії sweep, overhead, dome, random її не використовують: "
+                                     "висоту в них задає кут tilt.")
         f.addRow("Висота траєкторії", self.sp_height)
         self.sp_hfov = self._dspin(20.0, 100.0, settings.DEFAULT_HFOV_DEG, 1.0, "°",
-                                   "Горизонтальний кут огляду; вертикальний рахується з пропорції кадру")
+                                   "Горизонтальний кут огляду віртуальної камери; вертикальний рахується з "
+                                   "пропорції кадру.\nДля порівняння з реальною камерою поставте її кут огляду "
+                                   "(CAMERA_HFOV_DEG у config.py).")
         f.addRow("Кут огляду HFOV", self.sp_hfov)
         self.lb_vfov = QLabel()
         self.lb_vfov.setObjectName("status")
+        self.lb_vfov.setToolTip("Вертикальний кут огляду пінхол-камери з тією самою фокусною відстанню")
         f.addRow(self.lb_vfov)
         self.sp_size = self._dspin(0.2, 3.0, settings.DEFAULT_TARGET_SIZE_M, 0.1, " м",
-                                   "Розмах цілі-дрона (від пропелера до пропелера)")
+                                   "Розмах цілі-дрона (від пропелера до пропелера). Замала далеко — "
+                                   "детектор її не побачить (MIN_CONTOUR_AREA).")
         f.addRow("Розмір цілі", self.sp_size)
         self.sp_latency = QSpinBox()
         self.sp_latency.setRange(0, 500)
@@ -566,7 +609,8 @@ class MainWindow(QMainWindow):
         self.sp_latency.setSuffix(" мс")
         self.sp_latency.setValue(int(round(settings.DEFAULT_LATENCY_S * 1000)))
         self.sp_latency.setToolTip("Імітована затримка камери: кадр показує сцену такою, якою вона "
-                                   "була стільки мілісекунд тому")
+                                   "була стільки мілісекунд тому.\nРегулятор вважає її рівною CAMERA_DELAY_S "
+                                   "(50 мс); інше значення перевіряє вплив помилки цієї оцінки.")
         f.addRow("Латентність камери", self.sp_latency)
         for w in (self.cb_res, self.cb_scenario):
             w.currentIndexChanged.connect(self._on_options_changed)
@@ -578,9 +622,12 @@ class MainWindow(QMainWindow):
         self.bt_start = QPushButton("▶  Старт")
         self.bt_start.setObjectName("start")
         self.bt_start.clicked.connect(self.start)
+        self.bt_start.setToolTip("Відкрити порт Arduino, (за потреби) відкалібрувати, повести камеру "
+                                 "в домашню позицію і почати стеження")
         self.bt_stop = QPushButton("■  Стоп")
         self.bt_stop.setObjectName("stop")
         self.bt_stop.clicked.connect(self.stop)
+        self.bt_stop.setToolTip("Зупинити стеження, повільно повернути камеру додому, закрити запис прогону")
         self.bt_stop.setEnabled(False)
         row.addWidget(self.bt_start)
         row.addWidget(self.bt_stop)
@@ -629,13 +676,12 @@ class MainWindow(QMainWindow):
     def _update_enabled(self):
         running = self.worker is not None
         sim = self.rb_sim.isChecked()
-        serial = self.rb_serial.isChecked()
-        for w in (self.rb_camera, self.rb_sim, self.rb_serial, self.rb_virtual):
+        for w in (self.rb_camera, self.rb_sim):
             w.setEnabled(not running)
         self.sp_camera.setEnabled(not running and not sim)
-        self.cb_port.setEnabled(not running and serial)
-        self.bt_ports.setEnabled(not running and serial)
-        self.ch_calibrate.setEnabled(not running and serial)
+        self.cb_port.setEnabled(not running)
+        self.bt_ports.setEnabled(not running)
+        self.ch_calibrate.setEnabled(not running)
         self.ch_log.setEnabled(not running)
         self.sim_group.setEnabled(not running and sim)
         self.bt_start.setEnabled(not running)
@@ -655,18 +701,16 @@ class MainWindow(QMainWindow):
             src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
         else:
             src = f"Реальна камера #{self.sp_camera.value()}"
-        drv = "серво HIL" if self.rb_serial.isChecked() else "віртуальні серво"
-        return f"{src} · {drv}"
+        return f"{src} · серво {self.cb_port.currentText().strip() or '—'}"
 
     # ---- старт / стоп ----
     def start(self):
         if self.worker is not None:
             return
-        if self.rb_serial.isChecked() and not self.cb_port.currentText().strip():
-            self.lb_status.setText("Вкажіть COM-порт для драйвера Serial.")
+        if not self.cb_port.currentText().strip():
+            self.lb_status.setText("Вкажіть COM-порт Arduino.")
             return
-        opts = PipelineOptions(source="sim" if self.rb_sim.isChecked() else "camera",
-                               driver="serial" if self.rb_serial.isChecked() else "virtual",
+        opts = PipelineOptions(source="sim" if self.rb_sim.isChecked() else "camera", driver="serial",
                                port=self.cb_port.currentText().strip() or None,
                                camera_index=self.sp_camera.value(),
                                calibrate=self.ch_calibrate.isChecked(),
@@ -748,7 +792,8 @@ class MainWindow(QMainWindow):
             if isinstance(seg, (int, float)):
                 extra = f"ω = {seg} °/с"
             else:
-                extra = "" if seg in ("complex", "harmonic") else f"фаза: {segment_label(seg)}"
+                plain = ("complex", "harmonic", "sweep", "overhead", "dome")
+                extra = "" if seg in plain else f"фаза: {segment_label(seg)}"
         else:
             if self._run_t0 is None:
                 self._run_t0 = payload["t_cap"]

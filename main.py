@@ -24,11 +24,10 @@ def parse_resolution(text):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Трекінг червоної цілі pan-tilt камерою (реальною або віртуальною)")
-    parser.add_argument("--source", choices=["camera", "sim"], default="camera",
-                        help="Джерело кадрів: USB-камера або віртуальна сцена")
-    parser.add_argument("--driver", choices=["serial", "virtual"], default="serial",
-                        help="Серво: Arduino по Serial або віртуальна модель")
-    parser.add_argument("--port", help="Serial-порт Arduino, напр. COM5 (обов'язковий для --driver serial)")
+    parser.add_argument("--source", choices=["sim", "camera"], default="sim",
+                        help="Джерело кадрів: віртуальна сцена (за замовч.) або USB-камера. "
+                             "Серво завжди справжні (Arduino)")
+    parser.add_argument("--port", required=True, help="Serial-порт Arduino, напр. COM5")
     parser.add_argument("--camera", type=int, default=0, help="Індекс USB-камери")
     parser.add_argument("--calibrate", action="store_true",
                         help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
@@ -67,8 +66,6 @@ def parse_args(argv=None):
     exp.add_argument("--note", default="", help="Довільна примітка в config.json")
     args = parser.parse_args(argv)
 
-    if args.driver == "serial" and not args.port:
-        parser.error("--port обов'язковий для --driver serial")
     if args.mode not in IMPLEMENTED_MODES:
         parser.error(f"режим {args.mode} ще не реалізовано (є: {', '.join(IMPLEMENTED_MODES)})")
     if args.filter not in IMPLEMENTED_FILTERS:
@@ -86,7 +83,7 @@ def main(argv=None):
                            distance_m=args.sim_distance, speed_m_s=args.sim_speed,
                            height_m=args.sim_height, target_size_m=args.target_size,
                            latency_s=args.sim_latency)
-    opts = PipelineOptions(source=args.source, driver=args.driver, port=args.port,
+    opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
                            scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params)
 
@@ -99,7 +96,7 @@ def main(argv=None):
     logger = None
     try:
         if not args.no_log:
-            cfg = run_config(pipeline, source=args.source, driver=args.driver, mode=args.mode,
+            cfg = run_config(pipeline, source=args.source, driver="serial", mode=args.mode,
                              horizon_s=args.horizon, scenario=args.scenario, repeat=args.repeat,
                              filter_name=args.filter, filter_q=args.filter_q, filter_r=args.filter_r,
                              sim_params=sim_params if args.source == "sim" else None, port=args.port,

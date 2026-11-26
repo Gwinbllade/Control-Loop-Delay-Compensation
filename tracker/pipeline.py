@@ -102,7 +102,9 @@ class PipelineOptions:
     """Що збирати: джерело кадрів, драйвер серво, параметри симуляції."""
 
     source: str = "camera"  # "camera" | "sim"
-    driver: str = "serial"  # "serial" | "virtual"
+    # "serial" -- справжні серво (Arduino); з main.py і GUI інших варіантів немає.
+    # "virtual" -- модель серво, лише для автоматичної перевірки без обладнання (скрипти).
+    driver: str = "serial"
     port: Optional[str] = None
     camera_index: int = 0
     calibrate: bool = False

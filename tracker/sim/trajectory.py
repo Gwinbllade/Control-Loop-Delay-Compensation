@@ -16,7 +16,12 @@
 segment -- мітка фази сценарію (для журналу/аналізу):
     complex -> "complex", C1 -> ω у °/с (число), C2 -> "harmonic",
     C3 -> "leg<i>" (номер прямого відрізка), C4 -> "move"/"stop",
-    C5 -> "visible"/"hidden".
+    C5 -> "visible"/"hidden", sweep/overhead/dome -> назва, random -> "wp<i>".
+
+Траєкторії sweep, overhead, dome, random задано прямо в кутах серво
+(_ServoSpace) і проходять майже весь допустимий діапазон: pan 5–175°,
+tilt 20–178° -- спереду, через зеніт і позаду установки. height вони не
+використовують (висоту задає tilt).
 """
 
 import math
@@ -24,6 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import config
 from . import settings
 
 
@@ -197,8 +203,120 @@ class BlinkTrajectory(ComplexTrajectory):
         return TrajSample(self.pos(t), vis, "visible" if vis else "hidden")
 
 
+# ---------------------------------------------------------------- траєкторії на весь діапазон кутів
+def servo_point(pan, tilt, dist):
+    """Точка на відстані dist від центру обертання в напрямку, куди дивиться камера
+    з кутами серво (pan, tilt). tilt < 90° -- за зенітом, позаду установки."""
+    yaw, pitch = settings.map_servo_to_camera(pan, tilt)
+    a, b = math.radians(yaw), math.radians(pitch)
+    px, py, pz = settings.pivot_position()
+    return (px - dist * math.sin(a) * math.cos(b), py + dist * math.cos(a) * math.cos(b),
+            pz + dist * math.sin(b))
+
+
+# Робочий діапазон нових траєкторій -- майже всі допустимі кути серво
+# (config.PAN/TILT_MIN..MAX) із запасом, щоб ціль не впиралась у межу.
+FULL_PAN = (5.0, 175.0)
+FULL_TILT = (20.0, 178.0)
+
+
+def _span(lo_hi, s):
+    """s у [−1, 1] -> значення в діапазоні lo_hi."""
+    lo, hi = lo_hi
+    return (lo + hi) / 2 + (hi - lo) / 2 * s
+
+
+class _ServoSpace(_TimeScaled):
+    """Траєкторія, задана в кутах серво: angles(τ) -> (pan, tilt, множник відстані).
+
+    Так вона гарантовано лишається в досяжних кутах. speed -- середня лінійна
+    швидкість цілі в просторі, м/с (кутова залежить від відстані).
+    """
+
+    def angles(self, tau):
+        raise NotImplementedError
+
+    def shape(self, tau):
+        pan, tilt, k = self.angles(tau)
+        return servo_point(pan, tilt, self.d * k)
+
+    def sample(self, t, frame=0):
+        return TrajSample(self.pos(t), True, self.name)
+
+
+class SweepTrajectory(_ServoSpace):
+    """Горизонтальний проліт: pan від краю до краю (5–175°), низько над горизонтом,
+    з повільним коливанням висоти."""
+
+    name = "sweep"
+
+    def angles(self, tau):
+        pan = _span(FULL_PAN, math.sin(2 * math.pi * tau / 20.0))
+        tilt = _span((150.0, 178.0), math.sin(2 * math.pi * tau / 7.0))
+        return pan, tilt, 1.0 + 0.1 * math.sin(2 * math.pi * tau / 11.0)
+
+
+class OverheadTrajectory(_ServoSpace):
+    """Вертикальний проліт через зеніт: tilt від горизонту спереду (178°) через
+    зеніт (90°) назад (20°) і знову вперед; pan трохи гуляє навколо 90°."""
+
+    name = "overhead"
+
+    def angles(self, tau):
+        tilt = _span(FULL_TILT, math.cos(2 * math.pi * tau / 20.0))
+        pan = 90.0 + 30.0 * math.sin(2 * math.pi * tau / 13.0)
+        return pan, tilt, 1.0
+
+
+class DomeTrajectory(_ServoSpace):
+    """Обліт усього «купола»: pan і tilt -- Ліссажу з різними періодами,
+    за кілька циклів ціль проходить усі допустимі кути (спереду, згори, позаду)."""
+
+    name = "dome"
+
+    def angles(self, tau):
+        pan = _span(FULL_PAN, math.sin(2 * math.pi * tau / 23.0))
+        # Фаза 1.12: на старті tilt ≈ 170° -- ціль біля домашньої позиції (90, 180), у кадрі.
+        tilt = _span(FULL_TILT, math.sin(2 * math.pi * tau / 9.0 + 1.12))
+        return pan, tilt, 1.0 + 0.15 * math.sin(2 * math.pi * tau / 17.0)
+
+
+class RandomTrajectory(_ServoSpace):
+    """Випадкові точки по всьому діапазону кутів (seed), рух між ними по прямих
+    у кутах серво: різкі зміни напрямку в будь-якій частині поля."""
+
+    name = "random"
+    N_POINTS = 14
+    SEED = 7
+
+    def __init__(self, distance, speed, height):
+        rng = np.random.default_rng(self.SEED)
+        pts = [(90.0, 170.0, 1.0)]
+        for _ in range(self.N_POINTS - 1):
+            pts.append((rng.uniform(*FULL_PAN), rng.uniform(*FULL_TILT), rng.uniform(0.8, 1.2)))
+        self.pts = pts + [pts[0]]
+        self.period = 4.0 * self.N_POINTS
+        super().__init__(distance, speed, height, nominal_period=self.period)
+
+    def _index(self, tau):
+        x = (tau % self.period) / self.period * self.N_POINTS
+        i = min(int(x), self.N_POINTS - 1)
+        return i, x - i
+
+    def angles(self, tau):
+        i, f = self._index(tau)
+        a, b = self.pts[i], self.pts[i + 1]
+        return tuple(a[j] + f * (b[j] - a[j]) for j in range(3))
+
+    def sample(self, t, frame=0):
+        i, _ = self._index(self._k * t)
+        return TrajSample(self.pos(t), True, f"wp{i}")
+
+
 _CLASSES = {"complex": ComplexTrajectory, "C1": ArcStepsTrajectory, "C2": HarmonicTrajectory,
-            "C3": ZigZagTrajectory, "C4": StopGoTrajectory, "C5": BlinkTrajectory}
+            "C3": ZigZagTrajectory, "C4": StopGoTrajectory, "C5": BlinkTrajectory,
+            "sweep": SweepTrajectory, "overhead": OverheadTrajectory, "dome": DomeTrajectory,
+            "random": RandomTrajectory}
 
 
 def make_trajectory(name, distance=settings.DEFAULT_DISTANCE_M, speed=settings.DEFAULT_SPEED_M_S,
@@ -208,11 +326,26 @@ def make_trajectory(name, distance=settings.DEFAULT_DISTANCE_M, speed=settings.D
     return _CLASSES[name](distance, speed, height)
 
 
+def _limits_excess(pan, tilt):
+    """На скільки градусів (pan, tilt) виходять за config.PAN/TILT_MIN..MAX (0 -- в межах)."""
+    return (max(0.0, config.PAN_MIN - pan, pan - config.PAN_MAX)
+            + max(0.0, config.TILT_MIN - tilt, tilt - config.TILT_MAX))
+
+
 def reference_angles(pos):
-    """Кути серво (pan, tilt), при яких ціль у pos точно в центрі кадру."""
+    """Кути серво (pan, tilt), при яких ціль у pos точно в центрі кадру.
+
+    Той самий напрям дають дві пари кутів: «спереду» (yaw, pitch ≤ 90°) і
+    «через зеніт» (yaw + 180°, 180° − pitch) -- камера дивиться назад догори
+    ногами. Обирається пара в межах серво (для цілі позаду досяжна лише
+    друга); якщо в межах обидві або жодна -- та, що менше за них виходить.
+    """
     px, py, pz = settings.pivot_position()
     yaw, pitch = settings.direction_to_yaw_pitch(pos[0] - px, pos[1] - py, pos[2] - pz)
-    return settings.map_camera_to_servo(yaw, pitch)
+    front = settings.map_camera_to_servo(yaw, pitch)
+    yaw_b = (yaw + 360.0) % 360.0 - 180.0  # yaw + 180°, у діапазоні [−180, 180)
+    back = settings.map_camera_to_servo(yaw_b, 180.0 - pitch)
+    return min((front, back), key=lambda a: _limits_excess(*a))
 
 
 def reachable_range(traj, duration=60.0, step=0.05):
