@@ -16,7 +16,7 @@ import math
 
 import numpy as np
 
-from .render import Ground, Mesh
+from .render import Ground, Mesh, basis
 from . import settings
 
 # ---- Кольори BGR ----
@@ -88,7 +88,6 @@ def rot_z(deg):
 
 def camera_rotation(yaw, pitch):
     """Локальні осі тіла (x праворуч, y вперед, z вгору) -> світ для орієнтації (yaw, pitch)."""
-    from .render import basis
     r, u, d = basis(yaw, pitch)
     return np.stack([r, d, u], axis=1)
 

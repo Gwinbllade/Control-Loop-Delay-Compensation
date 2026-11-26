@@ -15,9 +15,8 @@ import sys
 import threading
 import traceback
 
-import cv2
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPushButton,
@@ -81,6 +80,14 @@ QCheckBox::indicator:checked { background: #3b82f6; border-color: #3b82f6; }
 QRadioButton::indicator:disabled, QCheckBox::indicator:disabled { border-color: #3a414c; }
 QRadioButton:disabled, QCheckBox:disabled { color: #5d6573; }
 """
+
+
+def segment_label(seg):
+    """Мітка фази сценарію (trajectory.py) -> підпис у плашці."""
+    names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка"}
+    if isinstance(seg, str) and seg.startswith("leg"):
+        return f"відрізок {int(seg[3:]) + 1}"
+    return names.get(seg, str(seg))
 
 
 def bgr_to_qimage(img):
@@ -288,14 +295,14 @@ class SceneView(QWidget):
 
     def _toggle_inset(self):
         self.inset.enlarged = not self.inset.enlarged
-        self._layout_children()
+        self.layout_children()
         self.inset.update()
 
     def resizeEvent(self, event):
-        self._layout_children()
+        self.layout_children()
         self.view_changed.emit()
 
-    def _layout_children(self):
+    def layout_children(self):
         w, h = self.width(), self.height()
         frac = 0.62 if self.inset.enlarged else 0.33
         iw = int(w * frac)
@@ -363,15 +370,15 @@ class SceneView(QWidget):
         lines = [(big, self.time_text, QColor("white")), (small, self.mode_text, QColor("#cfd8e6"))]
         if self.extra_text:
             lines.append((small, self.extra_text, QColor("#9fb0c6")))
-        width = max(QFontMetricsWrapper.width(p, f, t) for f, t, _ in lines) + 28
-        height = sum(QFontMetricsWrapper.height(p, f) for f, _, _ in lines) + 18
+        width = max(_Metrics.width(p, f, t) for f, t, _ in lines) + 28
+        height = sum(_Metrics.height(p, f) for f, _, _ in lines) + 18
         rect = QRectF(12, 12, width, height)
         self._panel(p, rect)
         y = rect.top() + 9
         for font, text, color in lines:
             p.setFont(font)
             p.setPen(color)
-            fh = QFontMetricsWrapper.height(p, font)
+            fh = _Metrics.height(p, font)
             p.drawText(QRectF(rect.left() + 14, y, width, fh), Qt.AlignmentFlag.AlignVCenter, text)
             y += fh
 
@@ -379,8 +386,8 @@ class SceneView(QWidget):
         font = QFont(self.font())
         font.setPointSizeF(9.5)
         p.setFont(font)
-        fh = QFontMetricsWrapper.height(p, font) + 4
-        tw = max(QFontMetricsWrapper.width(p, font, t) for _, t in self.LEGEND)
+        fh = _Metrics.height(p, font) + 4
+        tw = max(_Metrics.width(p, font, t) for _, t in self.LEGEND)
         w, h = tw + 64, fh * len(self.LEGEND) + 14
         rect = QRectF(self.width() - w - 12, self.height() - h - 12, w, h)
         self._panel(p, rect)
@@ -393,7 +400,9 @@ class SceneView(QWidget):
             y += fh
 
 
-class QFontMetricsWrapper:
+class _Metrics:
+    """Розміри тексту заданим шрифтом (QPainter перемикає шрифт)."""
+
     @staticmethod
     def width(p, font, text):
         p.setFont(font)
@@ -691,7 +700,7 @@ class MainWindow(QMainWindow):
         self.view.set_image(bgr_to_qimage(img))
         if payload is not None:
             self.view.inset.set_image(bgr_to_qimage(payload["overlay"]))
-            self.view._layout_children()
+            self.view.layout_children()
 
     def _scene_state(self):
         """Стан для оглядової сцени: з останнього кадру конвеєра або попередній перегляд."""
@@ -714,7 +723,7 @@ class MainWindow(QMainWindow):
             if isinstance(seg, (int, float)):
                 extra = f"ω = {seg} °/с"
             else:
-                extra = "" if seg in ("complex", "harmonic") else f"фаза: {seg}"
+                extra = "" if seg in ("complex", "harmonic") else f"фаза: {segment_label(seg)}"
         else:
             if self._run_t0 is None:
                 self._run_t0 = payload["t_cap"]
