@@ -66,6 +66,9 @@ class PanTiltController:
         self._feedback_ok = True  # False -- зворотний зв'язок визнано хибним
         self._fault_since = None
         self._last_time = None
+        # Для логування: коли команду пораховано і що повернув драйвер (sent, t_sent, cmd_id).
+        self.t_cmd_ready = None
+        self.last_send = None
 
     def home(self, wait=True):
         """Повільно веде камеру в домашню позицію; wait -- дочекатися, поки доїде."""
@@ -167,5 +170,6 @@ class PanTiltController:
                 tilt_speed = clamp(gain * tilt_err, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
                 self.tilt = clamp(self.tilt + tilt_speed * dt, config.TILT_MIN, config.TILT_MAX)
 
-        self._driver.move_to(self.pan, self.tilt)
+        self.t_cmd_ready = clock.now()
+        self.last_send = self._driver.move_to(self.pan, self.tilt)
         return self.pan, self.tilt

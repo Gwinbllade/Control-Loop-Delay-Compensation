@@ -1,0 +1,162 @@
+"""Папка прогону runs/<run_id>/ і запис усіх його файлів."""
+
+import json
+import os
+import platform
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+
+from .. import clock, config
+from .fields import FILES
+from .writer import AsyncCsvWriter
+
+ECHO_WAIT_S = 1.0  # скільки чекати echo команди, перш ніж записати її без t_cmd_mcu
+
+
+def git_info():
+    """Хеш коміту і чи є незакомічені зміни (версія коду для config.json)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def run(*args):
+        try:
+            return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    commit = run("rev-parse", "HEAD")
+    return {
+        "git_commit": commit or None,
+        "git_branch": run("rev-parse", "--abbrev-ref", "HEAD") or None,
+        "git_dirty": bool(run("status", "--porcelain", "--untracked-files=no")) if commit else None,
+    }
+
+
+def config_snapshot():
+    """Усі константи tracker/config.py (лише JSON-сумісні значення)."""
+    snap = {}
+    for name in dir(config):
+        if not name.isupper():
+            continue
+        value = getattr(config, name)
+        try:
+            json.dumps(value)
+        except TypeError:
+            value = repr(value)
+        snap[name] = value
+    return snap
+
+
+def make_run_id(mode, scenario=None, repeat=None):
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    parts = [stamp, scenario or "live", mode]
+    if repeat is not None:
+        parts.append(f"r{repeat}")
+    return "_".join(parts)
+
+
+class RunLogger:
+    """Створює runs/<run_id>/ і пише config.json, CSV-файли, runtime.json.
+
+    Усі методи запису неблокувальні і безпечні для виклику з різних потоків
+    (рядки сервоприводів приходять з потоку драйвера).
+    """
+
+    enabled = True
+
+    def __init__(self, runs_dir, run_id, run_config):
+        self.run_id = run_id
+        self.path = os.path.join(runs_dir, run_id)
+        if os.path.exists(self.path):
+            raise FileExistsError(f"Прогін {self.path} уже існує -- задайте інший --run-id.")
+        os.makedirs(self.path)
+        meta = {"run_id": run_id, "started": datetime.now().isoformat(timespec="seconds"),
+                **git_info(), "python": sys.version.split()[0], "platform": platform.platform(),
+                **run_config, "config": config_snapshot()}
+        with open(os.path.join(self.path, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, ensure_ascii=False, indent=2)
+
+        self._csv = AsyncCsvWriter({key: (os.path.join(self.path, f"{key}.csv"), fields)
+                                    for key, fields in FILES.items()})
+        self._lock = threading.Lock()
+        self._pending_cmds = {}  # cmd_id -> рядок cmds.csv, що чекає echo
+        self._early_echo = {}  # cmd_id -> t_cmd_mcu (echo прийшло раніше за cmd())
+        self._t_start = clock.now()
+        self._cpu_start = time.process_time()
+        self.extra_runtime = {}  # main.py додає сюди підсумки (fps, синхронізація...)
+
+    # ---- запис ----
+    def frame(self, row):
+        self._csv.put("frames", row)
+
+    def servo(self, row):
+        self._csv.put("servo", row)
+
+    def truth(self, row):
+        self._csv.put("truth", row)
+
+    def event(self, type_, details="", t=None):
+        self._csv.put("events", {"t": clock.now() if t is None else t, "type": type_, "details": details})
+
+    def cmd(self, row):
+        """Надіслана команда; рядок пишеться, коли прийде echo або мине ECHO_WAIT_S."""
+        with self._lock:
+            t_mcu = self._early_echo.pop(row["cmd_id"], None)
+            if t_mcu is not None:
+                self._csv.put("cmds", {**row, "t_cmd_mcu": t_mcu})
+            else:
+                self._pending_cmds[row["cmd_id"]] = row
+            self._expire(row["t_cmd_sent"])
+
+    def echo(self, cmd_id, t_mcu_us, t_cmd_mcu):
+        """Слухач драйвера echo_listener: команда cmd_id дійшла до МК."""
+        with self._lock:
+            row = self._pending_cmds.pop(cmd_id, None)
+            if row is not None:
+                self._csv.put("cmds", {**row, "t_cmd_mcu": t_cmd_mcu})
+            elif t_cmd_mcu is not None:
+                self._early_echo[cmd_id] = t_cmd_mcu
+                if len(self._early_echo) > 100:  # echo команд, яких немає в лозі (park)
+                    self._early_echo.pop(next(iter(self._early_echo)))
+
+    def _expire(self, now):
+        if now is None:
+            return
+        for cmd_id in [k for k, r in self._pending_cmds.items()
+                       if r["t_cmd_sent"] is not None and now - r["t_cmd_sent"] > ECHO_WAIT_S]:
+            self._csv.put("cmds", self._pending_cmds.pop(cmd_id))
+
+    def close(self):
+        with self._lock:
+            for row in self._pending_cmds.values():
+                self._csv.put("cmds", row)
+            self._pending_cmds.clear()
+        duration = clock.now() - self._t_start
+        cpu = time.process_time() - self._cpu_start
+        self._csv.close()
+        runtime = {"duration_s": duration, "cpu_process_s": cpu,
+                   "cpu_load": cpu / duration if duration > 0 else None,
+                   "cpu_count": os.cpu_count(), "rows": dict(self._csv.counts), **self.extra_runtime}
+        with open(os.path.join(self.path, "runtime.json"), "w", encoding="utf-8") as fh:
+            json.dump(runtime, fh, ensure_ascii=False, indent=2)
+
+
+class NullLogger:
+    """Логування вимкнене (--no-log): ті самі методи, нічого не пишуть."""
+
+    enabled = False
+    run_id = None
+    path = None
+
+    def __init__(self):
+        self.extra_runtime = {}
+
+    def frame(self, row): pass
+    def servo(self, row): pass
+    def truth(self, row): pass
+    def event(self, type_, details="", t=None): pass
+    def cmd(self, row): pass
+    def echo(self, cmd_id, t_mcu_us, t_cmd_mcu): pass
+    def close(self): pass
