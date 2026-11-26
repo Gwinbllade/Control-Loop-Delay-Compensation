@@ -2,68 +2,88 @@ import argparse
 
 import cv2
 
-from tracker import config
-from tracker.camera import Camera
-from tracker.control import PanTiltController, SerialServoDriver
-from tracker.detection import RedBlobDetector, pick_primary
-from tracker.prediction import EmaPredictor
+from tracker import clock
+from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
+from tracker.sim import settings as sim_settings
 
 
-def draw_overlay(frame, detection, target, pan, tilt, measured):
-    if detection is not None:
-        x, y, w, h = detection.x, detection.y, detection.w, detection.h
-        cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-    if target is not None:
-        cv2.circle(frame, (int(target.x), int(target.y)), 4, (0, 0, 255), -1)
-    center = (config.FRAME_WIDTH // 2, config.FRAME_HEIGHT // 2)
-    cv2.drawMarker(frame, center, (255, 255, 0), cv2.MARKER_CROSS, 16, 1)
-    cv2.putText(frame, f"pan={int(pan)} tilt={int(tilt)}", (10, 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-    # Виміряні потенціометрами кути на момент кадру; "--", якщо зворотного зв'язку немає.
-    fb = "--" if measured is None else f"{measured[0]:.1f} / {measured[1]:.1f}"
-    cv2.putText(frame, f"fb={fb}", (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+def parse_resolution(text):
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("роздільність у форматі WxH, напр. 640x480")
+    return w, h
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Тест pan-tilt без YOLO: трекінг червоної плями")
-    parser.add_argument("--port", required=True, help="Serial-порт Arduino, напр. /dev/ttyACM0 або COM5")
+    parser = argparse.ArgumentParser(description="Трекінг червоної цілі pan-tilt камерою (реальною або віртуальною)")
+    parser.add_argument("--source", choices=["camera", "sim"], default="camera",
+                        help="Джерело кадрів: USB-камера або віртуальна сцена")
+    parser.add_argument("--driver", choices=["serial", "virtual"], default="serial",
+                        help="Серво: Arduino по Serial або віртуальна модель")
+    parser.add_argument("--port", help="Serial-порт Arduino, напр. COM5 (обов'язковий для --driver serial)")
     parser.add_argument("--camera", type=int, default=0, help="Індекс USB-камери")
     parser.add_argument("--calibrate", action="store_true",
                         help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
+    sim = parser.add_argument_group("симуляція (--source sim)")
+    sim.add_argument("--scenario", choices=sim_settings.SCENARIOS, default=sim_settings.DEFAULT_SCENARIO,
+                     help="Траєкторія цілі")
+    sim.add_argument("--sim-res", type=parse_resolution, default=sim_settings.DEFAULT_RES,
+                     help="Роздільність кадру віртуальної камери, WxH (за замовч. 640x480)")
+    sim.add_argument("--sim-hfov", type=float, default=sim_settings.DEFAULT_HFOV_DEG,
+                     help="Горизонтальний кут огляду віртуальної камери, °; вертикальний -- з пропорції кадру")
+    sim.add_argument("--sim-speed", type=float, default=sim_settings.DEFAULT_SPEED_M_S,
+                     help="Середня лінійна швидкість цілі, м/с (C1 не використовує)")
+    sim.add_argument("--sim-distance", type=float, default=sim_settings.DEFAULT_DISTANCE_M,
+                     help="Середня відстань від установки до цілі, м")
+    sim.add_argument("--sim-height", type=float, default=sim_settings.DEFAULT_HEIGHT_M,
+                     help="Висота центру траєкторії над землею, м")
+    sim.add_argument("--sim-latency", type=float, default=sim_settings.DEFAULT_LATENCY_S,
+                     help="Імітована затримка камери, с")
+    sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
+                     help="Розмах цілі-дрона, м")
+    parser.add_argument("--duration", type=float, help="Тривалість роботи, с (потім вихід)")
+    parser.add_argument("--no-display", action="store_true", help="Без вікна з відео")
     args = parser.parse_args()
+    if args.driver == "serial" and not args.port:
+        parser.error("--port обов'язковий для --driver serial")
 
-    # Компоненти конвеєра -- кожен можна замінити іншою реалізацією
+    from tracker.sim import SimParams
+    sim_params = SimParams(width=args.sim_res[0], height=args.sim_res[1], hfov_deg=args.sim_hfov,
+                           distance_m=args.sim_distance, speed_m_s=args.sim_speed,
+                           height_m=args.sim_height, target_size_m=args.target_size,
+                           latency_s=args.sim_latency)
+    opts = PipelineOptions(source=args.source, driver=args.driver, port=args.port,
+                           camera_index=args.camera, calibrate=args.calibrate,
+                           scenario=args.scenario, sim_params=sim_params)
+
+    # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
+    # створює build_pipeline -- кожен можна замінити іншою реалізацією
     # того самого інтерфейсу (напр. YoloDetector замість RedBlobDetector).
-    camera = Camera(args.camera)
-    detector = RedBlobDetector()
-    predictor = EmaPredictor()
-    driver = SerialServoDriver(args.port)
-    controller = PanTiltController(driver)
-
-    if args.calibrate:
-        driver.calibrate()
-    if not driver.calibrated:
-        print("Потенціометри не відкалібровано -- працюю без зворотного зв'язку. "
-              "Запустіть з --calibrate.")
+    pipeline = build_pipeline(opts)
+    camera, driver, controller = pipeline.camera, pipeline.driver, pipeline.controller
 
     controller.home()
 
+    def show(state):
+        if args.no_display:
+            return True
+        # Накладки -- на копії: кадр для детектора не змінюємо.
+        frame = draw_overlay(state["frame"], state["detection"], state["target"],
+                             state["pan"], state["tilt"], state["measured"])
+        cv2.imshow("Pan-tilt tracking", frame)
+        return (cv2.waitKey(1) & 0xFF) != ord("q")
+
+    start = clock.now()
     try:
-        while True:
-            frame, timestamp = camera.read()
-            if frame is None:
-                continue
-
-            detection = pick_primary(detector.detect(frame, timestamp))
-            target = predictor.update(detection, timestamp)
-            pan, tilt = controller.update(target, timestamp)
-
-            draw_overlay(frame, detection, target, pan, tilt, controller.measured)
-            cv2.imshow("Pan-tilt tracking", frame)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                break
+        pipeline.run(on_frame=show, duration=args.duration)
+    except KeyboardInterrupt:
+        pass
     finally:
+        elapsed = clock.now() - start
+        if elapsed > 0:
+            print(f"Оброблено кадрів: {pipeline.frames} за {elapsed:.1f} с "
+                  f"({pipeline.frames / elapsed:.1f} кадр/с).")
         # Повертаємо камеру додому перед виходом.
         controller.home(wait=False)
         driver.close()
