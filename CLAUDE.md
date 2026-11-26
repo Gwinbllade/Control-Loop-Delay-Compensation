@@ -8,6 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Що реалізовано, а що заплановано** (важливо для звіту, не плутати):
 - Реалізовано: детектор червоної плями за кольором (`RedBlobDetector`), згладжування положення без прогнозу (`EmaPredictor`), регулятор pan-tilt, драйвер Serial, скетч Arduino з плавним рухом, тестовий скетч для перевірки серво. Зворотний зв'язок за кутом від потенціометрів серво: калібрування в EEPROM, потік виміряних кутів на ПК, регулятор, що рахує похибку від виміряного кута камери в момент зйомки; діагностичний скетч потенціометрів.
+- Реалізовано також: симуляція відеопотоку для перевірки без обладнання (пакет `tracker/sim`: програмний 3D-рендерер, траєкторії цілі `complex`, `C1`–`C5`, віртуальна камера `SimCamera`, модель серво `VirtualServoDriver`; режим HIL — віртуальна камера + справжні серво) і GUI на PySide6 (`gui.py`) з оглядовою 3D-сценою.
 - Заплановано, коду ще немає: детектор YOLO і предиктор руху, який компенсуватиме затримку системи. Архітектуру спроєктовано так, щоб їх можна було додати без змін в інших модулях.
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
@@ -15,20 +16,27 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Запуск
 
 ```
-pip install opencv-python numpy pyserial
-python main.py --port COM3 --camera 1     # --port обов'язковий; вихід — клавіша q у вікні відео
+pip install opencv-python numpy pyserial PySide6
+python main.py --port COM3 --camera 1     # реальна камера + Arduino; вихід — клавіша q у вікні відео
 python main.py --port COM3 --calibrate    # калібрування потенціометрів (~10–20 с), потрібне один раз
+python main.py --source sim --driver virtual --scenario complex             # симуляція без обладнання
+python main.py --source sim --driver virtual --scenario C1 --no-display --duration 10   # без вікна, 10 с
+python main.py --source sim --port COM3   # HIL: віртуальна камера + справжні серво
+python gui.py                             # GUI: вибір режиму, параметри, оглядова 3D-сцена
 ```
 
-Тестів, лінтера і збирання немає. Скетчі Arduino заливаються через Arduino IDE. Python-частина не працює без підключених камери й Arduino. Для перевірки без обладнання потрібен драйвер-заглушка — нащадок `ServoDriver`, який лише запам'ятовує кути (без `angles_at` — тоді контролер працює без зворотного зв'язку). Для перевірки регулятора зі зворотним зв'язком можна підмінити `serial.Serial` фальшивим портом, що моделює серво і надсилає рядки `A …`. Скетчі компілюються `arduino-cli compile --fqbn arduino:avr:uno` (потрібна бібліотека Servo).
+`--port` обов'язковий лише для `--driver serial` (за замовчуванням). Тестів, лінтера і збирання немає. Скетчі Arduino заливаються через Arduino IDE. Без обладнання все перевіряється симуляцією (`--source sim --driver virtual`): `SimCamera.last_truth` дає правду про кожен кадр, `VirtualServoDriver.true_angles_at(t)` — справжній кут камери, отже похибку наведення рахує тимчасовий скрипт як `phi_ref − true_angles_at(t_display)`. GUI без дисплея перевіряється з `QT_QPA_PLATFORM=offscreen` і `QT_QPA_FONTDIR=C:/Windows/Fonts` (без нього кирилиця — квадратики): програмно натиснути `bt_start`, почекати, `window.grab().save(...)`. Для перевірки `SerialServoDriver` без Arduino можна підмінити `serial.Serial` фальшивим портом, що моделює скетч (`READY CAL=1 …`, рядки `A …`). Скетчі компілюються `arduino-cli compile --fqbn arduino:avr:uno` (потрібна бібліотека Servo).
 
 ## Структура файлів
 
 ```
-main.py                              точка входу: створює компоненти, цикл обробки кадрів, відображення
+main.py                              точка входу CLI: аргументи, build_pipeline, pipeline.run, вікно відео
+gui.py                               GUI на PySide6: панель параметрів, оглядова 3D-сцена, вставка кадру
 tracker/
   __init__.py                        лише docstring з описом конвеєра
+  clock.py                           єдиний годинник: clock.now() = time.perf_counter
   config.py                          усі налаштування (константи модуля)
+  pipeline.py                        TrackingPipeline (цикл кадру), build_pipeline(), draw_overlay()
   models.py                          Detection, Target — дані між компонентами
   camera.py                          Camera
   detection/  base.py                Detector (ABC), pick_primary()
@@ -37,6 +45,13 @@ tracker/
               ema.py                 EmaPredictor
   control/    driver.py              ServoDriver (ABC), SerialServoDriver
               controller.py          PanTiltController, clamp(), apply_deadzone()
+  sim/        settings.py            налаштування симуляції, конвенція осей, відображення кутів серво
+              render.py              PinholeCamera, Mesh, Ground, Renderer — програмний рендерер (numpy + cv2)
+              scene.py               Scene (декорації), drone_mesh(), rig_meshes(), примітиви
+              trajectory.py          траєкторії complex, C1–C5, make_trajectory(), reference_angles()
+              virtual_driver.py      VirtualServoDriver — модель серво з потенціометрами
+              sim_camera.py          SimCamera, SimParams — віртуальна камера замість USB
+              overview.py            OrbitCamera, OverviewRenderer — оглядова сцена для GUI
 pan_tilt_control/pan_tilt_control.ino        робочий скетч Arduino (C++)
 servo_sweep_test_dual/servo_sweep_test_dual.ino  тестовий скетч: качання серво в межах
 servo_feedback_test/servo_feedback_test.ino      діагностичний скетч потенціометрів (Serial Monitor)
@@ -44,7 +59,7 @@ README.md                            інструкція користувача
 run.txt                              особисті нотатки користувача, не частина проєкту
 ```
 
-Пакети `detection`, `prediction`, `control` експортують свої класи через `__init__.py`. Тому в `main.py` імпорти мають вигляд `from tracker.detection import RedBlobDetector, pick_primary`.
+Пакети `detection`, `prediction`, `control`, `sim` експортують свої класи через `__init__.py`. Тому в `main.py` імпорти мають вигляд `from tracker.detection import RedBlobDetector, pick_primary`.
 
 ## Архітектура
 
@@ -150,27 +165,71 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
   - `calibrate(timeout)` надсилає `K`, чекає `CAL OK/CAL FAIL`, повертає `calibrated`; якщо відповіді немає — `RuntimeError`.
   - `close()` зупиняє потік, викликає `flush()` і закриває порт.
 
+### `tracker/pipeline.py` — конвеєр і збирання компонентів
+
+Спільне для `main.py` і `gui.py`.
+- **`TrackingPipeline(camera, detector, predictor, controller, driver=None)`** — атрибути з тими самими назвами і лічильник `frames`.
+  - `step()` — один кадр: `camera.read()` → `pick_primary(detector.detect(...))` → `predictor.update` → `controller.update`. Повертає `None`, якщо кадру немає, інакше dict: `frame` (кадр без накладок — саме його бачив детектор), `detection`, `target`, `pan`, `tilt` (задані кути), `measured` (`controller.measured`), `t_cap`, `truth` (`camera.last_truth` або `None` для реальної камери).
+  - `run(stop_event=None, on_frame=None, duration=None)` — цикл `step()` до `stop_event.set()`, до `duration` секунд (`clock.now()`) або поки `on_frame(state)` не поверне `False`. Повертає кількість кадрів. Кадри `None` пропускає (`continue`).
+- **`draw_overlay(frame, detection, target, pan, tilt, measured)`** — повертає **копію** кадру з накладками: зелена рамка детекції, червона точка цілі (вихід предиктора), блакитний хрестик у центрі (з `frame.shape`), текст `pan=… tilt=…` і `fb=…` (виміряні кути або `--`). Сам кадр не змінюється: червоні накладки на ньому обдурили б детектор.
+- **`PipelineOptions`** (dataclass): `source` (`"camera"`/`"sim"`), `driver` (`"serial"`/`"virtual"`), `port`, `camera_index`, `calibrate`, `scenario`, `sim_params` (`SimParams` або `None`).
+- **`build_pipeline(opts, log=print)`** — створює компоненти в порядку: (для симуляції) `settings.apply_camera_config(...)` → `Camera` (реальна) → драйвер (`VirtualServoDriver(home=SIM_HOME)` або `SerialServoDriver(port)`) → `SimCamera(driver, …)` (симуляція) → `RedBlobDetector`, `EmaPredictor` → `PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT), home=…)` → за `calibrate` — `driver.calibrate()` → повідомлення, якщо калібрування немає. Домашня позиція: `config.HOME_PAN/TILT` для Serial-драйвера з реальною камерою, `settings.SIM_HOME = (90, 90)` для симуляції і віртуальних серво. Для реальної камери повертає в `config` параметри камери з `config.py` (`restore_camera_config`), бо GUI може запускати режими по черзі в одному процесі. Якщо щось не створилося, закриває вже відкрите і прокидає виняток.
+
 ### `main.py`
 
-- `draw_overlay(frame, detection, target, pan, tilt, measured)` — малює на кадрі зелену рамку об'єкта, червону точку цілі (вихід предиктора), блакитний хрестик у центрі кадру, текст `pan=… tilt=…` і під ним `fb=…` — виміряні кути (`--`, якщо їх немає).
-- `main()` — розбирає аргументи `--port`, `--camera`, `--calibrate`, створює компоненти, виконує цикл обробки кадрів і завершення роботи (див. нижче).
+- `main()` — розбирає аргументи, збирає `PipelineOptions`, `build_pipeline`, `controller.home()`, `pipeline.run(on_frame=show, duration=…)`; `show` малює `draw_overlay` і `cv2.imshow` (крім `--no-display`), клавіша `q` — вихід. Наприкінці друкує кількість кадрів і кадр/с.
+- Аргументи: `--source {camera,sim}` (за замовч. `camera`), `--driver {serial,virtual}` (за замовч. `serial`), `--port` (обов'язковий лише для `serial`), `--camera`, `--calibrate`; симуляція: `--scenario {complex,C1..C5}`, `--sim-res WxH`, `--sim-hfov` (°), `--sim-speed` (м/с), `--sim-distance` (м), `--sim-height` (м), `--sim-latency` (с), `--target-size` (м); `--duration` (с, потім вихід), `--no-display`.
+
+### `tracker/sim/` — симуляція
+
+Мета — перевірити весь конвеєр без камери (і за бажанням без серво). Нових залежностей немає: рендер на numpy + cv2.
+
+**Конвенція осей і відображення кутів** (`settings.py`). Світ — права трійка, метри: x праворуч, y вперед (від установки в бік сцени), z вгору. Установка в початку координат, центр обертання камери на висоті `PIVOT_HEIGHT_M = 1.2`; оптичний центр збігається з центром обертання. Орієнтація камери — `yaw` (0 = вздовж +y, додатний — ліворуч, проти годинникової стрілки згори) і `pitch` (0 = горизонт, додатний — вгору). Орти камери: `d = (−sin yaw·cos pitch, cos yaw·cos pitch, sin pitch)`, `r = (cos yaw, sin yaw, 0)`, `u = r × d`. Кути серво → камера (`map_servo_to_camera`):
+```
+yaw   = −PAN_DIR  · (pan  − PAN_FORWARD_DEG)     PAN_FORWARD_DEG = 90
+pitch = −TILT_DIR · (tilt − TILT_LEVEL_DEG)      TILT_LEVEL_DEG  = 90
+```
+Знаки виведено з регулятора: ціль праворуч від центру (`x > cx`) → `off_pan = PAN_DIR·(x−cx)·DEG_PER_PX_X` → такий зсув pan повертає камеру праворуч (yaw зменшується); ціль нижче центру (y кадру росте донизу) → tilt змінюється на `TILT_DIR·(y−cy)·DEG_PER_PX_Y` → камера опускається. Тобто контур збігається за будь-яких знаків `PAN_DIR/TILT_DIR`. З поточними `PAN_DIR = −1`, `TILT_DIR = 1`: pan росте — камера ліворуч; tilt росте — камера вниз (tilt 5° — майже зеніт). `phi_ref` — кути серво, при яких ціль точно в центрі: `atan2` від центру обертання до цілі (`direction_to_yaw_pitch`) і обернене відображення (`map_camera_to_servo`). Домашня позиція симуляції `SIM_HOME = (90, 90)` — горизонт (з `config.HOME_TILT = 5` ціль не видно).
+
+**Узгодження з `config`.** `apply_camera_config(width, height, hfov)` записує в модуль `config` `FRAME_WIDTH/HEIGHT`, `CAMERA_HFOV_DEG`, `CAMERA_VFOV_DEG = 2·atan(tan(HFOV/2)·H/W)` (пінхол, VFOV з пропорції) і `DEG_PER_PX_X/Y`. Викликається в `build_pipeline` до створення контролера; контролер читає `DEG_PER_PX_*` з `config` на кожному кроці, а `frame_size` йому передається явно (значення за замовчуванням зчитано при імпорті). `CAMERA_DELAY_S` не змінюється: `--sim-latency` за замовчуванням дорівнює йому, а різні значення дозволяють перевірити вплив помилки його оцінки.
+
+- **`render.py`.** `PinholeCamera(width, height, hfov_deg, position, yaw, pitch)`: `f = (W/2)/tan(HFOV/2)`, центр `(W/2, H/2)` (неперервні координати: піксель i займає [i, i+1), як у контролері); `to_camera`, `project`, `pixel_ray(x, y)` — промінь через піксель (для зеленої лінії в GUI). `Mesh(verts, faces, colors, two_sided, shade)` — плоскі грані, нормалі опуклих тіл орієнтуються від центроїда; `transformed(rot, offset)`; `Mesh.merge` зливає сітки в спільні масиви. `Ground` — площина z = 0 (±300 м) і сітка ліній (крок 2 м, ±60 м). `Renderer.render(cam, meshes, lines)`: небо — градієнт за кутом місця кожного рядка (нижче горизонту — серпанок кольору землі), земля і сітка, грані (світ → камера, відкидання задніх граней, відсікання площиною `NEAR = 0.1` м за Сазерлендом–Годжменом, проєкція, сортування за середньою глибиною — алгоритм художника, `cv2.fillPoly` з `LINE_AA` і 2 субпіксельними бітами, захисне 2D-відсікання завеликих полігонів), потім лінії (`draw_segments`: векторне відсікання ближньою площиною, один виклик `cv2.polylines`). Затінення пласке: `колір·(0.55 + 0.45·max(0, n·L))`.
+- **`scene.py`.** `Scene` — злиті статичні декорації: сіро-сині бруси-будівлі (25–85 м), ялинки (конус + коричневий стовбур), бежеві стовпи, земля оливково-зелена з темнішою сіткою. Декорації стоять далі за траєкторії або збоку/позаду, щоб не затуляти ціль. Кольори перевірено: жоден піксель сцени без цілі не потрапляє в `RED_HSV_RANGES` (повний оберт yaw з кроком 15°, pitch −60…60°); стовбур BGR (50, 80, 110) має H = 15. `drone_mesh(size)` — ціль: червоний корпус (два бруси), темні промені й мотори, білі двобічні диски-пропелери; `size` — розмах. `rig_meshes(yaw, pitch, scale=1.6)` — установка для GUI: темна кругла основа, стійка, вилка, корпус камери з синім пояском і об'єктивом (головка збільшена для наочності, центр обертання на місці).
+- **`trajectory.py`.** Траєкторія — `sample(t, frame) → TrajSample(pos, visible, segment)`; задається азимутом (той самий знак, що yaw), горизонтальною відстанню і висотою (`polar`), тому завжди перед установкою (|yaw| ≤ 60°). Параметри `distance` (м), `speed` (середня лінійна швидкість, м/с; гладкі криві масштабуються за чисельно порахованою довжиною дуги), `height` (м). `complex` — 3D-«вісімка» Ліссажу (азимут ±45°·sin θ, висота ±1.2 м·sin 2θ, відстань ±25 %·sin 3θ), segment `"complex"`. `C1` — дуга на відстані `distance`, |yaw| ≤ 60° трикутною хвилею, ω = 10, 20, … 90 °/с по 6 с, далі цикл; `speed` не використовується; segment = ω (число). `C2` — гармонічно по азимуту (±40°) і висоті (±1.2 м) з різними періодами, `"harmonic"`. `C3` — ламана з 7 вершин з постійною швидкістю, різка зміна напрямку, `"leg<i>"`. `C4` — «вісімка» з зупинками: 3 с руху, 2 с стоїть, `"move"/"stop"`. `C5` — «вісімка», ціль зникає на 3–10 кадрів кожні 20–45 кадрів (розклад за номером кадру, seed 1), `"visible"/"hidden"`. `reference_angles(pos)` → `(phi_ref_p, phi_ref_t)`; `reachable_range(traj)` — діапазон потрібних кутів.
+- **`virtual_driver.py` — `VirtualServoDriver(ServoDriver)`.** `move_to` як у `SerialServoDriver`: округлення до цілих, без дублікатів, не частіше `SEND_INTERVAL_S` (`force=True` — одразу); `park` — повільний рух. Модель кожної осі у фоновому потоці 100 Гц (`VSERVO_*` у `settings.py`): транспортна затримка команди 30 мс → обмеження швидкості 250 °/с (park — 50 °/с) → інерція першого порядку τ = 50 мс → межі `config.PAN/TILT_MIN/MAX`; вимірювання = справжній кут + гаусів шум σ = 0.3°. Історія за `FEEDBACK_HISTORY_S`; `angles_at(t)` — виміряні кути (інтерполяція, за межами історії — крайнє значення, `None` після `close()` або якщо історія застаріла); `true_angles_at(t)` — справжні, без шуму. `calibrated = True`, `last_command` — остання надіслана команда.
+- **`sim_camera.py` — `SimCamera(driver, scenario, params, home=SIM_HOME)`.** Duck-typing як `Camera`: `read()` тримає `params.fps` (30; якщо відстає більше ніж на кадр — не наздоганяє), `close()`. Кадр показує сцену в момент `t_display = t_cap − latency_s`: ціль у цей момент і орієнтацію камери з `driver.true_angles_at(t_display)` (якщо є), інакше `driver.angles_at`, інакше остання команда (`last_command` / `_last_sent` у `SerialServoDriver`), інакше `home`. Повертає `(frame, t_cap)`, `t_cap = clock.now()`. Сценарій стартує з першого `read()`. `scene_state()` — знімок для GUI: `t_scen`, `target_pos`, `visible`, `segment`, `cam_angles`, `trail` (слід за 6 с). `last_render_s` — тривалість рендеру. `SimParams` (frozen dataclass): `width, height, hfov_deg, fps, distance_m, speed_m_s, height_m, target_size_m, latency_s`.
+- **`overview.py`.** `OrbitCamera` — орбіта навколо фокуса (`orbit`, `zoom`, `shift`, пресети `back`/`top`/`side`). `OverviewRenderer.render(orbit, w, h, state)` — та сама сцена + установка з виміряними (або заданими) кутами, фрустум камери трекера синім каркасом, ціль (у 1.5 раза більша для наочності) з тінню і вертикальною лінією до землі, слід, лінії від центру обертання: зелена — оцінка фільтра (ширша, під низом), фіолетова — уставка, синя — вісь камери за виміряним кутом, червона — справжній напрям на ціль (поверх усіх). `estimate_direction(target_xy, cam_angles, w, h, hfov)` — Target предиктора в напрям у світі.
+
+**Контракт з гілкою журналу/метрик (дотримуватися точно).**
+- Годинник: усі часи — `clock.now()`.
+- `SimCamera.last_truth` (dict, оновлюється в кожному `read()`): `t_display` (момент, який показує кадр, = `t_cap − latency_s`), `scen_frame` (номер кадру сценарію з 0), `x_screen_px`, `y_screen_px` (точна проєкція центру цілі на кадр трекера, px; `None`, якщо поза кадром), `phi_ref_p`, `phi_ref_t` (кути серво 0–180°, при яких ціль у центрі), `visible` (1/0; 0 у фазах зникнення C5 — ціль не намальовано), `segment` (мітка фази; для C1 — ω, °/с, число), `x_world`, `y_world`, `z_world` (м). Додатково: `t_cap`, `cam_pan`, `cam_tilt` (кути серво, з якими відрендерено кадр).
+- `VirtualServoDriver.sample_listener` — callable або `None` (за замовчуванням). Викликається на кожному кроці моделі (100 Гц) з dict: `t_mcu` (`None`), `t_pc_recv` (`clock.now()`), `t_mcu_pc` (= `t_pc_recv`), `theta_p_cmd`, `theta_t_cmd` (уставка, що вже дійшла до «MCU», тобто після транспортної затримки), `adc_p`, `adc_t` (`None`), `theta_p_meas`, `theta_t_meas`. Виклик у `try/except`: помилку слухача друкує один раз, потік живе далі.
+
+### `gui.py` — графічний інтерфейс (PySide6)
+
+- **`MainWindow`**: ліва панель (`QScrollArea`, 350 px): «Джерело відео» (Реальна камера / Симуляція, індекс камери), «Сервоприводи» (Serial — справжні серво (HIL) / Віртуальні серво, COM-порт — редагований `QComboBox` зі `serial.tools.list_ports` і кнопкою ⟳, «Калібрувати при старті»), «Параметри симуляції» (роздільність 640×480 / 800×600 / 1280×720, сценарій, швидкість м/с, відстань м, висота м, HFOV з підписом VFOV, розмір цілі м, латентність мс), Старт/Стоп, рядок стану. Параметри симуляції неактивні для реальної камери, усе — під час роботи. Праворуч: заголовок «Віртуальна сцена: супровід цілі поворотною камерою», `SceneView`, рядок-пояснення позначок. Темна тема — Fusion + `STYLE`.
+- **`SceneView`**: зображення `OverviewRenderer` у розмір віджета (ширше `MAX_RENDER_WIDTH = 1400` — масштабується); поверх — плашка «t = … с» + режим + фаза/ω, наявність цілі, кадр/с (ліворуч угорі), легенда чотирьох ліній (праворуч унизу), кнопки «Ззаду», «Зверху», «Збоку», «+», «−» (ліворуч унизу). Миша: ЛКМ — орбіта, колесо — зум, ПКМ (або середня) — зсув фокуса.
+- **`InsetView`** — «Кадр камери» вгорі праворуч (≈ 1/3 ширини, синя заокруглена рамка, вкладка-підпис): кадр трекера з `draw_overlay`; клік — збільшити до ≈ 0.62 ширини і назад.
+- **`PipelineWorker(QObject)`**: `build_pipeline` → `controller.home()` → `pipeline.run(stop_event, on_frame)` у `threading.Thread`; у `finally` — як у `main.py`: `home(wait=False)`, `driver.close()`, `camera.close()`. Сигнали `frame_ready(dict)` (стан кадру + `overlay`, `scene` (`scene_state()` або `None`), `meas_scene` — `driver.angles_at(t_display)` (для реальної камери — зараз), `frame_angles` — кути, з якими знято кадр, `frame_size`, `hfov`, `fps`), `status(str)`, `finished(str помилки)`. GUI-таймер 33 мс перемальовує сцену, лише якщо прийшов новий кадр або змінився вигляд. До старту — попередній перегляд: установка в `SIM_HOME`, ціль у t = 0 і її шлях за 4 с.
+- Режим реальної камери: вставка — живе відео, сцена — установка з поточними кутами (без цілі), зелена лінія — оцінка фільтра з `config.CAMERA_HFOV_DEG`.
 
 ## Послідовність роботи
 
-**Запуск.**
-1. Створюється `Camera`.
-2. Створюються `RedBlobDetector` і `EmaPredictor`.
-3. `SerialServoDriver`: відкриття порту → Arduino перезавантажується → очікування `READY` → `F1`.
-4. Створюється `PanTiltController(driver)`.
+**Запуск** (`build_pipeline`, далі `main.py`).
+0. Симуляція: `settings.apply_camera_config(...)` — роздільність і FOV віртуальної камери в `config`.
+1. Реальна камера: створюється `Camera`.
+2. Драйвер. `SerialServoDriver`: відкриття порту → Arduino перезавантажується → очікування `READY` → `F1`. Або `VirtualServoDriver(home=SIM_HOME)` — потік моделі стартує одразу.
+3. Симуляція: `SimCamera(driver, scenario, params)`.
+4. Створюються `RedBlobDetector`, `EmaPredictor`, `PanTiltController(driver, frame_size, home)`.
 5. Якщо `--calibrate` — `driver.calibrate()`. Якщо калібрування немає — повідомлення, далі робота без зворотного зв'язку.
-6. `controller.home()`: надсилає `"P90,90\n"` і чекає, поки серво доїдуть (не довше `HOME_TIMEOUT_S`). Скетч на старті вже сам повільно їде додому від виміряного положення.
+6. `controller.home()`: надсилає `P<home>` (реальна камера з Arduino — `"P90,5\n"`, симуляція — `"P90,90\n"`) і чекає, поки серво доїдуть (не довше `HOME_TIMEOUT_S`). Скетч на старті вже сам повільно їде додому від виміряного положення.
 
-**Цикл обробки кадру.**
+**Цикл обробки кадру** (`TrackingPipeline.step`, викликається з `run`).
 1. `camera.read()`. Якщо кадру немає — `continue`.
 2. `pick_primary(detector.detect(frame, ts))` → `detection`.
 3. `predictor.update(detection, ts)` → `target`.
 4. `controller.update(target, ts)` → `pan, tilt`, усередині — `driver.move_to`.
-5. `draw_overlay` → `cv2.imshow`. Клавіша `q` — вихід.
+5. `on_frame(state)`: у `main.py` — `draw_overlay` (на копії) → `cv2.imshow`, клавіша `q` — вихід; у GUI — сигнал `frame_ready`. Вихід також за `--duration` або `stop_event`.
 
 **Завершення** (блок `finally`, виконується також після помилки): `controller.home(wait=False)` (повільно, Arduino доїжджає вже після закриття порту) → `driver.close()` → `camera.close()` → `cv2.destroyAllWindows()`.
 
@@ -252,10 +311,18 @@ Arduino → ПК (розбирає `SerialServoDriver._handle_line`):
 - **Програма зависає, якщо камера перестала віддавати кадри.** Цикл виконується без `waitKey`, вікно не відповідає.
 - **Неоднакова передача налаштувань.** Параметри регулятора читаються прямо з `config`. Значення за замовчуванням у конструкторах зчитуються з `config` один раз, під час імпорту.
 - **Без pyserial не працює навіть заглушка.** `tracker.control` при імпорті тягне `pyserial` через `driver.py`.
+- **Симуляція — ідеалізація.** Оптичний центр камери в центрі обертання (без зміщення об'єктива), камера без дисторсії, шуму, розмиття й експозиції; освітлення пласке, тіней немає (крім умовної тіні цілі в оглядовій сцені). Алгоритм художника сортує грані за середньою глибиною — на перетинах великих граней можливі артефакти (у поточній сцені не трапляються). `LINE_AA` лишає ледь помітні шви між сусідніми гранями.
+- **Кадр симуляції рендериться з `true_angles_at`** (справжній кут без шуму), а не з `angles_at`. У HIL кадр рендериться з виміряного кута, тому шум потенціометрів трохи «трусить» картинку.
+- **`t_display` у `last_truth` — момент, який показує кадр** (`t_cap − latency_s`), а не момент фактичного виклику рендеру: так ціль, `phi_ref` і кут камери в записі узгоджені в часі.
+- **Режими GUI змінюють `config` глобально.** `apply_camera_config` переписує параметри камери в `config`, `restore_camera_config` повертає значення з `config.py` для реальної камери; два конвеєри в одному процесі одночасно не запускаються.
+- **У GUI відкриття реальної камери може тривати кілька секунд** (`cv2.VideoCapture` у Windows); Стоп спрацює після цього. Якщо камери немає — у рядку стану «Помилка: RuntimeError: Не вдалося відкрити камеру.»
+- **Похибка стеження в симуляції** (віртуальні серво, параметри за замовчуванням, 30 с, середня `|phi_ref − справжній кут|` після 2 с): complex ≈ 4.2°, C2 ≈ 5.3°, C3 ≈ 5.4°, C4 ≈ 3.0° (на зупинках 1.6°), C5 ≈ 4.6° (147 прихованих кадрів, хибних детекцій 0); C1 росте з ω: 4.4° (10 °/с) … 14.6° (60 °/с), тобто запізнення ≈ 0.25–0.45 с без предиктора. На ω ≥ 70 °/с ціль може виходити з кадру (половина кута огляду — 30°).
 
 ## Як розширювати
 
 - **Новий детектор** (`tracker/detection/yolo.py`): нащадок `Detector`, який повертає `Detection` з `confidence` і `label`. Підключається в `main.py`.
 - **Новий предиктор**: нащадок `Predictor`, який повертає `Target`, зсунутий уперед на затримку, і за потреби веде ціль за прогнозом, коли об'єкт пропав.
-- **Інше обладнання** (PCA9685, GPIO Raspberry Pi) або заглушка для тестів: нащадок `ServoDriver`.
+- **Інше обладнання** (PCA9685, GPIO Raspberry Pi) або заглушка для тестів: нащадок `ServoDriver`. Для перевірки без заліза вже є `VirtualServoDriver`.
+- **Новий сценарій симуляції**: клас у `tracker/sim/trajectory.py` з `sample(t, frame) → TrajSample`, ключ у `_CLASSES` і назва в `settings.SCENARIOS` (тоді він з'явиться в `--scenario` і в GUI; підпис — `SCENARIO_NAMES` у `gui.py`).
+- **Нові об'єкти сцени**: примітиви в `tracker/sim/scene.py` (`box`, `prism`, `cone`, `disc`); кольори — поза червоним діапазоном детектора (перевірити HSV після затінення).
 - **Неправильний напрямок руху**: змінити знак `PAN_DIR` або `TILT_DIR`.
