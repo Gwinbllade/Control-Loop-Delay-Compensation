@@ -1,0 +1,4 @@
+python main.py --port COM3 --camera 1
+
+
+фіолетовий на 10
