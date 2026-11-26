@@ -110,6 +110,23 @@ class PipelineOptions:
     sim_params: object = None  # tracker.sim.SimParams; None -- за замовчуванням
 
 
+def _warn_unreachable(scenario, params, log):
+    """Попереджає, якщо траєкторія потребує кутів серво поза PAN/TILT_MIN..MAX.
+
+    Напр. ціль нижче горизонту: tilt 180° (горизонт) -- це вже межа TILT_MAX.
+    """
+    from .sim import make_trajectory
+    from .sim.trajectory import reachable_range
+    traj = make_trajectory(scenario, distance=params.distance_m, speed=params.speed_m_s,
+                           height=params.height_m)
+    p_lo, p_hi, t_lo, t_hi = reachable_range(traj)
+    if (p_lo < config.PAN_MIN or p_hi > config.PAN_MAX
+            or t_lo < config.TILT_MIN or t_hi > config.TILT_MAX):
+        log(f"Увага: траєкторії {scenario} потрібні pan {p_lo:.0f}..{p_hi:.0f}°, tilt {t_lo:.0f}..{t_hi:.0f}°, "
+            f"а межі серво pan {config.PAN_MIN}..{config.PAN_MAX}°, tilt {config.TILT_MIN}..{config.TILT_MAX}°. "
+            "Частину шляху камера не дістане (ціль нижче горизонту -- збільште висоту траєкторії).")
+
+
 def build_pipeline(opts: PipelineOptions, log=print):
     """Створює компоненти і повертає TrackingPipeline (з полями camera, driver, controller).
 
@@ -132,6 +149,7 @@ def build_pipeline(opts: PipelineOptions, log=print):
         home = sim_settings.SIM_HOME
     if sim:
         sim_settings.apply_camera_config(params.width, params.height, params.hfov_deg)
+        _warn_unreachable(opts.scenario, params, log)
     else:
         sim_settings.restore_camera_config()  # після попереднього запуску симуляції (GUI)
 

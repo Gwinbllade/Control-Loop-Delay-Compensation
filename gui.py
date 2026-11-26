@@ -545,8 +545,11 @@ class MainWindow(QMainWindow):
         self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " м",
                                        "Середня горизонтальна відстань від установки до цілі")
         f.addRow("Відстань до цілі", self.sp_distance)
-        self.sp_height = self._dspin(1.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
-                                     "Висота центру траєкторії над землею (камера — на 1.2 м)")
+        # Не нижче 2.5 м: траєкторії коливаються по висоті на ±1.2 м, а камера (на 1.2 м)
+        # нижче горизонту не опускається (tilt 180° -- горизонт, це межа TILT_MAX).
+        self.sp_height = self._dspin(2.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
+                                     "Висота центру траєкторії над землею (камера — на 1.2 м і нижче "
+                                     "горизонту не дивиться, тому не менше 2.5 м)")
         f.addRow("Висота траєкторії", self.sp_height)
         self.sp_hfov = self._dspin(20.0, 100.0, settings.DEFAULT_HFOV_DEG, 1.0, "°",
                                    "Горизонтальний кут огляду; вертикальний рахується з пропорції кадру")
