@@ -94,6 +94,12 @@ class PinholeCamera:
         return v / np.linalg.norm(v)
 
 
+def _unit(v):
+    """Нормування рядків (нормалі після повороту з масштабом)."""
+    n = np.linalg.norm(v, axis=1, keepdims=True)
+    return v / np.where(n > 0, n, 1.0)
+
+
 class Mesh:
     """Набір плоских граней з кольором кожної (BGR, 0..255).
 
@@ -129,10 +135,10 @@ class Mesh:
         self.normals = _normals
 
     def transformed(self, rot=None, offset=(0.0, 0.0, 0.0)):
-        """Копія, повернута матрицею rot (3×3) і зсунута на offset."""
+        """Копія, перетворена матрицею rot (3×3: поворот, можливо з масштабом) і зсунута на offset."""
         rot = np.eye(3) if rot is None else np.asarray(rot, float)
         return Mesh(self.verts @ rot.T + np.asarray(offset, float), self.faces, self.colors,
-                    self.two_sided, self.shade, _normals=self.normals @ rot.T)
+                    self.two_sided, self.shade, _normals=_unit(self.normals @ rot.T))
 
     @staticmethod
     def merge(meshes):
@@ -174,7 +180,7 @@ class _Packed:
         out = _Packed.__new__(_Packed)
         out.__dict__.update(self.__dict__)
         out.verts = self.verts @ rot.T + np.asarray(offset, float)
-        out.normals = self.normals @ rot.T
+        out.normals = _unit(self.normals @ rot.T)
         return out
 
 

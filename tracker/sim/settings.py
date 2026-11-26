@@ -62,6 +62,18 @@ def vfov_from_hfov(hfov_deg, width, height):
     return math.degrees(2 * math.atan(math.tan(math.radians(hfov_deg) / 2) * height / width))
 
 
+# Значення з config.py, щоб повернути їх для реальної камери (GUI може
+# запускати то симуляцію, то реальну камеру в одному процесі).
+_CAMERA_DEFAULTS = {name: getattr(config, name) for name in (
+    "FRAME_WIDTH", "FRAME_HEIGHT", "CAMERA_HFOV_DEG", "CAMERA_VFOV_DEG", "DEG_PER_PX_X", "DEG_PER_PX_Y")}
+
+
+def restore_camera_config():
+    """Повертає в tracker.config параметри камери, задані в config.py."""
+    for name, value in _CAMERA_DEFAULTS.items():
+        setattr(config, name, value)
+
+
 def apply_camera_config(width, height, hfov_deg):
     """Записує роздільність і кут огляду віртуальної камери в tracker.config.
 

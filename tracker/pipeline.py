@@ -104,15 +104,17 @@ def build_pipeline(opts: PipelineOptions, log=print):
     from .detection import RedBlobDetector
     from .prediction import EmaPredictor
 
+    from .sim import SimParams, settings as sim_settings
+
     sim = opts.source == "sim"
-    params = None
+    params = opts.sim_params or SimParams()
     home = (config.HOME_PAN, config.HOME_TILT)
     if sim or opts.driver == "virtual":
-        from .sim import SimParams, settings as sim_settings
-        params = opts.sim_params or SimParams()
         home = sim_settings.SIM_HOME
     if sim:
         sim_settings.apply_camera_config(params.width, params.height, params.hfov_deg)
+    else:
+        sim_settings.restore_camera_config()  # після попереднього запуску симуляції (GUI)
 
     camera = driver = None
     try:

@@ -151,22 +151,24 @@ def drone_mesh(size):
     return parts
 
 
-def rig_meshes(yaw, pitch):
+def rig_meshes(yaw, pitch, scale=1.6):
     """Установка для оглядової сцени: основа, стійка, корпус камери з синім акцентом.
 
-    Корпус повернуто на (yaw, pitch) навколо центру обертання.
+    Корпус повернуто на (yaw, pitch) навколо центру обертання. scale --
+    збільшення головки й основи лише для наочності (центр обертання на місці).
     """
     h = settings.PIVOT_HEIGHT_M
-    parts = [prism((0, 0, 0), 0.38, 0.07, 20, RIG_DARK),
-             prism((0, 0, 0.07), 0.05, h - 0.17, 8, RIG_GRAY)]
-    pan_rot = camera_rotation(yaw, 0.0)
+    parts = [prism((0, 0, 0), 0.38 * scale, 0.07, 24, RIG_DARK),
+             prism((0, 0, 0.07), 0.05 * scale, h - 0.07 - 0.1 * scale, 8, RIG_GRAY)]
+    pan_rot = camera_rotation(yaw, 0.0) * scale
     head = [box_c((0.18, 0.10, 0.06), RIG_DARK, (0, 0, -0.08)),
             box_c((0.03, 0.08, 0.16), RIG_DARK, (-0.11, 0, 0.0)),
             box_c((0.03, 0.08, 0.16), RIG_DARK, (0.11, 0, 0.0))]
     pivot = np.array(settings.pivot_position())
     parts += [m.transformed(pan_rot, pivot) for m in head]
-    cam_rot = camera_rotation(yaw, pitch)
+    cam_rot = camera_rotation(yaw, pitch) * scale
     body = [box_c((0.16, 0.24, 0.13), RIG_BODY),
+            box_c((0.17, 0.05, 0.14), RIG_BLUE, (0, -0.04, 0)),
             box_c((0.165, 0.10, 0.02), RIG_BLUE, (0, 0.02, 0.07)),
             box_c((0.10, 0.03, 0.10), RIG_BLUE, (0, 0.135, 0)),
             box_c((0.06, 0.012, 0.06), (40, 30, 25), (0, 0.155, 0))]
