@@ -32,11 +32,20 @@
     "?\n"             — вивести задані і виміряні кути
     "K\n"             — калібрування потенціометрів у межах кожної осі (~10 с)
     "F1\n" / "F0\n"   — увімкнути / вимкнути потік виміряних кутів
+    "T<seq>\n"        — запит часу для синхронізації годинників ПК і Arduino
+  До команди кутів можна додати мітку: "95,120#17\n" (і "P95,120#17\n") —
+  тоді одразу після розбору скетч відповідає "E 17 <micros>" (echo): ПК
+  дізнається, коли саме команда дійшла до Arduino (складова затримки τ_tx).
 
   Рядки, які скетч надсилає на ПК і які розбирає Python:
     "READY CAL=1 PAN=0-180 TILT=5-180" — скетч запущено; CAL=1 — калібрування є;
                        далі межі кутів, щоб Python перевірив, що вони збігаються з config.py
-    "A <pan>,<tilt>" — виміряні кути, град, раз на FEEDBACK_PERIOD_MS
+    "A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>" — раз на FEEDBACK_PERIOD_MS:
+                       t_us — micros() у момент вимірювання, adc — усереднений показ АЦП,
+                       cmd — кут, на який серво виставлено зараз (servo.write),
+                       pan/tilt — виміряні кути, град ("nan" без калібрування)
+    "T <seq> <micros>" — відповідь на запит часу
+    "E <id> <micros>"  — echo команди з міткою
     "CAL OK" / "CAL FAIL" — результат калібрування
   Решта рядків — повідомлення для людини.
 */
@@ -72,7 +81,10 @@ const int PARK_DELAY_MS = 20;  // паркування і калібруванн
 const int STEP_SIZE     = 1;   // градусів за один мікрокрок
 
 // ---- Зворотний зв'язок ----
-const unsigned long FEEDBACK_PERIOD_MS = 20;  // як часто надсилати виміряні кути
+// Як часто надсилати виміряні кути: 10 мс = 100 Гц (вимога логування -- не менше 50 Гц).
+// Рядок A ~45 байт, тобто ~40 % пропускної здатності 115200 бод.
+// Має бути в кілька разів меншим за FEEDBACK_TIMEOUT_S у tracker/config.py.
+const unsigned long FEEDBACK_PERIOD_MS = 10;
 const int FEEDBACK_SAMPLES = 8;               // скільки відліків АЦП усереднювати
 // Якщо на старті виміряний кут далі від меж, ніж на стільки градусів, --
 // показ не довіряємо (напр., живлення серво ще не ввімкнене, АЦП ~0).
@@ -199,6 +211,28 @@ void processLine(String line) {
   if (line == "F1") { streamFeedback = true;  return; }
   if (line == "F0") { streamFeedback = false; return; }
 
+  // Синхронізація часу: "T<seq>" -> "T <seq> <micros>". micros() беремо
+  // одразу, бо ПК рахує зсув як середину між надсиланням і отриманням.
+  if (line.charAt(0) == 'T') {
+    unsigned long t = micros();
+    Serial.print(F("T "));
+    Serial.print(line.substring(1));
+    Serial.print(' ');
+    Serial.println(t);
+    return;
+  }
+
+  // Мітка команди "#<id>" -- відповідаємо echo з часом прийому.
+  int hashIndex = line.indexOf('#');
+  if (hashIndex != -1) {
+    unsigned long t = micros();
+    Serial.print(F("E "));
+    Serial.print(line.substring(hashIndex + 1));
+    Serial.print(' ');
+    Serial.println(t);
+    line = line.substring(0, hashIndex);
+  }
+
   bool slow = false;
   if (line.charAt(0) == 'P' || line.charAt(0) == 'p') {
     slow = true;
@@ -282,21 +316,36 @@ int startAngle(int axis) {
   return constrain((int)(a + 0.5), axisMin(axis), axisMax(axis));
 }
 
-// Потік виміряних кутів для Python. Без калібрування не надсилається:
-// сирий показ АЦП Python перевести в градуси не може.
+// Потік вимірювань для Python: час, сирий АЦП, поточна команда серво і
+// виміряні кути. Без калібрування кути "nan" (Python їх відкидає для
+// регулятора, але АЦП і команду записує в лог).
 void sendFeedback() {
   static unsigned long lastSend = 0;
-  if (!streamFeedback || !calibrated) return;
+  if (!streamFeedback) return;
   unsigned long now = millis();
   if (now - lastSend < FEEDBACK_PERIOD_MS) return;
   lastSend = now;
 
-  float pan = readAngle(AXIS_PAN);
-  float tilt = readAngle(AXIS_TILT);
+  // Час вимірювання -- середина між початком і кінцем читання двох каналів (~2 мс).
+  unsigned long t0 = micros();
+  float rawPan = readRaw(AXIS_PAN, FEEDBACK_SAMPLES);
+  float rawTilt = readRaw(AXIS_TILT, FEEDBACK_SAMPLES);
+  unsigned long t = t0 + (micros() - t0) / 2;
+
   Serial.print(F("A "));
-  Serial.print(pan, 1);
+  Serial.print(t);
   Serial.print(',');
-  Serial.println(tilt, 1);
+  Serial.print(rawPan, 1);
+  Serial.print(',');
+  Serial.print(rawTilt, 1);
+  Serial.print(',');
+  Serial.print(currentPan);
+  Serial.print(',');
+  Serial.print(currentTilt);
+  Serial.print(',');
+  if (calibrated) Serial.print(rawToAngle(AXIS_PAN, rawPan), 1); else Serial.print(F("nan"));
+  Serial.print(',');
+  if (calibrated) Serial.println(rawToAngle(AXIS_TILT, rawTilt), 1); else Serial.println(F("nan"));
 }
 
 // ======== Калібрування ========
