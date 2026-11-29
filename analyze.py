@@ -4,6 +4,8 @@
   python analyze.py all runs [--latency latency.json] results.csv, групи, порівняння, гіпотези, графіки
   python analyze.py latency --runs runs/A runs/B --flash runs/F --steps runs/S
                                                       таблиці затримки для розділу 4
+  python analyze.py export <прогін|серія> [--out файл.xlsx]
+                                                      експорт в Excel (analysis/export.py)
 """
 
 import argparse
@@ -186,6 +188,12 @@ def _ms(x):
     return "—" if x is None else f"{x * 1000:.2f}"
 
 
+def cmd_export(args):
+    from analysis.export import export_path
+    out = export_path(args.path, args.out, args.center_deg, progress=print)
+    print(f"-> {out}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Аналіз прогонів: метрики, затримка, гіпотези")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -213,6 +221,12 @@ def main(argv=None):
     p.add_argument("--act-axis", default="pan", help="Вісь, чия τ_act іде в τ_Σ")
     p.add_argument("--out", default=os.path.join("runs", "_latency"))
     p.set_defaults(func=cmd_latency)
+
+    p = sub.add_parser("export", help="Прогін або серія -> .xlsx для звіту")
+    p.add_argument("path", help="Папка прогону (з config.json) або серії")
+    p.add_argument("--out", default=None, help="Файл .xlsx (за замовчуванням у самій папці)")
+    p.add_argument("--center-deg", type=center_arg, default=DEFAULT_CENTER_DEG)
+    p.set_defaults(func=cmd_export)
 
     args = parser.parse_args(argv)
     args.func(args)
