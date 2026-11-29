@@ -40,6 +40,13 @@ class _UltralyticsBackend:
         self.device = torch_device(device)
         self.half = bool(half) and self.device != "cpu"
         self.imgsz = int(imgsz)
+        self._extra = {}
+        if self.half:
+            # У нових ultralytics half замінено на quantize=16 (half лише попереджає).
+            from ultralytics.cfg import DEFAULT_CFG_DICT  # noqa: PLC0415
+
+            self._extra = {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+        self.speed = {}  # останні ultralytics r.speed: preprocess / inference / postprocess, мс
         names = self.model.names
         self.names = tuple(names[i] for i in sorted(names)) if isinstance(names, dict) else tuple(names)
         self.name = "ultralytics"
@@ -47,7 +54,8 @@ class _UltralyticsBackend:
     def __call__(self, frame, conf, iou, classes, max_det):
         r = self.model.predict(frame, imgsz=self.imgsz, conf=conf, iou=iou, max_det=max_det,
                                classes=None if classes is None else list(classes),
-                               device=self.device, half=self.half, verbose=False)[0]
+                               device=self.device, verbose=False, **self._extra)[0]
+        self.speed = r.speed
         b = r.boxes
         if b is None or len(b) == 0:
             return np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, np.int32)

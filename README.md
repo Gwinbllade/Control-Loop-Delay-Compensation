@@ -39,6 +39,9 @@ Camera ──► Detector ──► Predictor ──► PanTiltController ──
    pip install opencv-python numpy pyserial
    ```
    Для аналізу експериментів (`analyze.py`) ще `pip install pandas scipy matplotlib`.
+   Для детекції людей (`--detector yolo_person`) — `pip install ultralytics` і моделі
+   `python tools/get_models.py`; для GPU — CUDA-збірка torch (див.
+   [docs/DETECTION.md](docs/DETECTION.md), розділ 8). Без ultralytics працюють ONNX-моделі через OpenCV.
    Для графічного інтерфейсу (`gui.py`) потрібен ще `pip install PySide6`. Без обладнання
    систему можна перевірити в симуляції — див. [Симуляція і GUI](#симуляція-і-gui).
 2. **Перед першим запуском налаштуйте домашню позицію і межі** — див.
@@ -240,6 +243,8 @@ analyze.py                      — метрики прогонів, затри�
 experiments.py                  — запуск матриці експериментів
 analysis/                       — розрахунок метрик, затримки, статистики, графіків
 docs/METRICS.md                 — опис усіх метрик, файлів прогону і формул
+docs/DETECTION.md               — детектори, моделі детекції людей, ліцензії, швидкість
+tools/get_models.py             — завантаження ваг у models/ (у .gitignore) і експорт в ONNX
 gui.py                          — графічний інтерфейс (PySide6) з оглядовою 3D-сценою
 tracker/
   clock.py                      — єдиний годинник clock.now() (perf_counter)
@@ -250,6 +255,10 @@ tracker/
   detection/
     base.py                     — інтерфейс Detector, функція pick_primary()
     red_blob.py                 — RedBlobDetector
+    _nn.py                      — спільне для нейромереж: NNDetector, letterbox, NMS, декодування YOLO/YOLOX
+    yolo.py                     — YoloPersonDetector, YoloDetector (ultralytics або ONNX)
+    yolox.py                    — YoloxPersonDetector (Megvii YOLOX, ONNX, Apache-2.0)
+    hog.py                      — HogPersonDetector (OpenCV HOG + SVM)
   prediction/
     base.py                     — інтерфейс Predictor
     ema.py                      — EmaPredictor
@@ -298,7 +307,36 @@ class Detector(ABC):
 
 #### Детекція людей
 
-_Розділ заповнює гілка `feature/person-detection` (docs/DETECTION.md)._
+Детектори людей на готових моделях COCO (клас person), без донавчання. Працюють **лише з
+реальною камерою**: у віртуальній сцені людей немає, і в симуляції GUI попереджає про це.
+Повний опис, огляд моделей і ліцензій, виміряна швидкість — [docs/DETECTION.md](docs/DETECTION.md).
+
+| Ключ `--detector` | Модель і бекенд | Ліцензія ваг |
+|---|---|---|
+| `yolo_person` | YOLO11n (`yolo11n.pt`, за замовч.), YOLO26n, YOLOv8n — через `ultralytics` + torch (GPU, якщо torch з CUDA) або `.onnx` через `cv2.dnn` (CPU, без torch) | AGPL-3.0 |
+| `yolo_coco` | те саме, будь-які класи COCO: `--detector-param classes=person,dog` | AGPL-3.0 |
+| `yolox_person` | Megvii YOLOX nano / tiny (за замовч.) / s, ONNX через `cv2.dnn` | Apache-2.0 |
+| `hog_person` | класичний HOG + SVM OpenCV, без моделей (у OpenCV 5.0 — лише з `opencv-contrib-python`) | — |
+
+Підготовка і запуск:
+
+```
+pip install ultralytics                 # + CUDA-збірка torch для GPU, див. docs/DETECTION.md
+python tools/get_models.py              # yolo11n.pt (+ .onnx) і yolox_tiny.onnx у models/
+python main.py --port COM3 --source camera --detector yolo_person
+python main.py --port COM3 --source camera --detector yolo_person --detector-param aim=upper --detector-param conf=0.5
+```
+
+Параметри (`--detector-param ключ=значення`): `model`, `backend` (`auto`/`ultralytics`/`onnx`),
+`conf`, `iou`, `imgsz`, `classes`, `device` (`auto`/`cpu`/`cuda:0`), `half`, `max_det`,
+`aim` (`center` — центр рамки; `upper` — голова і плечі, верхні `upper_frac = 0.4` рамки).
+У GUI детектор обирається в групі «Конвеєр». Детектор повертає всіх людей у кадрі,
+ціль серед них обирає селектор.
+
+Новий детектор на нейромережі — нащадок `NNDetector` з `tracker/detection/_nn.py`
+(letterbox, NMS, декодування YOLO/YOLOX, вибір пристрою, назви класів COCO): достатньо
+завантажити модель і написати `_infer(frame)`; інший набір класів YOLO — кілька рядків
+(приклади в docs/DETECTION.md, розділ 4).
 
 ### TargetSelector — `tracker/selection/`
 
