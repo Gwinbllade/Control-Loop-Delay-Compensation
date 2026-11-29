@@ -64,7 +64,8 @@ class TaimmPredictor(Predictor):
     gate_deg  -- нев'язка, після якої трек перезапускається (нова ціль), °;
     max_omega -- обмеження оцінки кутової швидкості, °/с;
     sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
-    lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду.
+    lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
+    q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r.
     """
 
     event_listener = None
@@ -75,7 +76,9 @@ class TaimmPredictor(Predictor):
                  tau_m=config.TAIMM_TAU_M, r=config.TAIMM_R, cam_delay=None, act_lag=None,
                  gate_deg=config.TAIMM_GATE_DEG, max_omega=config.TAIMM_MAX_OMEGA,
                  rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
-                 sigma_tau=config.TAIMM_SIGMA_TAU_S, lead_fov=config.TAIMM_LEAD_FOV):
+                 sigma_tau=config.TAIMM_SIGMA_TAU_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
+        if q is not None:  # --filter-q з main.py
+            q_cv = q
         if align not in ALIGN_MODES:
             raise ValueError(f"align має бути одним з {ALIGN_MODES}")
         self.ff = bool(ff)
