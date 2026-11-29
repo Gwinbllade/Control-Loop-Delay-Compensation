@@ -369,7 +369,7 @@ python main.py --port COM3 --mode pred_ang --filter ab --predictor-param alpha=0
 Прогноз обмежено (`PRED_MAX_HORIZON_S`, `PRED_MAX_SHIFT_DEG`, межі кутів серво або
 кадру); вимірювання, що відскочило від прогнозу більше ніж на `PRED_GATE_DEG`,
 перезапускає фільтр. У симуляції `pred_ang` з Калманом при h = 0.25 с зменшує e_rms
-приблизно втричі порівняно з `reactive` (таблиці — [docs/PREDICTION.md](docs/PREDICTION.md),
+у 2.5–3 рази порівняно з `reactive` (C2: 5.6° → 1.9°) (таблиці — [docs/PREDICTION.md](docs/PREDICTION.md),
 розділ 8).
 
 Новий фільтр — один файл у `tracker/prediction/filters/` з декоратором
