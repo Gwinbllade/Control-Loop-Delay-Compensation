@@ -261,6 +261,22 @@ def onnx_net(path, device="auto"):
     return cv2.dnn.readNetFromONNX(buf), "opencv-cpu"
 
 
+def warmup_frame(shape=(480, 640, 3)):
+    """Кадр для прогріву: фото з людьми з пакета ultralytics (bus.jpg), якщо він є, інакше шум."""
+    h, w = shape[:2]
+    try:
+        spec = importlib.util.find_spec("ultralytics")
+        if spec is not None and spec.origin:
+            path = Path(spec.origin).parent / "assets" / "bus.jpg"
+            # imdecode з байтів: cv2.imread у Windows не відкриває шляхи з кирилицею.
+            img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is not None:
+                return cv2.resize(img, (w, h))
+    except (OSError, ImportError, ValueError):
+        pass
+    return np.random.default_rng(0).integers(0, 256, shape, dtype=np.uint8)
+
+
 class NNDetector(Detector):
     """Базовий клас детектора на нейромережі.
 
@@ -272,7 +288,7 @@ class NNDetector(Detector):
         * aim -- яку частину рамки вважати ціллю: "center" -- усю рамку
           (центр -- середина рамки), "upper" -- верхні upper_frac висоти
           (для людини -- голова і плечі; див. docs/DETECTION.md);
-        * warmup() -- кілька прогонів на порожньому кадрі, щоб перший
+        * warmup() -- кілька прогонів на кадрі з людьми (warmup_frame), щоб перший
           справжній кадр не давав стрибка τ_det (CUDA, розподіл пам'яті).
     Атрибути backend і device -- для журналу й повідомлень.
     """
@@ -315,8 +331,15 @@ class NNDetector(Detector):
         out.sort(key=lambda d: -d.confidence)
         return out
 
-    def warmup(self, shape=(480, 640, 3), runs=2):
-        frame = np.zeros(shape, dtype=np.uint8)
+    def warmup(self, frame=None, shape=(480, 640, 3), runs=3):
+        """Кілька прогонів до першого справжнього кадру.
+
+        Найкраще -- кадр з об'єктами (warmup_frame): на порожньому кадрі не
+        викликаються NMS і постобробка рамок, і перший кадр з людьми все одно
+        довший (~0.1 с на GPU).
+        """
+        if frame is None:
+            frame = warmup_frame(shape)
         for _ in range(runs):
             self._infer(frame)
 

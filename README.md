@@ -245,6 +245,7 @@ analysis/                       — розрахунок метрик, затр�
 docs/METRICS.md                 — опис усіх метрик, файлів прогону і формул
 docs/DETECTION.md               — детектори, моделі детекції людей, ліцензії, швидкість
 tools/get_models.py             — завантаження ваг у models/ (у .gitignore) і експорт в ONNX
+tools/bench_detectors.py        — заміри швидкості детекторів на фото (без камери і серво)
 gui.py                          — графічний інтерфейс (PySide6) з оглядовою 3D-сценою
 tracker/
   clock.py                      — єдиний годинник clock.now() (perf_counter)
