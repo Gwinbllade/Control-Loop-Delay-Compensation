@@ -160,6 +160,9 @@ class CameraDelayEstimator:
         self.J = np.zeros_like(self.grid)
         self.n_eff = 0.0
         self.contrast = 0.0
+        # Збіжність оцінки 0..1: росте, поки argmin J узгоджується з поточною оцінкою
+        # (±15 мс), спадає, коли розходиться (> 30 мс). Предиктор за нею знижує σ_τ.
+        self.confidence = 0.0
         self._hist = []  # останні (t_cap, phi_p[d], phi_t[d])
         self._last_t = None
 
@@ -201,6 +204,11 @@ class CameraDelayEstimator:
             self.contrast = (np.median(self.J) - jmin) / max(jmin, 1e-9)
             if self.contrast >= self.min_contrast:
                 target = _parabolic_argmin(self.grid, self.J)
+                gap = abs(target - self.value)
+                if gap < 0.015:
+                    self.confidence = min(1.0, self.confidence + 0.02)
+                elif gap > 0.03:
+                    self.confidence = max(0.0, self.confidence - 0.05)
                 self.value += self.gain * (target - self.value)
 
     def reset_chain(self):

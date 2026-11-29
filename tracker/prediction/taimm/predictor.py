@@ -64,6 +64,7 @@ class TaimmPredictor(Predictor):
     gate_deg  -- нев'язка, після якої трек перезапускається (нова ціль), °;
     max_omega -- обмеження оцінки кутової швидкості, °/с;
     sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
+    sigma_tau0 -- те саме до збіжності онлайн-оцінки τ_cam (align=online), с;
     lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
     q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r.
     """
@@ -76,7 +77,8 @@ class TaimmPredictor(Predictor):
                  tau_m=config.TAIMM_TAU_M, r=config.TAIMM_R, cam_delay=None, act_lag=None,
                  gate_deg=config.TAIMM_GATE_DEG, max_omega=config.TAIMM_MAX_OMEGA,
                  rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
-                 sigma_tau=config.TAIMM_SIGMA_TAU_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
+                 sigma_tau=config.TAIMM_SIGMA_TAU_S,
+                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
         if align not in ALIGN_MODES:
@@ -91,6 +93,7 @@ class TaimmPredictor(Predictor):
         self.r = float(r)
         self.gate = float(gate_deg)
         self.sigma_tau = float(sigma_tau)
+        self.sigma_tau0 = float(sigma_tau0)
         self.lead_fov = float(lead_fov)
         self._outliers = 0
         self.max_omega = float(max_omega)
@@ -148,6 +151,14 @@ class TaimmPredictor(Predictor):
         return 0.0
 
     @property
+    def sigma_tau_now(self):
+        """Поточна СКВ похибки прив'язки: поки онлайн-оцінка τ_cam не збіглася, -- sigma_tau0."""
+        if self.align != "online":
+            return self.sigma_tau
+        c = self.cam_est.confidence
+        return self.sigma_tau0 + (self.sigma_tau - self.sigma_tau0) * c
+
+    @property
     def act_lag(self):
         return self.lag_est.value if self.lag_mode == "online" else self.lag_prior
 
@@ -190,7 +201,8 @@ class TaimmPredictor(Predictor):
                 rate = ((th_p[1] - th_p[0]) / 0.02, (th_t[1] - th_t[0]) / 0.02)
         alpha, beta = pixel_to_angles(u, v, theta[1], ctx.frame_size if ctx else None)
         base = self._axes[0].r
-        r = tuple(base + (self.sigma_tau * w) ** 2 for w in rate)
+        sig = self.sigma_tau_now
+        r = tuple(base + (sig * w) ** 2 for w in rate)
         return (theta[0] + alpha, theta[1] + beta), t_s, r
 
     # ---- Predictor ----
@@ -302,7 +314,7 @@ class TaimmPredictor(Predictor):
             mu_m = 0.5 * (self._axes[0].mu[1] + self._axes[1].mu[1])
         return {"d_hat": self.cam_delay, "lag_hat": self.act_lag, "horizon_eff": h,
                 "mu_maneuver": mu_m, "coasting": int(coasting),
-                "d_contrast": self.cam_est.contrast,
+                "d_contrast": self.cam_est.contrast, "d_conf": self.cam_est.confidence,
                 "omega_p": None if self.omega is None else self.omega[0],
                 "omega_t": None if self.omega is None else self.omega[1],
                 "phi_pred_p": None if self.phi_pred is None else self.phi_pred[0],
