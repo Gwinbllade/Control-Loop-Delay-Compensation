@@ -17,6 +17,7 @@ segment -- мітка фази сценарію (для журналу/анал�
     complex -> "complex", C1 -> ω у °/с (число), C2 -> "harmonic",
     C3 -> "leg<i>" (номер прямого відрізка), C4 -> "move"/"stop",
     C5 -> "visible"/"hidden", sweep/overhead/dome -> назва, random -> "wp<i>".
+    Відволікачі (DistractorTrajectory, --distractors) -> "distractor".
 
 Траєкторії sweep, overhead, dome, random задано прямо в кутах серво
 (_ServoSpace) і проходять майже весь допустимий діапазон: pan 5–175°,
