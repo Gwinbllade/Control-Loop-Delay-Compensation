@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Реалізовано також (29.11.2026): відкидання повторів кадрів реальної камери (`FrameDeduper` у `tracker/camera.py` — `cap.read()` віддавав той самий кадр 3–4 рази, 50–74 % кадрів; камера смикалась), шум виміру `box` росте зі швидкістю камери (`BOX_SIGMA_TAU_S`), попередження GUI про затримку камери < 100 мс (`docs/REAL_CAMERA.md`, розділ 5).
 - Реалізовано також (29.11.2026; основна задача роботи — компенсація затримки, тож методи мають працювати і на людині, і на обличчі): **вимірювальний фронтенд** `tracker/prediction/measure.py` (`TargetMeasure`, `HoldStage`, `docs/PEOPLE_MEASUREMENT.md`) у `FilteredPredictor` (усі `pred_img_*`/`pred_ang_*`), `EmaPredictor` і `TaimmPredictor`: для `label` person/face — точка наведення з урахуванням обрізаних країв і розміру, дисперсія вимірювання (r0 + r_rel·розмір)² + (σ_τ·θ̇)² через `r_scale`, вісь без інформації — `None` (фільтри EMA/α-β/Калман і `AxisImm` по ній лише прогнозують), утримання людини, що стоїть; онлайн-оцінка τ_cam у TA-IMM-FF — лише за необрізаними рамками. Для дрона (label None) поведінка та сама. Параметри `people=auto|on|off`, `hold`, `meas_r_rel`, `sigma_tau`. `BOX_AIM_FRAC_PERSON` = 0.5 (центр тіла, було 0.3). GUI більше не перемикає прогноз на `box`.
 - Реалізовано також (29.11.2026): **режим тесту GUI** (`gui_testmode.py`, кнопка «🧪 Тест…»): модальне вікно плану (`TestDialog`: сценарії, предиктори і горизонт, кількість відволікачів, розстановка і seed, селектор, списки швидкостей/відстаней/висот, тривалість, повтори) → серія прогонів (декартів добуток, `TestPlan.runs`) на штучних сценах зі справжніми серво у фоновому потоці (`SeriesWorker` на основі `PipelineWorker`, драйвер відкривається один раз — `build_pipeline(opts, driver=...)`) → `runs/test_<час>/<№>_<параметри>/`, `plan.json`, `summary.csv` (`run_metrics`) і вікно результатів (`ResultsDialog`: середнє за групою за будь-яким параметром, усі прогони, переглядач).
-- Реалізовано також (30.11.2026, гілка `feature/sim-video360`, у master не злито — рішення користувача): **360-відео в симуляції** (`tracker/sim/panorama.py`, `docs/VIDEO360.md`): equirectangular-панорама як фон віртуальної камери (`EquirectProjector` — `cv2.remap` за картою з `cv2.phase`, `EquirectVideo` — декодування у фоновому потоці, пропуск кадрів, коли не встигає, повтор), ціль — віртуальний дрон поверх відео (`video_target="drone"`) або об'єкт у самому відео (`"video"`, правда з CSV-розмітки `VideoTruth`: t/frame + lon/lat або пікселі панорами); `SimParams.video_*`, `--sim-video*`, група GUI «360-відео», `truth.csv` → `video_t`; тестове відео з відомою правдою — `tools/make_test360.py`. Перевірено з віртуальними серво на синтетичному відео; на справжніх 360-відео не запускалось.
+- Реалізовано також (30.11.2026, гілка `feature/sim-video360`, у master не злито — рішення користувача): **360-відео в симуляції** (`tracker/sim/panorama.py`, `docs/VIDEO360.md`): equirectangular-панорама як фон віртуальної камери (`EquirectProjector` — `cv2.remap` за картою з `cv2.phase`, `EquirectVideo` — декодування у фоновому потоці, пропуск кадрів, коли не встигає, повтор), ціль — віртуальний дрон поверх відео (`video_target="drone"`) або об'єкт у самому відео (`"video"`, правда з CSV-розмітки `VideoTruth`: t/frame + lon/lat або пікселі панорами); `SimParams.video_*`, `--sim-video*`, `truth.csv` → `video_t`. **Основний спосіб — GUI** (рішення користувача): група «360-відео» з усіма параметрами (поворот, нахил і завал горизонту, початок, повтор, ширина панорами, розмітка), перегляд кадру відео з пунктиром горизонту до старту, «Каталог відео…» (`gui_video360.py`, `tracker/sim/video_sources.py`): створення тестового відео з розміткою (`tracker/sim/test360.py`), завантаження окремих відео Salient360 з архіву на Zenodo через HTTP Range (CRC32), Wikimedia Commons, посилання на набори з формою; файли — `videos360/` (у .gitignore). Перевірено з віртуальними серво: синтетичне відео (правда), Salient360 `8_Sofa` з `yolo_person` у GUI.
 - Не перевірено на обладнанні: усі методи прогнозу і пам'ять перевірені лише в симуляції з віртуальними серво; детектор людей — на фото і на темному кадрі живої камери (людини перед камерою не було). Людина в симуляції не моделюється (рішення користувача).
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
@@ -43,8 +43,9 @@ python analyze.py camdelay runs/<прогони>   # затримка реаль
 python main.py --port COM3 --distractors 2 --selector memory   # симуляція з відволікачами
 python main.py --port COM3 --distractors 8 --distractor-seed 5 --selector memory   # 8 випадкових відволікачів
 python viewer.py [runs/серія]             # переглядач прогонів, порівняння, експорт
-python tools/make_test360.py              # тестове 360-відео + розмітка -> runs/_video360/
-python main.py --port COM3 --sim-video runs/_video360/test360.mp4 --sim-video-target video --sim-video-truth runs/_video360/test360_truth.csv   # ціль з 360-відео
+# GUI: група «360-відео» -> «Каталог відео…» (тестове відео, завантаження Salient360/Commons) -> Використати -> Старт
+python tools/make_test360.py              # тестове 360-відео + розмітка -> videos360/
+python main.py --port COM3 --sim-video videos360/test360.mp4 --sim-video-target video --sim-video-truth videos360/test360_truth.csv   # ціль з 360-відео
 python main.py --port COM3 --sim-video панорама.mp4 --scenario C2   # дрон поверх 360-відео (docs/VIDEO360.md)
 # GUI «🧪 Тест…» -- серія прогонів на штучних сценах (сценарії × предиктори × відволікачі × швидкість × відстань × висота)
 python analyze.py export runs/<прогін|серія> [--out файл.xlsx]   # Excel для звіту
@@ -63,6 +64,7 @@ python tools/bench_detectors.py           # швидкість детектор�
 ```
 main.py                              точка входу CLI: аргументи, build_pipeline, start_run_logging, pipeline.run, вікно відео
 gui.py                               GUI на PySide6: панель параметрів, оглядова 3D-сцена, вставка кадру
+gui_video360.py                      вікно «Каталог 360-відео»: створення тестового, завантаження, «Використати»
 gui_testmode.py                      режим тесту GUI: TestPlan, модальне TestDialog, SeriesWorker, ResultsDialog, summary.csv
 identify.py                          ідентифікація затримки: flash (τ_cap), step (τ_act)
 analyze.py                           CLI аналізу: run / all / latency
@@ -76,8 +78,9 @@ viewer/     window.py                MainWindow: дерево, вкладки, �
             style.py                 тема Qt, кольори графіків DARK/LIGHT
 tools/      get_models.py            завантаження ваг детекторів у models/, експорт ONNX
             bench_detectors.py       заміри детекторів на фото
-            make_test360.py          синтетичне 360-відео (equirect) з червоною кулею + CSV розмітки
+            make_test360.py          CLI до tracker/sim/test360.py (те саме, що «Створити» в каталозі GUI)
 models/                              ваги нейромереж (у .gitignore)
+videos360/                           360-відео з каталогу GUI (у .gitignore)
 analysis/   io.py                    load_run(), find_runs(), Run
             metrics.py               метрики прогону (run_metrics, frame_errors…)
             latency.py               складові затримки, τ_Σ, апроксимація τ_act
@@ -145,6 +148,8 @@ tracker/
               virtual_driver.py      VirtualServoDriver — модель серво з потенціометрами
               sim_camera.py          SimCamera, SimParams — віртуальна камера замість USB
               panorama.py            EquirectProjector, EquirectVideo, VideoTruth — 360-відео як фон / джерело цілі
+              test360.py             generate() — синтетичне 360-відео з кулею і розміткою (прогрес, скасування)
+              video_sources.py       SOURCES — каталог 360-відео, download/obtain (ZIP-член через HTTP Range)
               overview.py            OrbitCamera, OverviewRenderer — оглядова сцена для GUI
 pan_tilt_control/pan_tilt_control.ino        робочий скетч Arduino (C++)
 servo_sweep_test_dual/servo_sweep_test_dual.ino  тестовий скетч: качання серво в межах

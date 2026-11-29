@@ -35,6 +35,7 @@ from tracker.prediction import PREDICTORS
 from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
+from tracker.sim.panorama import EquirectProjector
 from tracker.sim.scene import DISTRACTOR_COLORS
 from tracker.sim.trajectory import MAX_DISTRACTORS, distractor_specs, make_distractors
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
@@ -843,6 +844,12 @@ class MainWindow(QMainWindow):
         row, self.bt_video = self._file_row(self.ed_video, "360-відео",
                                             "Відео (*.mp4 *.mkv *.webm *.mov *.avi);;Усі файли (*)")
         f.addRow("Файл", row)
+        self.bt_catalog = QPushButton("📂  Каталог відео…")
+        self.bt_catalog.setToolTip("Тестове відео з розміткою (створюється на місці), відео 360° для "
+                                   "завантаження (Salient360, Wikimedia Commons)\nі посилання на набори "
+                                   "даних з людьми та дронами. Вибране відео підставляється сюди.")
+        self.bt_catalog.clicked.connect(self.open_video_catalog)
+        f.addRow(self.bt_catalog)
         self.cb_video_target = compact_combo(QComboBox())
         self.cb_video_target.addItem("Віртуальний дрон", "drone")
         self.cb_video_target.addItem("Об'єкт у відео", "video")
@@ -854,6 +861,7 @@ class MainWindow(QMainWindow):
         self.cb_video_target.currentIndexChanged.connect(self._on_options_changed)
         f.addRow("Ціль", self.cb_video_target)
         self.sp_video_yaw = QDoubleSpinBox()
+        self.sp_video_yaw.setMinimumWidth(96)
         self.sp_video_yaw.setRange(-180.0, 180.0)
         self.sp_video_yaw.setSingleStep(15.0)
         self.sp_video_yaw.setDecimals(1)
@@ -861,9 +869,35 @@ class MainWindow(QMainWindow):
         self.sp_video_yaw.setWrapping(True)
         self.sp_video_yaw.setToolTip("Куди дивиться «перед» відео (центр панорами): 0 — у домашній позиції "
                                      "камера бачить центр відео;\nдодатний — «перед» відео ліворуч. "
-                                     "Нахил і завал горизонту — лише з командного рядка "
-                                     "(--sim-video-pitch/--sim-video-roll).")
+                                     "Перегляд — у вставці «Кадр камери» до старту.")
         f.addRow("Поворот відео", self.sp_video_yaw)
+        self.sp_video_pitch = self._dspin(-45.0, 45.0, 0.0, 0.5, "°",
+                                          "Вирівнювання горизонту: підняти «перед» відео (додатний — вгору).\n"
+                                          "У вставці до старту горизонт відео має лягти на пунктир.")
+        f.addRow("Нахил горизонту", self.sp_video_pitch)
+        self.sp_video_roll = self._dspin(-45.0, 45.0, 0.0, 0.5, "°",
+                                         "Завал горизонту: поворот відео навколо його осі «вперед».\n"
+                                         "У вставці до старту горизонт відео має лягти на пунктир.")
+        f.addRow("Завал горизонту", self.sp_video_roll)
+        self.sp_video_start = self._dspin(0.0, 36000.0, 0.0, 1.0, " с",
+                                          "З якої секунди відео починати (і показувати у вставці до старту).")
+        f.addRow("Початок", self.sp_video_start)
+        self.ch_video_loop = QCheckBox("Повторювати відео")
+        self.ch_video_loop.setChecked(True)
+        self.ch_video_loop.setToolTip("Після кінця відео — знову з початку файлу. Вимкнено — лишається "
+                                      "останній кадр.")
+        self.ch_video_loop.toggled.connect(self._on_options_changed)
+        f.addRow(self.ch_video_loop)
+        self.cb_video_width = compact_combo(QComboBox())
+        for text, value in (("Без зменшення", None), ("3840 px (4K)", 3840), ("2880 px", 2880),
+                            ("1920 px", 1920)):
+            self.cb_video_width.addItem(text, value)
+        self.cb_video_width.setToolTip("Зменшити панораму перед проєкцією: для 6K–8K відео — швидше і менше "
+                                       "пам'яті.\nДля кадру 640 px з HFOV 60° потрібно ≈ 3840 px "
+                                       "(менше — картинка розмита).")
+        f.addRow("Ширина панорами", self.cb_video_width)
+        for w in (self.sp_video_yaw, self.sp_video_pitch, self.sp_video_roll, self.sp_video_start):
+            w.valueChanged.connect(self._on_options_changed)
         self.ed_video_truth = QLineEdit()
         self.ed_video_truth.setPlaceholderText("необов'язково")
         self.ed_video_truth.setToolTip("CSV розмітки цілі у відео (для «Об'єкт у відео»): стовпці t або frame, "
@@ -881,6 +915,48 @@ class MainWindow(QMainWindow):
 
     def video_path(self):
         return self.ed_video.text().strip() or None
+
+    def open_video_catalog(self):
+        from gui_video360 import VideoCatalogDialog
+        dlg = VideoCatalogDialog(self)
+        dlg.chosen.connect(self._use_catalog_video)
+        dlg.exec()
+
+    def _use_catalog_video(self, video, truth, target):
+        self.ed_video.setText(video)
+        self.cb_video_target.setCurrentIndex(self.cb_video_target.findData(target))
+        self.ed_video_truth.setText(truth)
+
+    def _video_preview(self):
+        """Кадр камери в домашній позиції з поточного 360-відео (до старту): горизонт -- пунктир."""
+        path = self.video_path()
+        if path is None or not self.rb_sim.isChecked() or not os.path.isfile(path):
+            return None
+        import cv2
+        key = (path, self.sp_video_start.value())
+        if getattr(self, "_pv_key", None) != key:
+            cap = cv2.VideoCapture(path)
+            if self.sp_video_start.value() > 0:
+                cap.set(cv2.CAP_PROP_POS_MSEC, self.sp_video_start.value() * 1000.0)
+            ok, pano = cap.read()
+            cap.release()
+            self._pv_key, self._pv_pano = key, (pano if ok else None)
+        if self._pv_pano is None:
+            return None
+        w, h = self.cb_res.currentData()
+        pkey = (w, h, self.sp_hfov.value(), self.sp_video_yaw.value(), self.sp_video_pitch.value(),
+                self.sp_video_roll.value())
+        if getattr(self, "_pv_proj_key", None) != pkey:
+            self._pv_proj_key, self._pv_proj = pkey, EquirectProjector(*pkey)
+        yaw, pitch = settings.map_servo_to_camera(*settings.SIM_HOME)
+        img = self._pv_proj.render(self._pv_pano, yaw, pitch)
+        # Горизонт світу в домашній позиції (pitch 0) -- середній рядок кадру.
+        y = h // 2
+        for x in range(0, w, 16):
+            cv2.line(img, (x, y), (min(x + 8, w - 1), y), (0, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(img, "horizon", (6, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+        cv2.drawMarker(img, (w // 2, h // 2), (255, 255, 0), cv2.MARKER_CROSS, 16, 1)
+        return img
 
     def video_is_target(self):
         return self.video_path() is not None and self.cb_video_target.currentData() == "video"
@@ -1083,7 +1159,8 @@ class MainWindow(QMainWindow):
         self.sim_group.setEnabled(not running and sim)
         self.video_group.setEnabled(not running and sim)
         has_video = self.video_path() is not None
-        for w in (self.cb_video_target, self.sp_video_yaw):
+        for w in (self.cb_video_target, self.sp_video_yaw, self.sp_video_pitch, self.sp_video_roll,
+                  self.sp_video_start, self.ch_video_loop, self.cb_video_width):
             w.setEnabled(has_video)
         self.ed_video_truth.setEnabled(self.video_is_target())
         self.bt_video_truth.setEnabled(self.video_is_target())
@@ -1136,7 +1213,10 @@ class MainWindow(QMainWindow):
                          target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0,
                          distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed(),
                          video_path=self.video_path(), video_target=self.cb_video_target.currentData(),
-                         video_yaw_deg=self.sp_video_yaw.value(),
+                         video_yaw_deg=self.sp_video_yaw.value(), video_pitch_deg=self.sp_video_pitch.value(),
+                         video_roll_deg=self.sp_video_roll.value(), video_start_s=self.sp_video_start.value(),
+                         video_loop=self.ch_video_loop.isChecked(),
+                         video_max_width=self.cb_video_width.currentData(),
                          video_truth=(self.ed_video_truth.text().strip() or None) if self.video_is_target()
                          else None)
 
@@ -1298,6 +1378,11 @@ class MainWindow(QMainWindow):
         self.view.set_image(bgr_to_qimage(img))
         if payload is not None:
             self.view.inset.set_image(bgr_to_qimage(payload["overlay"]))
+            self.view.layout_children()
+        elif self.worker is None:
+            # До старту: кадр з 360-відео в домашній позиції -- для вирівнювання горизонту.
+            preview = self._video_preview()
+            self.view.inset.set_image(None if preview is None else bgr_to_qimage(preview))
             self.view.layout_children()
 
     def _scene_state(self):
