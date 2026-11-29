@@ -361,15 +361,20 @@ class MemorySelector(TargetSelector):
             tr.hist = tr.hist / tr.hist.sum()
 
     # ---- зіставлення ----
-    def _gate(self, tr, m, x, P, radius, frame, app_limit):
-        """Перевіряє детекцію m на строб і пороги; повертає _Match або None."""
+    def _gate(self, tr, m, x, P, radius, frame, app_limit, maha_gate=True):
+        """Перевіряє детекцію m на строб і пороги; повертає _Match або None.
+
+        Строб: d² ≤ gate_chi2 (якщо maha_gate) або кутова відстань ≤ radius. У стані
+        LOST maha_gate = False: дисперсія прогнозу за моделлю CV росте як Δt³ і через
+        ~0.5 с охопила б пів кадру, тому радіус задає явна межа кутової швидкості цілі.
+        """
         if m.det.label != tr.label:
             return None  # лише той самий клас (для детекторів з класами)
         nu, S, s = tr.kf.innovation(m.phi, x, P)
         d2 = float(np.sum(nu ** 2 / S))
         dist = math.hypot(nu[0] / s[0], nu[1])
         in_maha = d2 <= self.gate_chi2
-        if not (in_maha or dist <= radius):
+        if not ((maha_gate and in_maha) or dist <= radius):
             return None
         ratio = max(m.size / tr.size, tr.size / m.size)
         if ratio > self.size_ratio_max:
@@ -447,7 +452,8 @@ class MemorySelector(TargetSelector):
         else:
             radius = min(self.gate_min_deg + self.reid_speed_deg_s * (t - tr.t_last), self.reid_gate_max_deg)
             app_limit = self.reid_app_max
-        out = [m for m in (self._gate(tr, m, x, P, radius, frame, app_limit) for m in meas) if m is not None]
+        out = [m for m in (self._gate(tr, m, x, P, radius, frame, app_limit, maha_gate=not lost) for m in meas)
+               if m is not None]
         return sorted(out, key=lambda m: m.cost)
 
     def _locked(self, meas, frame, t):
