@@ -202,7 +202,9 @@ class PipelineWorker(QObject):
             if not self._stop.is_set():
                 self.status.emit("Камера їде в домашню позицію…")
                 self.pipeline.home(details="старт")
-                self.status.emit("Працює" + (f" · запис: {self.logger.path}" if self.logger else ""))
+                delay = (f" · затримка камери {config.CAMERA_DELAY_S * 1000:.0f} мс"
+                         if self.opts.source == "camera" else "")
+                self.status.emit("Працює" + delay + (f" · запис: {self.logger.path}" if self.logger else ""))
                 self.pipeline.run(self._stop, on_frame=self._on_frame)
         except Exception as exc:
             traceback.print_exc()
@@ -225,7 +227,7 @@ class PipelineWorker(QObject):
         payload = dict(state)
         payload["overlay"] = draw_overlay(state["frame"], state["detection"], state["target"],
                                           state["pan"], state["tilt"], state["measured"],
-                                          state["detections"])
+                                          state["detections"], ctx=state["ctx"])
         payload["scene"] = p.camera.scene_state() if hasattr(p.camera, "scene_state") else None
         # Кут камери для оглядової сцени: виміряний на момент, який показує кадр
         # (у симуляції -- t_display), інакше зараз.
@@ -608,6 +610,19 @@ class MainWindow(QMainWindow):
         self.sp_camera.setRange(0, 9)
         self.sp_camera.setToolTip("Номер USB-камери в системі (0 — перша). Якщо не відкривається, спробуйте 1.")
         f.addRow("Індекс камери", self.sp_camera)
+        self.sp_cam_delay = QSpinBox()
+        self.sp_cam_delay.setRange(0, 500)
+        self.sp_cam_delay.setSingleStep(10)
+        self.sp_cam_delay.setSuffix(" мс")
+        self.sp_cam_delay.setValue(int(round(config.REAL_CAMERA_DELAY_S * 1000)))
+        self.sp_cam_delay.setToolTip(
+            "На скільки кадр реальної камери знято раніше, ніж отримано (CAMERA_DELAY_S, як --camera-delay).\n"
+            f"За замовчуванням {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс — оцінка з живих прогонів. Замале "
+            "значення розгойдує камеру навколо людини, що стоїть;\nзавелике лише трохи сповільнює наведення. "
+            "Перевірити за своїми прогонами: python analyze.py camdelay runs/<прогони> (docs/REAL_CAMERA.md).\n"
+            "У симуляції не діє — там «Латентність камери».")
+        f.addRow("Затримка камери", self.sp_cam_delay)
+        self.sp_cam_delay.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
 
         g = QGroupBox("Сервоприводи (Arduino)")
@@ -834,6 +849,53 @@ class MainWindow(QMainWindow):
                                    "компенсувати затримку контуру (≈ τ_Σ з analyze.py latency).\n"
                                    "Для режиму без прогнозу не використовується.")
         f.addRow("Горизонт", self.sp_horizon)
+
+        # Вимірювальний фронтенд людини/обличчя для методів компенсації затримки
+        # (tracker/prediction/measure.py, docs/PEOPLE_MEASUREMENT.md) -- як --predictor-param.
+        self.cb_people = compact_combo(QComboBox())
+        for text, key, tip in (
+                ("Авто: люди й обличчя", "auto",
+                 "Для детекторів людей і облич (label person/face) -- точка наведення з урахуванням "
+                 "обрізаних краєм кадру країв і розміру цілі, шум ∝ розміру рамки; для дрона -- центр рамки."),
+                ("Для всіх цілей", "on", "Фронтенд і для об'єктів без класу (червоний дрон)."),
+                ("Вимкнено: центр рамки", "off",
+                 "Як до фронтенду: центр рамки зі сталим шумом (для порівняння «як було»).")):
+            self.cb_people.addItem(text, key)
+            self.cb_people.setItemData(self.cb_people.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        self.cb_people.setToolTip(
+            "Вимірювання цілі для методів компенсації затримки (people). Людина й обличчя зблизька -- "
+            "не точкова ціль: рамку обрізає край кадру, вона «дихає» на градуси.\n"
+            "Фронтенд перетворює рамку на точку наведення з дисперсією; прогноз (фільтр, TA-IMM-FF) той самий. "
+            "docs/PEOPLE_MEASUREMENT.md")
+        f.addRow("Вимірювання цілі", self.cb_people)
+        self.ch_hold = QCheckBox("Утримувати людину, що стоїть")
+        self.ch_hold.setChecked(bool(config.BOX_HOLD))
+        self.ch_hold.setToolTip(
+            "Вісь стоїть, поки точка наведення в межах частини рамки (≤ 0.2 пів кута огляду), і рушає, "
+            "коли вийде за неї або ціль справді рухається (> 15 °/с).\nКамера не смикається за тремтінням "
+            "рамки людини, що стоїть (hold). Лише для людей і облич.")
+        f.addRow(self.ch_hold)
+        self.sp_r_rel = QSpinBox()
+        self.sp_r_rel.setRange(1, 30)
+        self.sp_r_rel.setSuffix(" % розміру")
+        self.sp_r_rel.setValue(int(round(config.BOX_R_REL * 100)))
+        self.sp_r_rel.setToolTip(
+            "Шум краю рамки як частка її розміру (meas_r_rel, за замовч. 4 %). Більше -- камера спокійніша, "
+            "але трохи більше запізнюється.\nНа відтворенні живих прогонів 8 % зменшує рух камери з TA-IMM-FF "
+            "на ~20 %. Лише для людей і облич.")
+        f.addRow("Шум рамки", self.sp_r_rel)
+        self.ch_imm = QCheckBox("IMM: модель маневру (TA-IMM-FF)")
+        self.ch_imm.setChecked(bool(config.TAIMM_IMM))
+        self.ch_imm.setToolTip(
+            "TA-IMM-FF з двома моделями руху (стала швидкість + маневр Зінгера). Без неї -- лише стала "
+            "швидкість (imm=false):\nна справжніх рамках людини камера рухається приблизно в 1.5 раза менше, "
+            "але повільніше реагує на розвороти. Лише для TA-IMM-FF.")
+        f.addRow(self.ch_imm)
+        self.cb_people.currentIndexChanged.connect(self._on_options_changed)
+        for w in (self.ch_hold, self.ch_imm):
+            w.toggled.connect(self._on_options_changed)
+        self.sp_r_rel.valueChanged.connect(self._on_options_changed)
+
         self.lb_pipe_warn = QLabel()
         self.lb_pipe_warn.setObjectName("status")
         self.lb_pipe_warn.setWordWrap(True)
@@ -845,6 +907,10 @@ class MainWindow(QMainWindow):
     def pipeline_warning(self):
         """Попередження про несумісний вибір (детектор лише для реальної камери в симуляції)."""
         meta = DETECTORS.meta(self.cb_detector.currentData())
+        if not self.rb_sim.isChecked() and self.sp_cam_delay.value() < 100:
+            return (f"⚠ Затримка камери {self.sp_cam_delay.value()} мс замала: реальна — 120–220 мс "
+                    f"(analyze.py camdelay). З меншою камера розгойдується і губить людину; "
+                    f"рекомендовано {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс.")
         if self.rb_sim.isChecked() and not meta.get("sim_ok", True):
             return (f"⚠ «{meta['title']}» працює лише з реальною камерою: у віртуальній сцені "
                     "таких об'єктів немає, камера стоятиме.")
@@ -885,6 +951,7 @@ class MainWindow(QMainWindow):
         for w in (self.rb_camera, self.rb_sim):
             w.setEnabled(not running)
         self.sp_camera.setEnabled(not running and not sim)
+        self.sp_cam_delay.setEnabled(not running and not sim)
         self.cb_port.setEnabled(not running)
         self.bt_ports.setEnabled(not running)
         self.ch_calibrate.setEnabled(not running)
@@ -896,6 +963,12 @@ class MainWindow(QMainWindow):
         self.lb_pipe_warn.setVisible(bool(warn))
         self.sp_horizon.setEnabled(not running and
                                    PREDICTORS.meta(self.cb_predictor.currentData()).get("mode") != "reactive")
+        accepted = self._predictor_accepts()
+        people_on = self.cb_people.currentData() != "off"
+        self.cb_people.setEnabled(not running and "people" in accepted)
+        self.ch_hold.setEnabled(not running and "hold" in accepted and people_on)
+        self.sp_r_rel.setEnabled(not running and "meas_r_rel" in accepted and people_on)
+        self.ch_imm.setEnabled(not running and "imm" in accepted)
         self.bt_start.setEnabled(not running)
         self.bt_stop.setEnabled(running)
         w, h = self.cb_res.currentData()
@@ -940,13 +1013,27 @@ class MainWindow(QMainWindow):
                 f"{self.cb_predictor.currentText()} · серво {self.cb_port.currentText().strip() or '—'}")
 
     # ---- старт / стоп ----
-    def start(self):
-        if self.worker is not None:
-            return
-        if not self.cb_port.currentText().strip():
-            self.lb_status.setText("Вкажіть COM-порт Arduino.")
-            return
-        opts = PipelineOptions(source="sim" if self.rb_sim.isChecked() else "camera", driver="serial",
+    def _predictor_accepts(self):
+        """Імена параметрів конструктора обраного предиктора."""
+        try:
+            return set(inspect.signature(PREDICTORS.factory(self.cb_predictor.currentData())).parameters)
+        except (TypeError, ValueError, KeyError):
+            return set()
+
+    def predictor_params(self):
+        """Параметри предиктора з панелі (як --predictor-param), лише ті, які він приймає."""
+        people = self.cb_people.currentData()
+        params = {"people": people, "hold": self.ch_hold.isChecked(),
+                  "meas_r_rel": self.sp_r_rel.value() / 100.0, "imm": self.ch_imm.isChecked()}
+        if PREDICTORS.factory(self.cb_predictor.currentData()).__name__ == "BoxAwarePredictor":
+            params = {"hold": self.ch_hold.isChecked()}  # box має власну обробку рамки
+        accepted = self._predictor_accepts()
+        return {k: v for k, v in params.items() if k in accepted}
+
+    def options(self):
+        """PipelineOptions з панелі -- ті самі, що збирає main.py з аргументів."""
+        sim = self.rb_sim.isChecked()
+        return PipelineOptions(source="sim" if sim else "camera", driver="serial",
                                port=self.cb_port.currentText().strip() or None,
                                camera_index=self.sp_camera.value(),
                                calibrate=self.ch_calibrate.isChecked(),
@@ -954,7 +1041,18 @@ class MainWindow(QMainWindow):
                                detector=self.cb_detector.currentData(),
                                selector=self.cb_selector.currentData(),
                                predictor=self.cb_predictor.currentData(),
-                               horizon_s=self.sp_horizon.value() / 1000.0)
+                               predictor_params=self.predictor_params(),
+                               horizon_s=self.sp_horizon.value() / 1000.0,
+                               # Як --camera-delay: для симуляції None -- CAMERA_DELAY_S з config.py.
+                               camera_delay_s=None if sim else self.sp_cam_delay.value() / 1000.0)
+
+    def start(self):
+        if self.worker is not None:
+            return
+        if not self.cb_port.currentText().strip():
+            self.lb_status.setText("Вкажіть COM-порт Arduino.")
+            return
+        opts = self.options()
         self.overview.set_target_size(self.sp_size.value())
         self._payload = None
         self._run_t0 = None
