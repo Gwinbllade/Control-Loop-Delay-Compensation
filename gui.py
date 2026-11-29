@@ -31,6 +31,8 @@ from tracker.prediction import PREDICTORS
 from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
+from tracker.sim.scene import DISTRACTOR_COLORS
+from tracker.sim.trajectory import make_distractors
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
                                   OverviewRenderer, estimate_direction)
 
@@ -622,9 +624,17 @@ class MainWindow(QMainWindow):
                                    "була стільки мілісекунд тому.\nРегулятор вважає її рівною CAMERA_DELAY_S "
                                    "(50 мс); інше значення перевіряє вплив помилки цієї оцінки.")
         f.addRow("Латентність камери", self.sp_latency)
+        self.sp_distractors = QSpinBox()
+        self.sp_distractors.setRange(0, 3)
+        self.sp_distractors.setToolTip("Додаткові червоні дрони-відволікачі (0–3) на траєкторіях, що "
+                                       "перетинають шлях цілі або йдуть слідом.\nЗ'являються через 1.5, "
+                                       "2.5, 3.5 с — після захоплення цілі. Перевірка вибору цілі "
+                                       "«Пам'ять про об'єкт» (docs/MEMORY.md).")
+        f.addRow("Відволікачі", self.sp_distractors)
         for w in (self.cb_res, self.cb_scenario):
             w.currentIndexChanged.connect(self._on_options_changed)
-        for w in (self.sp_speed, self.sp_distance, self.sp_height, self.sp_hfov, self.sp_size):
+        for w in (self.sp_speed, self.sp_distance, self.sp_height, self.sp_hfov, self.sp_size,
+                  self.sp_distractors):
             w.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
 
@@ -767,7 +777,8 @@ class MainWindow(QMainWindow):
         w, h = self.cb_res.currentData()
         return SimParams(width=w, height=h, hfov_deg=self.sp_hfov.value(), distance_m=self.sp_distance.value(),
                          speed_m_s=self.sp_speed.value(), height_m=self.sp_height.value(),
-                         target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0)
+                         target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0,
+                         distractors=self.sp_distractors.value())
 
     def mode_text(self):
         if self.rb_sim.isChecked():
@@ -864,7 +875,8 @@ class MainWindow(QMainWindow):
             state["est_dir"] = estimate_direction((payload["target"].x, payload["target"].y),
                                                   payload["frame_angles"], w, h, payload["hfov"])
         if scene is not None:
-            state.update(target_pos=scene["target_pos"], visible=scene["visible"], trail=scene["trail"])
+            state.update(target_pos=scene["target_pos"], visible=scene["visible"], trail=scene["trail"],
+                         distractors=scene.get("distractors"))
             t = scene["t_scen"]
             seg = scene["segment"]
             if isinstance(seg, (int, float)):
@@ -894,6 +906,12 @@ class MainWindow(QMainWindow):
             traj = make_trajectory(self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m)
             state["target_pos"] = np.array(traj.sample(0.0, 0).pos)
             state["trail"] = np.array([traj.sample(t, 0).pos for t in np.arange(0.0, 4.0, 0.05)])
+            # Відволікачі -- у момент появи (на старті їх ще немає в кадрі).
+            state["distractors"] = [
+                {"pos": np.array(d.sample(d.spec.appear_s, 0).pos), "scale": d.spec.scale,
+                 "color": DISTRACTOR_COLORS[d.spec.shade], "visible": True}
+                for d in make_distractors(self.cb_scenario.currentData(), p.distractors, p.distance_m,
+                                          p.speed_m_s, p.height_m)]
             self.overview.set_target_size(p.target_size_m)
         return state
 

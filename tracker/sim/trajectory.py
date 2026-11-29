@@ -17,6 +17,7 @@ segment -- мітка фази сценарію (для журналу/анал�
     complex -> "complex", C1 -> ω у °/с (число), C2 -> "harmonic",
     C3 -> "leg<i>" (номер прямого відрізка), C4 -> "move"/"stop",
     C5 -> "visible"/"hidden", sweep/overhead/dome -> назва, random -> "wp<i>".
+    Відволікачі (DistractorTrajectory, --distractors) -> "distractor".
 
 Траєкторії sweep, overhead, dome, random задано прямо в кутах серво
 (_ServoSpace) і проходять майже весь допустимий діапазон: pan 5–175°,
@@ -324,6 +325,73 @@ def make_trajectory(name, distance=settings.DEFAULT_DISTANCE_M, speed=settings.D
     if name not in _CLASSES:
         raise ValueError(f"Невідомий сценарій {name!r}; доступні: {', '.join(settings.SCENARIOS)}")
     return _CLASSES[name](distance, speed, height)
+
+
+# ---------------------------------------------------------------- відволікачі
+@dataclass(frozen=True)
+class DistractorSpec:
+    """Як із траєкторії основної цілі отримати траєкторію відволікача.
+
+    mirror  -- дзеркально відносно площини x = 0 (азимут −yaw): відволікач
+               рухається назустріч цілі й перетинає її шлях у кадрі;
+    phase_s -- зсув у часі, с (від'ємний -- відстає, летить «слідом»);
+    dz      -- зсув висоти, м (щоб у 3D не зіткнулися);
+    k_dist  -- множник горизонтальної відстані від установки (< 1 -- ближче, більший у кадрі);
+    scale   -- розмір відносно цілі;
+    shade   -- колір корпусу (scene.DISTRACTOR_COLORS): "red" -- як у цілі,
+               "crimson" -- інший відтінок червоного (H ≈ 172, детектор його теж бачить);
+    appear_s -- з цього часу сценарію відволікач видно (до того -- у кадрі лише ціль,
+               її захоплення однозначне, як коли оператор вказує ціль першою).
+    """
+
+    mirror: bool
+    phase_s: float
+    dz: float
+    k_dist: float
+    scale: float
+    shade: str
+    appear_s: float
+
+
+# Порядок важливий: --distractors N бере перші N.
+DISTRACTOR_SPECS = (
+    # 1: назустріч, перетинає шлях цілі в кадрі, на 0.5 м вище і на 10 % далі, на 15 % більший.
+    DistractorSpec(mirror=True, phase_s=0.0, dz=0.5, k_dist=1.1, scale=1.15, shade="red", appear_s=1.5),
+    # 2: «переслідувач» -- та сама траєкторія на 2 с позаду, нижче і ближче, інший відтінок.
+    DistractorSpec(mirror=False, phase_s=-2.0, dz=-0.4, k_dist=0.9, scale=0.85, shade="crimson", appear_s=2.5),
+    # 3: назустріч зі зсувом фази, ближче за ціль -- у кадрі помітно більший.
+    DistractorSpec(mirror=True, phase_s=4.0, dz=-0.25, k_dist=0.85, scale=1.2, shade="red", appear_s=3.5),
+)
+MAX_DISTRACTORS = len(DISTRACTOR_SPECS)
+
+
+class DistractorTrajectory(Trajectory):
+    """Відволікач: траєкторія основного сценарію, перетворена за DistractorSpec.
+
+    Базова траєкторія -- окремий екземпляр того самого сценарію (у C5 розклад
+    зникнень належить лише цілі: відволікач не зникає). segment = "distractor".
+    """
+
+    name = "distractor"
+
+    def __init__(self, base, spec):
+        self.base = base
+        self.spec = spec
+
+    def sample(self, t, frame=0):
+        sp = self.spec
+        x, y, z = self.base.sample(t + sp.phase_s, 0).pos
+        if sp.mirror:
+            x = -x
+        return TrajSample((x * sp.k_dist, y * sp.k_dist, z + sp.dz), t >= sp.appear_s, "distractor")
+
+
+def make_distractors(name, n, distance=settings.DEFAULT_DISTANCE_M, speed=settings.DEFAULT_SPEED_M_S,
+                     height=settings.DEFAULT_HEIGHT_M):
+    """Перші n відволікачів (0..MAX_DISTRACTORS) для сценарію name."""
+    n = max(0, min(int(n), MAX_DISTRACTORS))
+    return [DistractorTrajectory(make_trajectory(name, distance, speed, height), spec)
+            for spec in DISTRACTOR_SPECS[:n]]
 
 
 def _limits_excess(pan, tilt):

@@ -27,6 +27,9 @@ TREE_COLORS = [(60, 120, 50), (70, 135, 60), (55, 110, 48)]
 TRUNK_COLOR = (50, 80, 110)  # коричневий: H = 15 (OpenCV), поза діапазоном 0–10
 POLE_COLOR = (170, 200, 215)  # бежевий
 TARGET_RED = (40, 40, 220)
+# Корпуси відволікачів (trajectory.DISTRACTOR_SPECS.shade). Обидва в RED_HSV_RANGES:
+# red -- як у цілі (H = 0), crimson -- BGR (70, 25, 200): H ≈ 172, S ≈ 223.
+DISTRACTOR_COLORS = {"red": TARGET_RED, "crimson": (70, 25, 200)}
 PROP_WHITE = (245, 245, 245)
 ARM_GRAY = (70, 70, 70)
 RIG_DARK = (55, 52, 50)
@@ -131,14 +134,16 @@ class Scene:
         self.ground = Ground(GROUND_COLOR, GRID_COLOR)
 
 
-def drone_mesh(size):
+def drone_mesh(size, body=TARGET_RED):
     """Ціль: червоний корпус, темні промені, білі пропелери. size -- розмах, м.
+
+    body -- колір корпусу BGR (відволікачі можуть мати інший відтінок червоного).
 
     Локальні осі -- як світові; центр корпусу в (0, 0, 0).
     """
     s = float(size)
-    parts = [box_c((0.45 * s, 0.45 * s, 0.30 * s), TARGET_RED),
-             box_c((0.30 * s, 0.30 * s, 0.10 * s), TARGET_RED, (0, 0, 0.19 * s))]
+    parts = [box_c((0.45 * s, 0.45 * s, 0.30 * s), body),
+             box_c((0.30 * s, 0.30 * s, 0.10 * s), body, (0, 0, 0.19 * s))]
     arm = 0.36 * s  # відстань від центру до осі пропелера
     for k in range(4):
         rot = rot_z(45 + 90 * k)
