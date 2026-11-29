@@ -1,3 +1,7 @@
 **/__pycache__/
 *.pyc
 runs/
+models/
+# ваги, які ultralytics міг завантажити в поточну теку
+/*.pt
+/*.onnx
