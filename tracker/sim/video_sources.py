@@ -109,6 +109,16 @@ SOURCES = [
     _salient("5_Waterpark.mp4", "аквапарк, люди", 54.0),
     _salient("9_MattSwift.mp4", "музикант / виступ", 15.9),
     _salient("3_PlanEnergyBioLab.mp4", "лабораторія", 6.6),
+    VideoSource(key="commons_bled", title="Commons: Bled Lake timelapse (Словенія)",
+                content="озеро, ліс, стежка; люди проходять (таймлапс — швидко)", kind="file",
+                license="CC BY 3.0",
+                page="https://commons.wikimedia.org/wiki/File:Video_360%C2%B0._Timelapse._Bled_Lake_in_Slovenia..webm",
+                url="https://upload.wikimedia.org/wikipedia/commons/e/e9/Video_360%C2%B0._Timelapse._"
+                    "Bled_Lake_in_Slovenia..webm",
+                size_mb=17, static=True, filename="commons_bled_lake_timelapse.webm",
+                note="3840×1920 WebM, 30 кадр/с, 8.5 с; автор Fabio Casati (YouTube), 2018. Камера на "
+                     "штативі, горизонт рівний (перевірено за кадрами). Небо й дерева — фон для "
+                     "«Віртуального дрона»; люди на стежці рухаються з прискоренням таймлапсу."),
     VideoSource(key="commons_chicago", title="Commons: Chicago Women's March (2017)",
                 content="натовп людей на вулиці", kind="file", license="CC BY 3.0",
                 page="https://commons.wikimedia.org/wiki/File:360_degree_video,_view_in_app_-_2017.Jan.21_-"

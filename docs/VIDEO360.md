@@ -28,7 +28,7 @@
      куля з відомою правдою; «Тестовий фон (без цілі)» — для віртуального дрона;
    - 15 відео **Salient360** з нерухомою камерою → **«Завантажити»**: з архіву на Zenodo береться
      лише потрібне відео (7–55 МБ, HTTP Range, перевірка CRC32), а не весь архів на 502 МБ;
-   - два відео Wikimedia Commons (295 і 839 МБ) — пряме завантаження;
+   - три відео Wikimedia Commons: озеро Блед, таймлапс (17 МБ), натовп (295 МБ), феєрверк (839 МБ) — пряме завантаження;
    - набори з формою запиту / входом (CVIP360, 360VOT, 360+x, категорія Commons) — **«Відкрити
      сторінку»** в браузері; завантажений вручну файл вибрати кнопкою «…» біля поля «Файл».
 
@@ -149,7 +149,7 @@ CSV з заголовком, роздільник — кома:
 | **360+x** (CVPR'24) | сцени з людьми [П] | 5760×2880, 25 кадр/с [П] | так [П] | класи сцен/дій | CC BY-NC-SA 4.0 [П] | HF `quchenyuan/360x_dataset_HR` (gated) |
 | **Nasrabadi et al.** (MMSys'19), 28 відео | 0 / 1 / кілька рухомих цілей [П] | 4K equirect [П] | тип руху камери вказано [П]; Fixed: ID 3–6 | погляд | MIT (репо), відео з YouTube | https://github.com/acmmmsys/2019-360dataset |
 | **PanoVOS** (ECCV'24), 150 відео | 35 класів | JPEG-кадри + маски [П] | не вказано | маски (рамки з масок) | CC BY-NC-SA 4.0 [П] | https://github.com/shilinyan99/PanoVOS |
-| **Wikimedia Commons**, категорія 360-degree videos | натовп (Chicago Women's March, 3840×1920), феєрверк (Lotte Tower, 4096×2048), ракета (GOES-S, NASA) | WebM, переважно 2:1 [П] | перевірити переглядом | — | CC BY / CC BY-SA / суспільне надбання [П] | https://commons.wikimedia.org/wiki/Category:360-degree_videos (пряме завантаження) |
+| **Wikimedia Commons**, категорія 360-degree videos | озеро Блед, таймлапс (3840×1920, 8.5 с, 17 МБ, CC BY 3.0, камера нерухома — у каталозі GUI); натовп (Chicago Women's March, 3840×1920), феєрверк (Lotte Tower, 4096×2048), ракета (GOES-S, NASA) | WebM, переважно 2:1 [П] | перевірити переглядом | — | CC BY / CC BY-SA / суспільне надбання [П] | https://commons.wikimedia.org/wiki/Category:360-degree_videos (пряме завантаження) |
 | Kandao Gallery | баскетбол, жердина, феєрверк, авіашоу | 6K–8K, часто стерео [П] | — | — | «All Rights Reserved» — лише для себе | https://kandaovr.com/gallery |
 
 Pexels і Pixabay не підходять: «360»-ролики там зведені в 16:9 або «tiny planet» [П].
