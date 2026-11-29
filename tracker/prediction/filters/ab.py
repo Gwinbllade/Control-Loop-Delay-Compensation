@@ -80,6 +80,10 @@ class AlphaBetaFilter(StateFilter):
             return
         dt = t - self.t
         for i in (0, 1):
+            if z[i] is None:  # по осі вимірювання немає -- лише перенос за швидкістю
+                if dt >= _MIN_DT:
+                    self._x[i] += self._v[i] * dt
+                continue
             if dt < _MIN_DT:
                 self._x[i] += (self.alpha if self.q is None else 0.5) * (z[i] - self._x[i])
                 continue

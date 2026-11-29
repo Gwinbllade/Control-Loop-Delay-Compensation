@@ -28,7 +28,8 @@ class EmaFilter(StateFilter):
             self._x = [float(z[0]), float(z[1])]
         else:
             for i in (0, 1):
-                self._x[i] += self.alpha * (z[i] - self._x[i])
+                if z[i] is not None:  # None -- по осі вимірювання немає
+                    self._x[i] += self.alpha * (z[i] - self._x[i])
         self.t = t
 
     def coast(self, t):

@@ -32,6 +32,7 @@ from ... import clock, config
 from ...geometry import pan_scale, pixel_to_angles
 from ...models import Target
 from ..base import PREDICTORS, Predictor
+from ..measure import HoldStage, TargetMeasure
 from .delays import ActuatorLagEstimator, CameraDelayEstimator, ThetaBuffer
 from .imm import AxisImm
 from .kinematics import cv_model, singer_model
@@ -66,7 +67,14 @@ class TaimmPredictor(Predictor):
     sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
     sigma_tau0 -- те саме до збіжності онлайн-оцінки τ_cam (align=online), с;
     lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
-    q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r.
+    q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r;
+    people    -- вимірювальний фронтенд для людини/обличчя (tracker/prediction/measure.py):
+                 "auto" (label person/face), "on", "off"; точка наведення з урахуванням
+                 обрізаних країв і розміру, шум рамки ∝ її розміру, вісь без інформації не
+                 оновлюється, онлайн-оцінка τ_cam -- лише за необрізаними рамками;
+    hold      -- утримання людини, що стоїть (measure.HoldStage; None -- BOX_HOLD);
+    meas_r_rel -- шум краю рамки фронтенду, частка розміру (None -- BOX_R_REL).
+    Для дрона (label None) фронтенд і утримання не діють.
     """
 
     event_listener = None
@@ -78,7 +86,7 @@ class TaimmPredictor(Predictor):
                  gate_deg=config.TAIMM_GATE_DEG, max_omega=config.TAIMM_MAX_OMEGA,
                  rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
                  sigma_tau=config.TAIMM_SIGMA_TAU_S,
-                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
+                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None, people="auto", hold=None, meas_r_rel=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
         if align is None:  # parse_params перетворює рядок «none» на None
@@ -104,6 +112,10 @@ class TaimmPredictor(Predictor):
         self.cam_prior = config.CAMERA_DELAY_S if cam_delay is None else float(cam_delay)
         self.lag_prior = config.TAIMM_ACT_LAG_S if act_lag is None else float(act_lag)
 
+        self.meas = TargetMeasure(people, sigma_tau=0.0, r_rel=meas_r_rel)  # σ_τ·θ̇ TA-IMM додає сам
+        self.hold = HoldStage(hold)
+        self._last_meas = None
+        self._theta_meas = None  # кут камери, з яким пораховано останнє вимірювання
         self.buf = ThetaBuffer()
         self.cam_est = CameraDelayEstimator(self.cam_prior)
         self.lag_est = ActuatorLagEstimator(self.lag_prior)
@@ -138,6 +150,8 @@ class TaimmPredictor(Predictor):
     def reset(self):
         """Скидає трек (затримки, оцінені онлайн, зберігаються -- це властивість установки)."""
         self._new_axes()
+        self.hold.reset()
+        self._last_meas = None
         self._last_det = None
         self.cam_est.reset_chain()
         self.omega = None
@@ -201,11 +215,18 @@ class TaimmPredictor(Predictor):
                 th_p, th_t = self.buf.at([t_cap - config.CAMERA_DELAY_S - 0.01,
                                           t_cap - config.CAMERA_DELAY_S + 0.01])
                 rate = ((th_p[1] - th_p[0]) / 0.02, (th_t[1] - th_t[0]) / 0.02)
-        alpha, beta = pixel_to_angles(u, v, theta[1], ctx.frame_size if ctx else None)
         base = self._axes[0].r
         sig = self.sigma_tau_now
-        r = tuple(base + (sig * w) ** 2 for w in rate)
-        return (theta[0] + alpha, theta[1] + beta), t_s, r
+        r = [base + (sig * w) ** 2 for w in rate]
+        self._theta_meas = theta
+        frame_size = ctx.frame_size if ctx else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
+        if self.meas.active(detection):
+            # Людина/обличчя: точка наведення фронтенду і шум рамки (measure.TargetMeasure).
+            m = self.meas.measure(detection, theta, frame_size, t_s)
+            self._last_meas = m
+            return m.phi, t_s, tuple(r[i] + m.var[i] for i in (0, 1))
+        alpha, beta = pixel_to_angles(u, v, theta[1], frame_size)
+        return (theta[0] + alpha, theta[1] + beta), t_s, tuple(r)
 
     # ---- Predictor ----
     def update(self, detection, timestamp, ctx=None):
@@ -226,18 +247,22 @@ class TaimmPredictor(Predictor):
 
         frame_size = ctx.frame_size if ctx is not None else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
         if detection is not None:
-            if self.align == "online" and theta_at is not None:
+            if self.align == "online" and theta_at is not None and not _clipped(detection, frame_size,
+                                                                                 self.meas):
+                # Центр обрізаної краєм кадру рамки їде разом з камерою -- оцінку τ_cam він псує.
                 u, v = detection.center
                 self.cam_est.add(t_cap, u, v, frame_size, self.buf, self._frame_period)
             zs, t_s, rs = self._measure(detection, t_cap, ctx)
             if self._t_filt is None:
-                for ax, z, r in zip(self._axes, zs, rs):
-                    ax.init(z, r)
+                for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
+                    ax.init(self._theta_meas[i] if z is None else z, r)  # вісь без інформації -- напрям камери
                 self._t_filt = t_s
             else:
                 dt = max(0.0, t_s - self._t_filt)
                 details = None
                 for ax, z, r in zip(self._axes, zs, rs):
+                    if z is None:
+                        continue  # по осі вимірювання немає (ціль більша за кадр)
                     nu, sd = ax.innovation(dt, z, r)
                     if abs(nu) > max(self.gate, 6.0 * sd):
                         details = f"нев'язка {nu:+.1f}° (СКВ {sd:.1f}°, dt={dt * 1000:.0f} мс)"
@@ -255,8 +280,8 @@ class TaimmPredictor(Predictor):
                     self._event("track_reinit", details)
                     self._outliers = 0
                     self._new_axes()
-                    for ax, z, r in zip(self._axes, zs, rs):
-                        ax.init(z, r)
+                    for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
+                        ax.init(self._theta_meas[i] if z is None else z, r)
                     self._t_filt = t_s
                 self._t_filt = max(self._t_filt, t_s)
             self._last_det = t_cap
@@ -307,8 +332,15 @@ class TaimmPredictor(Predictor):
         self.diag = self._diag(h, coasting)
         self._report(t_cap)
         if not self.ff:
-            return Target(u, v, t_cap)
-        return Target(u, v, t_cap, omega_p=omega[0], omega_t=omega[1], ff_gain=self.ff_gain)
+            target = Target(u, v, t_cap)
+        else:
+            target = Target(u, v, t_cap, omega_p=omega[0], omega_t=omega[1], ff_gain=self.ff_gain)
+        m = self._last_meas
+        if m is not None and m.people:
+            # Людина, що стоїть: вісь стоїть, і прямого зв'язку за шумною ω по ній немає.
+            cmd = ctx.cmd if ctx is not None and ctx.cmd is not None else ref
+            target = self.hold.apply_target(target, ref, cmd, m.size, self.omega, frame_size)
+        return target
 
     def _diag(self, h, coasting):
         mu_m = None
@@ -335,3 +367,12 @@ def config_theta_var():
     """Дисперсія одиночного виміру кута потенціометром, °² (без згладження ThetaBuffer)."""
     return config.TAIMM_THETA_NOISE_DEG ** 2
 
+
+def _clipped(detection, frame_size, meas):
+    """Рамку людини/обличчя обрізає край кадру (для дрона -- завжди False, як раніше)."""
+    if not meas.active(detection):
+        return False
+    w, h = frame_size
+    mx, my = meas.clip_margin * w, meas.clip_margin * h
+    return (detection.x <= mx or detection.y <= my or detection.x + detection.w >= w - mx
+            or detection.y + detection.h >= h - my)

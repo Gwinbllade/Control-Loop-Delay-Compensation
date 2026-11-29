@@ -24,6 +24,7 @@ from ..geometry import absolute_angles, absolute_to_pixel, pan_scale
 from ..models import Target
 from .base import PREDICTORS, Predictor
 from .filters import FILTERS
+from .measure import HoldStage, TargetMeasure
 
 
 def _clamp(value, lo, hi):
@@ -33,15 +34,16 @@ def _clamp(value, lo, hi):
 class _Frame:
     """Що треба режиму з FrameContext, з запасними значеннями, якщо ctx немає."""
 
-    __slots__ = ("size", "angles", "horizon")
+    __slots__ = ("size", "angles", "horizon", "cmd", "theta_at")
 
     def __init__(self, ctx):
         if ctx is None:
             self.size = (config.FRAME_WIDTH, config.FRAME_HEIGHT)
-            self.angles, self.horizon = None, 0.0
+            self.angles, self.horizon, self.cmd, self.theta_at = None, 0.0, None, None
         else:
             self.size = ctx.frame_size or (config.FRAME_WIDTH, config.FRAME_HEIGHT)
             self.angles, self.horizon = ctx.angles, ctx.horizon_s or 0.0
+            self.cmd, self.theta_at = ctx.cmd, ctx.theta_at
         if self.angles is None:
             # Орієнтація камери невідома: вважаємо, що вона дивиться вперед на горизонт.
             self.angles = (config.PAN_FORWARD_DEG, config.TILT_LEVEL_DEG)
@@ -58,7 +60,13 @@ class FilteredPredictor(Predictor):
       max_horizon_s  -- горизонт більший за цей обрізається;
       max_shift_deg  -- |прогноз − поточна оцінка| по кожній осі не більше, °;
       gate_deg       -- вимірювання далі за стільки від прогнозу перезапускає фільтр;
-      camera_delay_s -- на скільки кадр знято раніше за t_cap (за замовч. CAMERA_DELAY_S).
+      camera_delay_s -- на скільки кадр знято раніше за t_cap (за замовч. CAMERA_DELAY_S);
+      people         -- вимірювальний фронтенд для людини/обличчя (measure.TargetMeasure):
+                        "auto" (для label person/face), "on", "off" (центр рамки, як раніше);
+      hold           -- утримання людини, що стоїть (measure.HoldStage; None -- BOX_HOLD);
+      sigma_tau      -- невизначеність моменту зйомки для фронтенду, с (BOX_SIGMA_TAU_S);
+      meas_r_rel     -- шум краю рамки фронтенду, частка розміру (None -- BOX_R_REL = 0.04).
+    Для дрона (label None) фронтенд і утримання не діють -- поведінка як раніше.
 
     Після кожного update() виставлено атрибути для логування (frames.csv):
     omega = (ω_p, ω_t), °/с і phi_pred = (φ_p, φ_t), ° у шкалі серво
@@ -74,6 +82,9 @@ class FilteredPredictor(Predictor):
                  camera_delay_s=None, max_coast_s=config.PRED_MAX_COAST_S, people="auto", hold=None,
                  sigma_tau=None, meas_r_rel=None, **filter_params):
         self.filter = FILTERS.create(self.FILTER, **filter_params)
+        self.meas = TargetMeasure(people, sigma_tau=sigma_tau, r_rel=meas_r_rel)
+        self.hold = HoldStage(hold)
+        self._last_meas = None  # останнє AimMeasurement (розмір цілі для утримання)
         self.max_missed = max_missed
         self.max_coast_s = float(max_coast_s)
         self._t_det = None  # остання детекція (для max_coast_s)
@@ -88,9 +99,27 @@ class FilteredPredictor(Predictor):
 
     # ---- те, що визначає режим ----
 
-    def _measure(self, detection, fr):
-        """Detection -> (z, r_scale): вимірювання в просторі фільтра."""
+    def _measure(self, detection, fr, t_meas, rate):
+        """Detection -> (z, r_scale): вимірювання в просторі фільтра (z[i] = None -- по осі немає)."""
         raise NotImplementedError
+
+    def _fill(self, z, fr):
+        """Перше вимірювання треку без однієї осі: її значення -- напрям камери."""
+        return z
+
+    def _r_ref(self):
+        """Базова дисперсія вимірювання фільтра, °² (додаткова дисперсія фронтенду -- у її частках)."""
+        return getattr(self.filter, "r", None) or config.PRED_KALMAN_R
+
+    @staticmethod
+    def _theta_rate(fr, t_meas):
+        """|θ̇| камери на момент зйомки кадру, °/с (для шуму σ_τ·θ̇ фронтенду)."""
+        if fr.theta_at is None:
+            return 0.0, 0.0
+        a, b = fr.theta_at(t_meas - 0.03), fr.theta_at(t_meas + 0.03)
+        if a is None or b is None:
+            return 0.0, 0.0
+        return abs(b[0] - a[0]) / 0.06, abs(b[1] - a[1]) / 0.06
 
     def _output(self, z_pred, velocity, fr, timestamp):
         """Прогноз у просторі фільтра -> (Target, phi_pred, omega)."""
@@ -123,13 +152,15 @@ class FilteredPredictor(Predictor):
                 self._event("pred_reset", f"track_id {self._track_id} -> {detection.track_id}")
                 flt.reset()
             self._track_id = detection.track_id
-            z, r_scale = self._measure(detection, fr)
+            z, r_scale = self._measure(detection, fr, t_meas, self._theta_rate(fr, t_meas))
             if flt.initialized and self.gate_deg:
                 zp = flt.predict(t_meas)
-                jump = max(abs(z[0] - zp[0]), abs(z[1] - zp[1]))
+                jump = max((abs(z[i] - zp[i]) for i in (0, 1) if z[i] is not None), default=0.0)
                 if jump > self.gate_deg:
                     self._event("pred_reset", f"стробування: стрибок {jump:.1f}° > {self.gate_deg:g}°")
                     flt.reset()
+            if not flt.initialized:
+                z = self._fill(z, fr)
             flt.update(z, t_meas, r_scale)
             self._missed = 0
             self._t_det = timestamp
@@ -142,6 +173,11 @@ class FilteredPredictor(Predictor):
                   z_now[1] + _clamp(z_pred[1] - z_now[1], -m, m))
         z_pred = self._limit(z_pred, fr)
         target, self.phi_pred, self.omega = self._output(z_pred, flt.velocity, fr, timestamp)
+        m = self._last_meas
+        if m is not None and m.people and fr.angles is not None:
+            # Людина, що стоїть: камера не смикається за тремтінням рамки (measure.HoldStage).
+            target = self.hold.apply_target(target, fr.angles, fr.cmd or fr.angles, m.size,
+                                            self.omega, fr.size)
         return target
 
     def _none(self):
@@ -154,6 +190,8 @@ class FilteredPredictor(Predictor):
 
     def reset(self):
         self.filter.reset()
+        self.hold.reset()
+        self._last_meas = None
         self._missed = 0
         self._t_det = None
         self._track_id = None
@@ -172,11 +210,18 @@ class PredAngPredictor(FilteredPredictor):
 
     MODE = "pred_ang"
 
-    def _measure(self, detection, fr):
-        u, v = detection.center
-        phi = absolute_angles(u, v, fr.angles, fr.size)
+    def _measure(self, detection, fr, t_meas, rate):
+        m = self.meas.measure(detection, fr.angles, fr.size, t_meas, rate)
+        self._last_meas = m
         # Шум α у шкалі серво зростає як pan_scale(tilt) (біля зеніту pan «розтягнуто»).
-        return phi, (pan_scale(fr.angles[1]) ** 2, 1.0)
+        base = (pan_scale(fr.angles[1]) ** 2, 1.0)
+        if not m.people:
+            return m.phi, base
+        r = self._r_ref()
+        return m.phi, (base[0] + m.var[0] / r, base[1] + m.var[1] / r)
+
+    def _fill(self, z, fr):
+        return tuple(fr.angles[i] if z[i] is None else z[i] for i in (0, 1))
 
     def _limit(self, z_pred, fr):
         return (_clamp(z_pred[0], config.PAN_MIN, config.PAN_MAX),
@@ -204,10 +249,24 @@ class PredImgPredictor(FilteredPredictor):
 
     MODE = "pred_img"
 
-    def _measure(self, detection, fr):
-        u, v = detection.center
+    def _measure(self, detection, fr, t_meas, rate):
         w, h = fr.size
-        return ((u - w / 2) * config.DEG_PER_PX_X, (v - h / 2) * config.DEG_PER_PX_Y), None
+        m = self.meas.measure(detection, fr.angles, fr.size, t_meas, rate)
+        self._last_meas = m
+        if not m.people:
+            u, v = detection.center
+            return ((u - w / 2) * config.DEG_PER_PX_X, (v - h / 2) * config.DEG_PER_PX_Y), None
+        # Точка наведення фронтенду -> пікселі цього кадру -> ті самі одиниці, що й раніше.
+        phi = tuple(fr.angles[i] if m.phi[i] is None else m.phi[i] for i in (0, 1))
+        u, v = absolute_to_pixel(phi, fr.angles, fr.size)
+        z = (None if m.phi[0] is None else (u - w / 2) * config.DEG_PER_PX_X,
+             None if m.phi[1] is None else (v - h / 2) * config.DEG_PER_PX_Y)
+        r = self._r_ref()
+        ps2 = pan_scale(fr.angles[1]) ** 2
+        return z, (1.0 + m.var[0] / ps2 / r, 1.0 + m.var[1] / r)
+
+    def _fill(self, z, fr):
+        return tuple(0.0 if z[i] is None else z[i] for i in (0, 1))
 
     def _limit(self, z_pred, fr):
         hx = fr.size[0] / 2 * config.DEG_PER_PX_X

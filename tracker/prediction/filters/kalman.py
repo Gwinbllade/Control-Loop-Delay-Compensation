@@ -75,7 +75,8 @@ class KalmanCVFilter(StateFilter):
         for i, ax in enumerate(self._axes):
             if dt > 0:
                 ax.predict(dt, self.q)
-            ax.correct(z[i], self.r * rs[i])
+            if z[i] is not None:  # None -- по осі вимірювання немає, лише прогноз
+                ax.correct(z[i], self.r * rs[i])
         self.t = max(self.t, t)
 
     def coast(self, t):
