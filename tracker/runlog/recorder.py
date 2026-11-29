@@ -43,8 +43,8 @@ class TrackingRecorder:
     def frame_dropped(self, t):
         self.log.event("frame_drop", "кадр не прочитано", t)
 
-    def record(self, times, detections, detection, target, predictor, controller):
-        """times: t_cap, t_det_start, t_det_end, t_est_end (clock.now())."""
+    def record(self, times, detections, detection, target, predictor, controller, ctx=None):
+        """times: t_cap, t_det_start, t_det_end, t_est_end (clock.now()); ctx -- FrameContext кадру."""
         log = self.log
         idx = self.frame_idx
         self.frame_idx += 1
@@ -85,6 +85,12 @@ class TrackingRecorder:
             "missed_count": self._missed,
             "cmd_p": controller.pan, "cmd_t": controller.tilt,
         }
+        if ctx is not None and ctx.luma is not None:
+            row["luma"] = round(ctx.luma, 1)
+            if ctx.light_changed:
+                log.event("light_change", f"яскравість {ctx.luma:.0f}", t_cap)
+        if detection is not None:
+            row["weak"] = int(detection.weak)
 
         # Кути приводів на момент зйомки кадру (та сама поправка, що в регуляторі).
         t_theta = t_cap - config.CAMERA_DELAY_S
@@ -128,6 +134,9 @@ class TrackingRecorder:
         log.frame(row)
 
     def close(self):
+        dup = getattr(self._camera, "duplicates", None)
+        if dup is not None:
+            self.log.extra_runtime["camera_duplicates"] = dup  # відкинуті повтори кадрів (FrameDeduper)
         if self._periods:
             self.log.extra_runtime["frames"] = self.frame_idx
             self.log.extra_runtime["median_frame_period_s"] = median(self._periods)

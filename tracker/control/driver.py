@@ -11,6 +11,7 @@ import serial
 
 from .. import clock, config
 from .clocksync import ClockSync
+from .glitch import AngleGate
 
 
 class ServoDriver(ABC):
@@ -92,6 +93,11 @@ class SerialServoDriver(ServoDriver):
         self._ready = threading.Event()
         self._cal_done = threading.Event()
         self.calibrated = False  # чи є на Arduino калібрування потенціометрів
+        # Домашня позиція зі скетча (HOME_PAN/HOME_TILT, поле HOME= рядка READY) або
+        # None (стара прошивка) -- тоді build_pipeline бере config.HOME_PAN/HOME_TILT.
+        self.home = None
+        # Фільтр глітчів потенціометрів (glitch.py): історія для angles_at -- з відфільтрованих кутів.
+        self._gates = (AngleGate(), AngleGate()) if config.FEEDBACK_GLITCH_FILTER else None
 
         self.sync = ClockSync(baud)
         self._sync_seq = 0
@@ -198,6 +204,23 @@ class SerialServoDriver(ServoDriver):
                 print(f"Увага: межі {name} у скетчі {lo}..{hi}°, а в config.py "
                       f"{expected[name][0]}..{expected[name][1]}°. Зробіть їх однаковими.")
 
+    @staticmethod
+    def _parse_home(line):
+        """HOME=<pan>,<tilt> з рядка READY -> (pan, tilt) або None, якщо поля немає чи воно спотворене."""
+        for token in line.split()[1:]:
+            name, _, value = token.partition("=")
+            if name != "HOME":
+                continue
+            try:
+                pan, tilt = (int(v) for v in value.split(","))
+            except ValueError:
+                return None
+            if not (config.PAN_MIN <= pan <= config.PAN_MAX and config.TILT_MIN <= tilt <= config.TILT_MAX):
+                print(f"Увага: домашня позиція скетча {pan}/{tilt}° поза межами config.py -- не використовую.")
+                return None
+            return pan, tilt
+        return None
+
     def _send_line(self, line):
         """Надсилає рядок і повертає clock.now() після передачі в порт."""
         data = f"{line}\n".encode("ascii")
@@ -279,6 +302,7 @@ class SerialServoDriver(ServoDriver):
         if line.startswith("READY"):
             self.calibrated = "CAL=1" in line.split()
             self._check_limits(line)
+            self.home = self._parse_home(line)
             self._ready.set()
         elif line in ("CAL OK", "CAL FAIL"):
             self.calibrated = line == "CAL OK"
@@ -302,9 +326,13 @@ class SerialServoDriver(ServoDriver):
             return
 
         self._last_sample = now
-        if pan is not None and tilt is not None:
+        pan_f, tilt_f = pan, tilt
+        if self._gates is not None and pan is not None and tilt is not None:
+            pan_f = self._gates[0].update(pan, cmd_p, now)
+            tilt_f = self._gates[1].update(tilt, cmd_t, now)
+        if pan_f is not None and tilt_f is not None:
             with self._lock:
-                self._history.append((now, pan, tilt))
+                self._history.append((now, pan_f, tilt_f))
                 while now - self._history[0][0] > config.FEEDBACK_HISTORY_S:
                     self._history.popleft()
 
@@ -315,5 +343,6 @@ class SerialServoDriver(ServoDriver):
                 "t_mcu_pc": None if t_mcu is None else self.sync.to_pc(t_mcu),
                 "theta_p_cmd": cmd_p, "theta_t_cmd": cmd_t,
                 "adc_p": adc_p, "adc_t": adc_t,
-                "theta_p_meas": pan, "theta_t_meas": tilt,
+                "theta_p_meas": pan, "theta_t_meas": tilt,  # сирі, як надіслав скетч
+                "theta_p_filt": pan_f, "theta_t_filt": tilt_f,  # після фільтра глітчів (їх бачить регулятор)
             })

@@ -29,7 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .. import clock
+from .. import clock, config
 from ..models import Detection
 from .base import Detector
 
@@ -49,6 +49,46 @@ COCO_CLASSES = (
 )
 
 AIMS = ("center", "upper")
+NORMALIZE_MODES = ("auto", "clahe", "off")
+
+
+def exposure_fix(frame, mode="auto", dark=None, bright=None, target=None):
+    """Корекція експозиції лише для входу мережі -> (кадр, гамма або None).
+
+    "auto": якщо середня яскравість кадру поза [dark, bright] (DET_LUMA_DARK/BRIGHT) --
+    гамма-корекція, що зводить її до target (DET_LUMA_TARGET); інакше кадр як є.
+    "clahe": те саме + CLAHE (вирівнювання контрасту) по яскравості в LAB.
+    "off": без змін. ≈ 0.5 мс (auto) і ≈ 3 мс (clahe) на 640×480.
+    На фото з людьми (ultralytics assets) з експозицією ×0.03…×8 YOLO11n з auto знаходить
+    у найтемніших кадрах 6/6 людей проти 5/6 без корекції; YOLOX стійкий і без неї.
+    """
+    if mode == "off":
+        return frame, None
+    dark = config.DET_LUMA_DARK if dark is None else dark
+    bright = config.DET_LUMA_BRIGHT if bright is None else bright
+    target = config.DET_LUMA_TARGET if target is None else target
+    small = cv2.resize(frame, (160, 120), interpolation=cv2.INTER_AREA)
+    m = float(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).mean())
+    gamma = None
+    if not dark <= m <= bright:
+        gamma = float(np.clip(np.log(target / 255.0) / np.log(min(max(m, 3.0), 250.0) / 255.0), 0.25, 3.0))
+        lut = (np.clip((np.arange(256) / 255.0) ** gamma, 0.0, 1.0) * 255).astype(np.uint8)
+        frame = cv2.LUT(frame, lut)
+    if mode == "clahe":
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+        lab[:, :, 0] = _clahe().apply(lab[:, :, 0])
+        frame = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    return frame, gamma
+
+
+_CLAHE = None
+
+
+def _clahe():
+    global _CLAHE
+    if _CLAHE is None:
+        _CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    return _CLAHE
 
 
 def has_module(name):
@@ -288,6 +328,11 @@ class NNDetector(Detector):
         * aim -- яку частину рамки вважати ціллю: "center" -- усю рамку
           (центр -- середина рамки), "upper" -- верхні upper_frac висоти
           (для людини -- голова і плечі; див. docs/DETECTION.md);
+        * conf_low -- рамки з conf_low ≤ впевненість < conf повертаються як слабкі
+          (Detection.weak): селектор бере їх лише як продовження наявної цілі
+          (config.DET_CONF_LOW; 0 або ≥ conf -- вимкнено). Нащадок порівнює бали
+          з self.infer_conf (нижчий із двох порогів), а не з self.conf;
+        * normalize -- корекція експозиції входу мережі (exposure_fix, DET_NORMALIZE);
         * warmup() -- кілька прогонів на кадрі з людьми (warmup_frame), щоб перший
           справжній кадр не давав стрибка τ_det (CUDA, розподіл пам'яті).
     Атрибути backend і device -- для журналу й повідомлень.
@@ -295,10 +340,18 @@ class NNDetector(Detector):
 
     names = COCO_CLASSES
 
-    def __init__(self, conf=0.4, iou=0.5, classes=None, max_det=100, aim="center", upper_frac=0.4):
+    def __init__(self, conf=0.4, iou=0.5, classes=None, max_det=100, aim="center", upper_frac=0.4,
+                 conf_low=None, normalize=None):
         if aim not in AIMS:
             raise ValueError(f"aim має бути одним з {AIMS}, а не '{aim}'")
+        normalize = config.DET_NORMALIZE if normalize is None else str(normalize).lower()
+        if normalize not in NORMALIZE_MODES:
+            raise ValueError(f"normalize має бути одним з {NORMALIZE_MODES}, а не '{normalize}'")
+        self.normalize = normalize
+        self.last_gamma = None  # гамма останнього кадру (None -- без корекції)
         self.conf = float(conf)
+        conf_low = config.DET_CONF_LOW if conf_low is None else float(conf_low)
+        self.conf_low = conf_low if 0 < conf_low < self.conf else None
         self.iou = None if iou is None else float(iou)
         self.classes = class_ids(classes, self.names)
         self.max_det = int(max_det)
@@ -307,6 +360,11 @@ class NNDetector(Detector):
         self.backend = "?"
         self.device = "cpu"
         self.last_infer_s = 0.0  # тривалість останнього _infer, с (для діагностики)
+
+    @property
+    def infer_conf(self):
+        """Поріг для _infer: нижчий з conf і conf_low (слабкі рамки теж потрібні)."""
+        return self.conf if self.conf_low is None else self.conf_low
 
     def _infer(self, frame):
         raise NotImplementedError
@@ -317,17 +375,21 @@ class NNDetector(Detector):
 
     def detect(self, frame, timestamp):
         t0 = clock.now()
-        xyxy, score, cls = self._infer(frame)
+        net_in, self.last_gamma = exposure_fix(frame, self.normalize)
+        xyxy, score, cls = self._infer(net_in)
         self.last_infer_s = clock.now() - t0
         out = []
         for (x1, y1, x2, y2), s, c in zip(xyxy, score, cls):
+            if s < self.conf and (self.conf_low is None or s < self.conf_low):
+                continue  # нащадок, що не знає про infer_conf, міг повернути все
             x, y = int(round(x1)), int(round(y1))
             w, h = int(round(x2 - x1)), int(round(y2 - y1))
             if w <= 0 or h <= 0:
                 continue
             if self.aim == "upper":
                 h = max(1, int(round(h * self.upper_frac)))
-            out.append(Detection(x, y, w, h, timestamp, confidence=float(s), label=self.label_of(c)))
+            out.append(Detection(x, y, w, h, timestamp, confidence=float(s), label=self.label_of(c),
+                                 weak=bool(s < self.conf)))
         out.sort(key=lambda d: -d.confidence)
         return out
 

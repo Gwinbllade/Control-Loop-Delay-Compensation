@@ -191,6 +191,33 @@ def _ms(x):
     return "—" if x is None else f"{x * 1000:.2f}"
 
 
+def cmd_camdelay(args):
+    """Затримка камери з прогонів реальної камери (analysis/camdelay.py)."""
+    from analysis.camdelay import estimate_camera_delay
+    from analysis.io import find_runs
+    paths = []
+    for p in args.paths:
+        paths += [p] if os.path.isfile(os.path.join(p, "frames.csv")) else [str(r) for r in find_runs(p)]
+    good = []
+    for p in paths:
+        r = estimate_camera_delay(p)
+        if r["best_s"] is None or r["reason"]:
+            print(f"{r['run']}: --  ({r['reason']})")
+            continue
+        good.append(r["best_s"])
+        curve = dict(r["curve"])
+        print(f"{r['run']}: {r['best_s'] * 1000:.0f} мс  (детекцій {r['n']}, контраст {r['contrast']:.1f}; "
+              f"|Δφ| {curve[r['best_s']]:.2f}° проти {curve.get(0.05, float('nan')):.2f}° при 50 мс)")
+    if good:
+        print()
+        print(f"Медіана за {len(good)} прогонами: {np.median(good) * 1000:.0f} мс "
+              f"(розкид {min(good) * 1000:.0f}–{max(good) * 1000:.0f} мс). Задайте її в "
+              "tracker/config.py: REAL_CAMERA_DELAY_S або --camera-delay.")
+    else:
+        print()
+        print("Оцінки немає: потрібні прогони з реальною камерою, де людину видно і камера рухалась.")
+
+
 def cmd_export(args):
     from analysis.export import export_path
     out = export_path(args.path, args.out, args.center_deg, progress=print)
@@ -228,6 +255,10 @@ def main(argv=None):
     p.add_argument("--act-axis", default="pan", help="Вісь, чия τ_act іде в τ_Σ")
     p.add_argument("--out", default=os.path.join("runs", "_latency"))
     p.set_defaults(func=cmd_latency)
+
+    p = sub.add_parser("camdelay", help="Затримка реальної камери (CAMERA_DELAY_S) за прогонами")
+    p.add_argument("paths", nargs="+", help="Папки прогонів або серій")
+    p.set_defaults(func=cmd_camdelay)
 
     p = sub.add_parser("export", help="Прогін або серія -> .xlsx для звіту")
     p.add_argument("path", help="Папка прогону (з config.json) або серії")

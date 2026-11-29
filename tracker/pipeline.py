@@ -6,7 +6,11 @@ from typing import Optional
 import cv2
 
 from . import clock, config
+from .lighting import LightMonitor, frame_luma
 from .models import FrameContext
+
+# CAMERA_DELAY_S з config.py -- для симуляції; реальна камера -- REAL_CAMERA_DELAY_S (build_pipeline).
+_SIM_CAMERA_DELAY_S = config.CAMERA_DELAY_S
 
 
 class TrackingPipeline:
@@ -32,15 +36,19 @@ class TrackingPipeline:
         # tracker.runlog.TrackingRecorder або None -- тоді прогін не записується.
         self.recorder = recorder
         self.frames = 0
+        self.light = LightMonitor()  # різкі зміни освітлення (FrameContext.light_t)
 
     def context(self, frame, t_cap):
         """FrameContext кадру: виміряний кут камери на момент зйомки, задані кути, розмір."""
         theta = None
         if self.driver is not None:
             theta = self.driver.angles_at(t_cap - config.CAMERA_DELAY_S)
+        luma = frame_luma(frame)
+        light_t = self.light.update(luma, t_cap)
         return FrameContext(t_cap=t_cap, frame_size=(frame.shape[1], frame.shape[0]), theta=theta,
                             cmd=(self.controller.pan, self.controller.tilt), horizon_s=self.horizon_s,
-                            theta_at=getattr(self.driver, "angles_at", None))
+                            theta_at=getattr(self.driver, "angles_at", None), luma=luma,
+                            light_t=light_t, light_changed=self.light.changed)
 
     def step(self):
         """Обробляє один кадр. Повертає dict стану або None, якщо кадр не прочитано.
@@ -62,6 +70,12 @@ class TrackingPipeline:
         detections = self.detector.detect(frame, t_cap)
         detection = self.selector.select(detections, frame, t_cap, ctx)
         t_det_end = clock.now()
+        # Слабкі детекції (Detection.weak) -- лише кандидати на продовження цілі: у лозі й
+        # на екрані -- сильні плюс обрана, якщо вона слабка.
+        if any(d.weak for d in detections):
+            detections = [d for d in detections if not d.weak]
+            if detection is not None and detection.weak:
+                detections.append(detection)
         target = self.predictor.update(detection, t_cap, ctx)
         t_est_end = clock.now()
         pan, tilt = self.controller.update(target, t_cap)
@@ -69,7 +83,7 @@ class TrackingPipeline:
         if self.recorder is not None:
             self.recorder.record({"t_cap": t_cap, "t_det_start": t_det_start, "t_det_end": t_det_end,
                                   "t_est_end": t_est_end}, detections, detection, target,
-                                 self.predictor, self.controller)
+                                 self.predictor, self.controller, ctx=ctx)
         return {"frame": frame, "detections": detections, "detection": detection, "target": target,
                 "pan": pan, "tilt": tilt, "measured": self.controller.measured, "t_cap": t_cap,
                 "truth": getattr(self.camera, "last_truth", None), "ctx": ctx}
@@ -94,12 +108,14 @@ class TrackingPipeline:
         return self.frames
 
 
-def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None):
+def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None, ctx=None):
     """Повертає КОПІЮ кадру з накладками; сам кадр (вхід детектора) не змінюється.
 
     Тонкі жовті рамки -- інші детекції (detections), зелена товста --
-    обрана ціль (з міткою класу і track_id, якщо є), червона точка -- ціль
-    предиктора, блакитний хрестик -- центр кадру, текст -- задані і виміряні кути.
+    обрана ціль (з міткою класу і track_id, якщо є; помаранчева з міткою «слабка» --
+    слабка детекція, прийнята як продовження цілі), червона точка -- ціль
+    предиктора, блакитний хрестик -- центр кадру, текст -- задані і виміряні кути,
+    а після різкої зміни освітлення (ctx.light_recent()) -- «світло змінюється».
     """
     out = frame.copy()
     for d in detections or ():
@@ -107,11 +123,13 @@ def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None)
             cv2.rectangle(out, (d.x, d.y), (d.x + d.w, d.y + d.h), (0, 220, 255), 1)
     if detection is not None:
         x, y, w, h = detection.x, detection.y, detection.w, detection.h
-        cv2.rectangle(out, (x, y), (x + w, y + h), (0, 255, 0), 2)
+        color = (0, 160, 255) if detection.weak else (0, 255, 0)
+        cv2.rectangle(out, (x, y), (x + w, y + h), color, 2)
         tag = " ".join(t for t in (detection.label,
-                                   None if detection.track_id is None else f"#{detection.track_id}") if t)
+                                   None if detection.track_id is None else f"#{detection.track_id}",
+                                   f"weak {detection.confidence:.2f}" if detection.weak else None) if t)
         if tag:
-            cv2.putText(out, tag, (x, max(12, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
+            cv2.putText(out, tag, (x, max(12, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
     if target is not None:
         cv2.circle(out, (int(target.x), int(target.y)), 4, (0, 0, 255), -1)
     center = (out.shape[1] // 2, out.shape[0] // 2)
@@ -121,6 +139,10 @@ def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None)
     # Виміряні потенціометрами кути на момент кадру; "--", якщо зворотного зв'язку немає.
     fb = "--" if measured is None else f"{measured[0]:.1f} / {measured[1]:.1f}"
     cv2.putText(out, f"fb={fb}", (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+    if ctx is not None and ctx.light_recent():
+        # Латиницею: шрифти Hershey в OpenCV не мають кирилиці.
+        cv2.putText(out, f"light change (luma {ctx.luma:.0f}) - holding target", (10, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 160, 255), 1)
     return out
 
 
@@ -145,6 +167,9 @@ class PipelineOptions:
     predictor: str = "ema"
     predictor_params: dict = field(default_factory=dict)
     horizon_s: float = 0.0  # горизонт прогнозу, с (FrameContext.horizon_s)
+    # На скільки кадр знято раніше, ніж отримано (config.CAMERA_DELAY_S), с; None -- для реальної
+    # камери REAL_CAMERA_DELAY_S, для симуляції CAMERA_DELAY_S з config.py (= --sim-latency за замовч.).
+    camera_delay_s: Optional[float] = None
 
 
 def _warn_unreachable(scenario, params, log):
@@ -170,7 +195,9 @@ def build_pipeline(opts: PipelineOptions, log=print):
     Для симуляції спершу записує роздільність і кут огляду віртуальної
     камери в tracker.config (settings.apply_camera_config) -- до створення
     контролера; frame_size контролеру передається явно. Домашня позиція в
-    симуляції -- settings.SIM_HOME (камера на горизонт).
+    симуляції -- settings.SIM_HOME (камера на горизонт); з реальною камерою --
+    та, що в скетчі Arduino (SerialServoDriver.home з рядка READY), інакше
+    config.HOME_PAN/HOME_TILT.
     Якщо щось не створилося, уже відкрите закривається.
     """
     from .control import PanTiltController, SerialServoDriver
@@ -182,6 +209,14 @@ def build_pipeline(opts: PipelineOptions, log=print):
 
     sim = opts.source == "sim"
     params = opts.sim_params or SimParams()
+    # Затримка камери -- до створення предиктора (він читає її в конструкторі) і регулятора.
+    if opts.camera_delay_s is not None:
+        config.CAMERA_DELAY_S = float(opts.camera_delay_s)
+    else:
+        config.CAMERA_DELAY_S = _SIM_CAMERA_DELAY_S if sim else config.REAL_CAMERA_DELAY_S
+    if not sim:
+        log(f"Затримка камери: {config.CAMERA_DELAY_S * 1000:.0f} мс (перевірити за прогонами: "
+            "python analyze.py camdelay runs/<прогін>).")
     home = (config.HOME_PAN, config.HOME_TILT)
     if sim or opts.driver == "virtual":
         home = sim_settings.SIM_HOME
@@ -203,6 +238,17 @@ def build_pipeline(opts: PipelineOptions, log=print):
             if not opts.port:
                 raise ValueError("Для драйвера serial потрібен COM-порт (--port).")
             driver = SerialServoDriver(opts.port)
+            # Домашня позиція реальної установки -- зі скетча (HOME_PAN/HOME_TILT у
+            # pan_tilt_control.ino, поле HOME= рядка READY): скетч сам їде туди при
+            # ввімкненні, і home() не повинен перевести камеру деінде. Симуляція лишає
+            # SIM_HOME: траєкторії сценаріїв починаються з цього напряму.
+            if not sim:
+                if driver.home is not None:
+                    home = driver.home
+                    log(f"Домашня позиція зі скетча Arduino: pan {home[0]}°, tilt {home[1]}°.")
+                else:
+                    log(f"Скетч не повідомив домашню позицію (HOME= у READY) -- беру з config.py: "
+                        f"pan {home[0]}°, tilt {home[1]}°. Залийте свіжий pan_tilt_control.ino.")
         if sim:
             from .sim import SimCamera
             camera = SimCamera(driver, opts.scenario, params, home=home)

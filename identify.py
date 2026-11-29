@@ -198,7 +198,7 @@ def run_step(args):
     except KeyboardInterrupt:
         print("Зупинено.")
     finally:
-        driver.park(config.HOME_PAN, config.HOME_TILT)
+        driver.park(*(driver.home or (config.HOME_PAN, config.HOME_TILT)))  # домашня позиція скетча
         driver.close()
         _write_csv(os.path.join(logger.path, "steps.csv"), rows,
                    ["axis", "amp", "rep", "t_cmd", "t_cmd_echo", "t_start", "t_end", "theta0", "theta_final"])

@@ -16,6 +16,9 @@ class Detection:
     confidence: float = 1.0
     label: Optional[str] = None  # клас об'єкта (для YOLO)
     track_id: Optional[int] = None  # номер супроводжуваного об'єкта (виставляє селектор цілі)
+    # Слабка детекція: conf_low ≤ confidence < поріг детектора (config.DET_CONF_LOW). Селектор
+    # бере її лише як продовження наявної цілі (tracker/selection/base.py, _filter_weak).
+    weak: bool = False
 
     @property
     def center(self):
@@ -64,6 +67,9 @@ class FrameContext:
     theta_at   -- driver.angles_at: виміряні кути на довільний момент (історія
                   ~FEEDBACK_HISTORY_S) або None; потрібна предикторам, що самі
                   уточнюють момент зйомки (tracker/prediction/taimm).
+    luma       -- середня яскравість кадру 0–255 (tracker.lighting.frame_luma) або None.
+    light_t    -- момент останньої різкої зміни освітлення (LightMonitor) або None.
+    light_changed -- на цьому кадрі почалася нова зміна освітлення (подія light_change).
     """
 
     t_cap: float
@@ -73,6 +79,17 @@ class FrameContext:
     horizon_s: float = 0.0
     theta_at: Optional[Callable[[float], Optional[Tuple[float, float]]]] = field(
         default=None, repr=False, compare=False)
+    luma: Optional[float] = None
+    light_t: Optional[float] = None
+    light_changed: bool = False
+
+    def light_recent(self, t=None, window=None):
+        """Чи була різка зміна освітлення за останні window секунд (за замовч. LIGHT_HOLD_S)."""
+        if self.light_t is None:
+            return False
+        from . import config
+        t = self.t_cap if t is None else t
+        return t - self.light_t <= (config.LIGHT_HOLD_S if window is None else window)
 
     @property
     def angles(self):

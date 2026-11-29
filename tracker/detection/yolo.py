@@ -123,19 +123,20 @@ class YoloDetector(NNDetector):
         classes -- номери/назви класів (None -- усі);
         device  -- "auto" (cuda:0, якщо torch бачить GPU) | "cpu" | "cuda:0";
         half    -- FP16 на GPU (False); max_det -- найбільше рамок (100);
-        aim, upper_frac -- точка наведення (NNDetector); warmup -- прогрів у конструкторі.
+        aim, upper_frac -- точка наведення (NNDetector); warmup -- прогрів у конструкторі;
+        conf_low -- поріг слабких рамок (DET_CONF_LOW); normalize -- auto | clahe | off (DET_NORMALIZE).
     """
 
     def __init__(self, model=DEFAULT_MODEL, backend="auto", conf=0.4, iou=0.5, imgsz=640,
                  classes=None, device="auto", half=False, max_det=100, aim="center",
-                 upper_frac=0.4, warmup=True):
+                 upper_frac=0.4, warmup=True, conf_low=None, normalize=None):
         path, backend = _pick_backend(model, backend)
         if backend == "ultralytics":
             self._net = _UltralyticsBackend(path, device, imgsz, half)
         else:
             self._net = _OnnxYoloBackend(path, device, imgsz)
         self.names = self._net.names
-        super().__init__(conf, iou, classes, max_det, aim, upper_frac)
+        super().__init__(conf, iou, classes, max_det, aim, upper_frac, conf_low, normalize)
         self.model_path = str(path)
         self.backend = self._net.name
         self.device = self._net.device
@@ -143,7 +144,7 @@ class YoloDetector(NNDetector):
             self.warmup()
 
     def _infer(self, frame):
-        return self._net(frame, self.conf, self.iou, self.classes, self.max_det)
+        return self._net(frame, self.infer_conf, self.iou, self.classes, self.max_det)
 
     def describe(self):
         return f"{type(self).__name__}: {Path(self.model_path).name}, бекенд {self.backend}, пристрій {self.device}"

@@ -53,6 +53,8 @@ class FilteredPredictor(Predictor):
     Параметри конструктора (решта -- параметри фільтра, напр. q=, r=, alpha=):
       max_missed     -- скільки кадрів поспіль без детекції вести ціль за
                         прогнозом (coast); далі стан скидається, повертається None;
+      max_coast_s    -- те саме, але в секундах (PRED_MAX_COAST_S): при низькій частоті
+                        кадрів max_missed кадрів -- це надто довго їхати наосліп;
       max_horizon_s  -- горизонт більший за цей обрізається;
       max_shift_deg  -- |прогноз − поточна оцінка| по кожній осі не більше, °;
       gate_deg       -- вимірювання далі за стільки від прогнозу перезапускає фільтр;
@@ -69,9 +71,12 @@ class FilteredPredictor(Predictor):
 
     def __init__(self, max_missed=config.PRED_MAX_MISSED, max_horizon_s=config.PRED_MAX_HORIZON_S,
                  max_shift_deg=config.PRED_MAX_SHIFT_DEG, gate_deg=config.PRED_GATE_DEG,
-                 camera_delay_s=None, **filter_params):
+                 camera_delay_s=None, max_coast_s=config.PRED_MAX_COAST_S, people="auto", hold=None,
+                 sigma_tau=None, meas_r_rel=None, **filter_params):
         self.filter = FILTERS.create(self.FILTER, **filter_params)
         self.max_missed = max_missed
+        self.max_coast_s = float(max_coast_s)
+        self._t_det = None  # остання детекція (для max_coast_s)
         self.max_horizon_s = max_horizon_s
         self.max_shift_deg = max_shift_deg
         self.gate_deg = gate_deg
@@ -106,8 +111,9 @@ class FilteredPredictor(Predictor):
             if not flt.initialized:
                 return self._none()
             self._missed += 1
-            if self._missed > self.max_missed:
-                self._event("pred_reset", f"ціль не знайдено {self._missed} кадрів поспіль")
+            blind = None if self._t_det is None else timestamp - self._t_det
+            if self._missed > self.max_missed or (blind is not None and blind > self.max_coast_s):
+                self._event("pred_reset", f"ціль не знайдено {self._missed} кадрів поспіль ({blind or 0:.2f} с)")
                 self.reset()
                 return self._none()
             flt.coast(t_meas)  # ведення наосліп: стан переноситься за моделлю руху
@@ -126,6 +132,7 @@ class FilteredPredictor(Predictor):
                     flt.reset()
             flt.update(z, t_meas, r_scale)
             self._missed = 0
+            self._t_det = timestamp
 
         h = _clamp(fr.horizon, 0.0, self.max_horizon_s)
         z_now = flt.position
@@ -148,6 +155,7 @@ class FilteredPredictor(Predictor):
     def reset(self):
         self.filter.reset()
         self._missed = 0
+        self._t_det = None
         self._track_id = None
         self.omega = self.phi_pred = None
 

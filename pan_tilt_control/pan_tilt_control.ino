@@ -38,8 +38,9 @@
   дізнається, коли саме команда дійшла до Arduino (складова затримки τ_tx).
 
   Рядки, які скетч надсилає на ПК і які розбирає Python:
-    "READY CAL=1 PAN=0-180 TILT=15-180" — скетч запущено; CAL=1 — калібрування є;
-                       далі межі кутів, щоб Python перевірив, що вони збігаються з config.py
+    "READY CAL=1 PAN=0-180 TILT=15-180 HOME=90,150" — скетч запущено; CAL=1 — калібрування є;
+                       далі межі кутів, щоб Python перевірив, що вони збігаються з config.py,
+                       і домашня позиція: Python наводить камеру саме сюди (HOME_PAN/HOME_TILT нижче)
     "A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>" — раз на FEEDBACK_PERIOD_MS:
                        t_us — micros() у момент вимірювання, adc — усереднений показ АЦП,
                        cmd — кут, на який серво виставлено зараз (servo.write),
@@ -71,7 +72,9 @@ const int TILT_MIN = 15;   // нижня межа: нижче камера не 
 const int TILT_MAX = 180;
 
 // ---- Домашня позиція (при ввімкненні і по команді "C") ----
-// Має бути всередині меж і збігатися з HOME_PAN / HOME_TILT у tracker/config.py.
+// Має бути всередині меж. Скетч надсилає її в READY (HOME=...), і Python
+// використовує саме її; HOME_PAN / HOME_TILT у tracker/config.py -- лише запасні
+// значення для старої прошивки без HOME=.
 const int HOME_PAN  = 90;
 const int HOME_TILT = 150; // камера прямо вперед на горизонт (TILT_MAX; 90 -- зеніт)
 
@@ -156,7 +159,12 @@ void setup() {
   Serial.print(F(" TILT="));
   Serial.print(TILT_MIN);
   Serial.print('-');
-  Serial.println(TILT_MAX);
+  Serial.print(TILT_MAX);
+  // Домашня позиція: Python бере її звідси (не з config.py) і на старті, і при виході.
+  Serial.print(F(" HOME="));
+  Serial.print(HOME_PAN);
+  Serial.print(',');
+  Serial.println(HOME_TILT);
 }
 
 void loop() {

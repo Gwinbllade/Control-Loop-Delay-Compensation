@@ -297,6 +297,8 @@ class MemorySelector(TargetSelector):
         self._pending = None  # (φ, t, кадрів) -- кандидат на повторну ідентифікацію поза стробом
         self._timed_out = False
         self._rejecting = False
+        self._light = False  # щойно змінилося освітлення -- вигляд не перевіряється
+        self._weak_ref = None
 
     def reset(self):
         """Забути ціль і кандидатів; наступна ціль отримає новий номер."""
@@ -315,6 +317,10 @@ class MemorySelector(TargetSelector):
 
     # ---- головний метод ----
     def select(self, detections, frame, timestamp, ctx=None):
+        detections = self._filter_weak(detections, timestamp)
+        # Після різкої зміни освітлення колір ненадійний: вигляд не перевіряється і не
+        # оновлюється (config.LIGHT_HOLD_S), лишаються положення і розмір.
+        self._light = ctx is not None and ctx.light_recent(timestamp)
         meas = self._measure(detections, frame, ctx)
         if self.state in (SEARCH, TENTATIVE):
             chosen = self._search(meas, frame, timestamp)
@@ -325,6 +331,7 @@ class MemorySelector(TargetSelector):
         if self.track is not None and self.state in (LOCKED, LOST):
             self._update_others(meas, chosen, frame, timestamp)
         self._check_rejected(detections, meas, chosen, timestamp)
+        self._remember(chosen, timestamp)
         return chosen
 
     # ---- вимірювання ----
@@ -370,8 +377,8 @@ class MemorySelector(TargetSelector):
         a = self.hist_alpha
         tr.wh = np.exp((1 - a) * np.log(tr.wh) + a * np.log(m.wh))
         tr.size = math.sqrt(tr.wh[0] * tr.wh[1])
-        if frame is None:
-            return
+        if frame is None or self._light:
+            return  # кольори кадру зі зміненою експозицією не вчимо
         h = self._hist(frame, m)
         if h is not None:
             tr.hist = h if tr.hist is None else (1 - a) * tr.hist + a * h
@@ -397,7 +404,7 @@ class MemorySelector(TargetSelector):
         if ratio > self.size_ratio_max:
             return None
         c_app = 0.0
-        h = self._hist(frame, m)
+        h = None if self._light else self._hist(frame, m)
         if h is not None and tr.hist is not None:
             c_app = bhattacharyya(h, tr.hist)
             if c_app > app_limit:

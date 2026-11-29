@@ -11,12 +11,17 @@ FRAME_FIELDS = [
     "phi_p", "phi_t", "omega_p", "omega_t", "phi_pred_p", "phi_pred_t",
     "cmd_p", "cmd_t", "missed_count", "track_id",
     "cmd_id",  # номер надісланої команди (зв'язок з cmds.csv), порожньо -- не надсилали
+    "luma",  # середня яскравість кадру 0–255 (FrameContext.luma) -- для діагностики зміни світла
+    "weak",  # 1 -- обрана детекція слабка (conf_low ≤ conf < conf), прийнята лише як продовження треку
 ]
 
 # servo.csv -- кожне вимірювання з МК (100 Гц).
 SERVO_FIELDS = [
     "t_mcu", "t_pc_recv", "t_mcu_pc",
     "theta_p_cmd", "theta_t_cmd", "adc_p", "adc_t", "theta_p_meas", "theta_t_meas",
+    # Після фільтра глітчів потенціометрів (tracker/control/glitch.py) -- саме ці кути
+    # повертає angles_at; порожньо -- драйвер без фільтра (віртуальні серво).
+    "theta_p_filt", "theta_t_filt",
 ]
 
 # truth.csv -- еталон від програвача сценарію (симуляції), один рядок на кадр.
@@ -33,7 +38,9 @@ TRUTH_FIELDS = [
 EVENT_FIELDS = ["t", "type", "details"]
 EVENT_TYPES = ("target_lost", "target_reacquired", "home", "serial_timeout", "frame_drop", "mode_switch",
                # селектор memory (tracker/selection/memory.py, docs/MEMORY.md)
-               "track_locked", "track_lost", "track_reidentified", "switch_rejected", "track_released")
+               "track_locked", "track_lost", "track_reidentified", "switch_rejected", "track_released",
+               # зміна освітлення (FrameContext.luma, tracker/prediction/box.py)
+               "light_change")
 
 # cmds.csv -- кожна надіслана команда кутів і момент її прийому на МК (echo).
 CMD_FIELDS = ["cmd_id", "frame_idx", "t_cmd_ready", "t_cmd_sent", "t_cmd_mcu", "cmd_p", "cmd_t"]

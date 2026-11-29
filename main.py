@@ -46,6 +46,10 @@ def parse_args(argv=None):
                              "Серво завжди справжні (Arduino)")
     parser.add_argument("--port", required=True, help="Serial-порт Arduino, напр. COM5")
     parser.add_argument("--camera", type=int, default=0, help="Індекс USB-камери")
+    parser.add_argument("--camera-delay", type=float, default=None, metavar="С",
+                        help="На скільки кадр знято раніше, ніж отримано, с. За замовч. для реальної камери "
+                             "REAL_CAMERA_DELAY_S (0.16, оцінка з прогонів: analyze.py camdelay), для симуляції "
+                             "CAMERA_DELAY_S (0.05)")
     parser.add_argument("--calibrate", action="store_true",
                         help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
 
@@ -149,7 +153,7 @@ def main(argv=None):
                            detector=args.detector, detector_params=args.detector_params,
                            selector=args.selector, selector_params=args.selector_params,
                            predictor=args.predictor, predictor_params=args.predictor_params,
-                           horizon_s=args.horizon)
+                           horizon_s=args.horizon, camera_delay_s=args.camera_delay)
 
     # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
     # створює build_pipeline -- кожен можна замінити іншою реалізацією
@@ -180,7 +184,8 @@ def main(argv=None):
             return True
         # Накладки -- на копії: кадр для детектора не змінюємо.
         frame = draw_overlay(state["frame"], state["detection"], state["target"],
-                             state["pan"], state["tilt"], state["measured"], state["detections"])
+                             state["pan"], state["tilt"], state["measured"], state["detections"],
+                             ctx=state["ctx"])
         cv2.imshow("Pan-tilt tracking", frame)
         return (cv2.waitKey(1) & 0xFF) != ord("q")
 

@@ -139,6 +139,8 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `missed_count` | кадрів поспіль без детекції | recorder |
 | `track_id` | номер цілі від селектора (`Detection.track_id`); без номера — 1. Селектор `memory`: 0 — кандидат до захоплення, 1, 2, … — захоплена ціль (новий номер лише після `track_released`) | selector / recorder |
 | `cmd_id` | номер команди, надісланої на цьому кадрі (зв'язок з `cmds.csv`) | driver |
+| `luma` | середня яскравість кадру 0–255 (`FrameContext.luma`, [lighting.py](../tracker/lighting.py)) — для діагностики зміни світла | pipeline |
+| `weak` | 1 — обрана детекція слабка (`conf_low ≤ conf <` поріг детектора), прийнята лише як продовження цілі | selector |
 
 `EmaPredictor` (`reactive`) не має `omega` і `phi_pred`, тому в нього ці колонки порожні.
 Предиктори `pred_img_*`, `pred_ang_*` ([PREDICTION.md](PREDICTION.md)) заповнюють їх,
@@ -157,9 +159,10 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `t_mcu_pc` | `t_mcu`, переведений у час ПК (`ClockSync.to_pc`); порожньо до першої синхронізації |
 | `theta_p_cmd`, `theta_t_cmd` | кут, на який серво виставлено зараз (`servo.write`, крок 1°) |
 | `adc_p`, `adc_t` | показ АЦП, середнє 8 відліків |
-| `theta_p_meas`, `theta_t_meas` | виміряний кут, °; порожньо без калібрування |
+| `theta_p_meas`, `theta_t_meas` | виміряний кут, як надіслав скетч (сирий), °; порожньо без калібрування |
+| `theta_p_filt`, `theta_t_filt` | той самий кут після фільтра глітчів потенціометрів ([glitch.py](../tracker/control/glitch.py)); саме його повертає `angles_at` і бачить регулятор; порожньо — віртуальні серво |
 
-Аналіз бере час вимірювання `t_mcu_pc`, а якщо його немає — `t_pc_recv`
+`theta_*_meas` у `frames.csv` — уже відфільтровані (`angles_at`). Аналіз бере час вимірювання `t_mcu_pc`, а якщо його немає — `t_pc_recv`
 ([metrics.servo_time](../analysis/metrics.py)). Регулятор (`angles_at`) працює за `t_pc_recv`.
 
 ### truth.csv — еталон від сценарію
@@ -195,6 +198,7 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `track_reidentified` | `memory`: втрачену ціль знайдено знову | `id`, `lost_s`, `dist_deg`, `app` (відстань Бхаттачар'ї), `size_ratio`, строб `maha`/`wide` |
 | `switch_rejected` | `memory`: `pick_primary` обрав би інший об'єкт, ніж наша ціль (одна подія на неперервний епізод) | `id`, стан, центр того об'єкта, кутова відстань до цілі |
 | `track_released` | `memory`: ціль забуто — тайм-аут з `after_timeout=reacquire` або `reset()` | `id`, причина |
+| `light_change` | яскравість кадру різко відійшла від повільного середнього (`LightMonitor`; на першому кадрі зміни, не частіше `LIGHT_EVENT_GAP_S`) | яскравість кадру |
 
 ### cmds.csv — надіслані команди
 
@@ -210,6 +214,8 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 ([RunLogger.cmd/echo](../tracker/runlog/run_logger.py)).
 
 ### runtime.json — підсумок прогону
+
+`camera_duplicates` — скільки повторів кадру відкинула реальна камера (`FrameDeduper`, [REAL_CAMERA.md](REAL_CAMERA.md), розділ 5).
 
 `duration_s`; `cpu_process_s` (`time.process_time()` за прогін, усі потоки);
 `cpu_load = cpu_process_s / duration_s` (частка одного ядра, може бути > 1); `cpu_count`;
