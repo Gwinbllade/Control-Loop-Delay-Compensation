@@ -11,6 +11,7 @@
 import argparse
 import json
 import os
+import sys
 
 import numpy as np
 import pandas as pd
@@ -195,6 +196,10 @@ def cmd_export(args):
 
 
 def main(argv=None):
+    # Консоль Windows (cp1251) не друкує символів на кшталт «≈», «τ», «✓» з hypotheses.md.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description="Аналіз прогонів: метрики, затримка, гіпотези")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
