@@ -1,0 +1,337 @@
+"""TA-IMM-FF: часоузгоджений IMM-предиктор із самокалібруванням затримок і прямим зв'язком за швидкістю.
+
+Ідея (докладно -- docs/LATENCY_COMPENSATION.md, розділ 4):
+
+1. Абсолютний кут цілі. φ = θ(t_cap − τ̂_cam) + (α, β): кут камери в момент
+   зйомки плюс зміщення цілі в кадрі. φ не залежить від повороту самої
+   камери, тому оцінка швидкості цілі не «бачить» власного руху установки.
+2. Часова прив'язка вимірювання (переприв'язка в часі). φ належить моменту
+   t_s = t_cap − τ̂_cam, а не t_cap: фільтр живе в шкалі часу подій, крок між
+   вимірюваннями -- нерівний, дискретизація -- точна (Ван Лоан).
+3. Самокалібрування затримок. τ̂_cam -- з умови гладкості φ (delays.CameraDelayEstimator),
+   L̂ -- запізнення приводу «команда -> виміряний кут» (delays.ActuatorLagEstimator).
+4. Адаптивний горизонт. Прогноз будується на момент, коли команда,
+   розрахована зараз (t_now), буде відпрацьована приводом: t* = t_now + L̂
+   (без прямого зв'язку -- ще + 1/K регулятора). Сумарна екстраполяція
+   H = t* − t_s = τ̂_cam + τ_обробки + L̂ рахується на кожному кадрі.
+5. IMM (CV + Singer) -- адаптація до маневру: на прямолінійних ділянках
+   переважає CV (мала дисперсія прогнозу), на розворотах -- модель Зінгера.
+6. Прямий зв'язок (feedforward) за кутовою швидкістю цілі ω̂(t*): регулятор
+   додає її до швидкості повороту (Target.omega_p/t, ff_gain), тож стале
+   запізнення пропорційного регулятора ω/K зникає, і горизонт не мусить
+   його покривати.
+7. Ведення наосліп: без детекції фільтр лише прогнозує, камера рухається
+   за прогнозом не довше coast_s; далі -- скидання.
+
+Ціль повертається в пікселях ЦЬОГО кадру відносно ctx.theta: регулятор,
+додавши до виміряного кута зміщення в кадрі, отримує саме прогноз φ*.
+Для логування: omega = ω̂(t*), phi_pred = φ̂(t_cap + ctx.horizon_s), diag -- діагностика.
+"""
+
+from ... import clock, config
+from ...geometry import pan_scale, pixel_to_angles
+from ...models import Target
+from ..base import PREDICTORS, Predictor
+from .delays import ActuatorLagEstimator, CameraDelayEstimator, ThetaBuffer
+from .imm import AxisImm
+from .kinematics import cv_model, singer_model
+
+ALIGN_MODES = ("online", "fixed", "none")
+
+
+@PREDICTORS.register(
+    "taimm", mode="pred_ang", filter="taimm",
+    title="TA-IMM-FF: часоузгоджений IMM + прямий зв'язок",
+    tip="Прогноз в абсолютних кутах φ = θ + (α, β): вимірювання прив'язане до моменту зйомки, "
+        "затримки камери й приводу оцінюються онлайн, горизонт адаптивний, IMM (CV + Зінгер) для "
+        "маневрів, прямий зв'язок за швидкістю цілі в регулятор, ведення наосліп при пропусках.")
+class TaimmPredictor(Predictor):
+    """Предиктор TA-IMM-FF (параметри за замовчуванням -- група TAIMM_* у config.py).
+
+    ff        -- прямий зв'язок за швидкістю цілі (Target.omega_*, ff_gain);
+    ff_gain   -- коефіцієнт прямого зв'язку (1 -- повна компенсація запізнення ω/K);
+    align     -- "online" (τ_cam оцінюється), "fixed" (τ_cam = cam_delay),
+                 "none" (вимірювання вважається належним t_cap, θ = ctx.theta);
+    horizon   -- None: адаптивний горизонт t* = t_now + L̂ (+1/K без ff);
+                 число: фіксований горизонт від t_cap, с;
+    lag       -- "online" (L оцінюється) або "fixed" (L = act_lag);
+    imm       -- True: CV + Singer; False: лише CV (звичайний фільтр Калмана);
+    coast_s   -- скільки секунд вести ціль наосліп після останньої детекції;
+    q_cv      -- інтенсивність шуму прискорення моделі CV, °²/с³;
+    sigma_m, tau_m -- СКВ (°/с²) і стала часу (с) маневру моделі Зінгера;
+    r         -- дисперсія вимірювання кута, °²;
+    cam_delay, act_lag -- апріорні τ_cam і L, с (None -- з config);
+    gate_deg  -- нев'язка, після якої трек перезапускається (нова ціль), °;
+    max_omega -- обмеження оцінки кутової швидкості, °/с;
+    sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
+    sigma_tau0 -- те саме до збіжності онлайн-оцінки τ_cam (align=online), с;
+    lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
+    q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r.
+    """
+
+    event_listener = None
+
+    def __init__(self, ff=config.TAIMM_FF, ff_gain=config.TAIMM_FF_GAIN, align=config.TAIMM_ALIGN,
+                 horizon=None, lag=config.TAIMM_LAG, imm=config.TAIMM_IMM,
+                 coast_s=config.TAIMM_COAST_S, q_cv=config.TAIMM_Q_CV, sigma_m=config.TAIMM_SIGMA_M,
+                 tau_m=config.TAIMM_TAU_M, r=config.TAIMM_R, cam_delay=None, act_lag=None,
+                 gate_deg=config.TAIMM_GATE_DEG, max_omega=config.TAIMM_MAX_OMEGA,
+                 rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
+                 sigma_tau=config.TAIMM_SIGMA_TAU_S,
+                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
+        if q is not None:  # --filter-q з main.py
+            q_cv = q
+        if align is None:  # parse_params перетворює рядок «none» на None
+            align = "none"
+        if align not in ALIGN_MODES:
+            raise ValueError(f"align має бути одним з {ALIGN_MODES}")
+        self.ff = bool(ff)
+        self.ff_gain = float(ff_gain)
+        self.align = align
+        self.horizon = None if horizon in (None, "", "none", "adaptive") else float(horizon)
+        self.lag_mode = lag
+        self.use_imm = bool(imm)
+        self.coast_s = float(coast_s)
+        self.r = float(r)
+        self.gate = float(gate_deg)
+        self.sigma_tau = float(sigma_tau)
+        self.sigma_tau0 = float(sigma_tau0)
+        self.lead_fov = float(lead_fov)
+        self._outliers = 0
+        self.max_omega = float(max_omega)
+        self._params = dict(q_cv=q_cv, sigma_m=sigma_m, tau_m=tau_m,
+                            rates=(rate_cv_to_m, rate_m_to_cv))
+        self.cam_prior = config.CAMERA_DELAY_S if cam_delay is None else float(cam_delay)
+        self.lag_prior = config.TAIMM_ACT_LAG_S if act_lag is None else float(act_lag)
+
+        self.buf = ThetaBuffer()
+        self.cam_est = CameraDelayEstimator(self.cam_prior)
+        self.lag_est = ActuatorLagEstimator(self.lag_prior)
+        self._axes = None
+        self._t_filt = None
+        self._last_det = None
+        self._t_upd_prev = None
+        self._frame_period = 1.0 / 30
+        self._last_t_cap = None
+        self._last_report = None
+        # Для логування і діагностики.
+        self.omega = None
+        self.phi_pred = None
+        self.diag = {}
+        self._new_axes()
+
+    # ---- побудова фільтра ----
+    def _new_axes(self):
+        p = self._params
+        models = [cv_model(p["q_cv"])]
+        rates = [[0.0]]
+        mu0 = [1.0]
+        if self.use_imm:
+            models.append(singer_model(p["sigma_m"], p["tau_m"]))
+            rates = [[0.0, p["rates"][0]], [p["rates"][1], 0.0]]
+            mu0 = [0.8, 0.2]
+        r = self.r + (config_theta_var() if self.align == "none" else 0.0)
+        # Моделі (лише кеш F, Q) спільні для обох осей; стан у кожної осі свій.
+        self._axes = [AxisImm(models, rates, r, mu0), AxisImm(models, rates, r, mu0)]
+        self._t_filt = None
+
+    def reset(self):
+        """Скидає трек (затримки, оцінені онлайн, зберігаються -- це властивість установки)."""
+        self._new_axes()
+        self._last_det = None
+        self.cam_est.reset_chain()
+        self.omega = None
+        self.phi_pred = None
+
+    # ---- допоміжне ----
+    @property
+    def cam_delay(self):
+        if self.align == "online":
+            return self.cam_est.value
+        if self.align == "fixed":
+            return self.cam_prior
+        return 0.0
+
+    @property
+    def sigma_tau_now(self):
+        """Поточна СКВ похибки прив'язки: поки онлайн-оцінка τ_cam не збіглася, -- sigma_tau0."""
+        if self.align != "online":
+            return self.sigma_tau
+        c = self.cam_est.confidence
+        return self.sigma_tau0 + (self.sigma_tau - self.sigma_tau0) * c
+
+    @property
+    def act_lag(self):
+        return self.lag_est.value if self.lag_mode == "online" else self.lag_prior
+
+    def _gain_lag(self, ctx):
+        """Запізнення пропорційного регулятора ω/K, яке без прямого зв'язку має покрити горизонт."""
+        if self.ff:
+            return (1.0 - self.ff_gain) / config.FB_TRACK_GAIN
+        k = config.FB_TRACK_GAIN if (ctx is not None and ctx.theta is not None) else config.TRACK_GAIN
+        return 1.0 / k
+
+    def _event(self, type_, details=""):
+        if self.event_listener is not None:
+            try:
+                self.event_listener(type_, details)
+            except Exception as exc:  # noqa: BLE001 -- логування не має ламати конвеєр
+                print(f"Помилка запису події {type_}: {exc}")
+
+    def _measure(self, detection, t_cap, ctx):
+        """(z, t_s, r): абсолютний кут цілі (pan, tilt), момент, якому він належить, і дисперсії.
+
+        Дисперсія кожної осі R + (σ_τ·θ̇)²: похибка часової прив'язки σ_τ
+        перетворюється на похибку кута пропорційно швидкості камери θ̇
+        (під час швидкого розвороту вимірюванню довіряємо менше).
+        """
+        u, v = detection.center
+        d = self.cam_delay
+        rate = (0.0, 0.0)
+        if self.align != "none" and self.buf.ready:
+            th_p, th_t = self.buf.at([t_cap - d, t_cap - d - 0.01, t_cap - d + 0.01])
+            theta = (float(th_p[0]), float(th_t[0]))
+            rate = ((th_p[2] - th_p[1]) / 0.02, (th_t[2] - th_t[1]) / 0.02)
+            t_s = t_cap - d
+        else:
+            theta = ctx.angles if ctx is not None and ctx.angles is not None else (
+                config.PAN_FORWARD_DEG, config.TILT_LEVEL_DEG)
+            t_s = t_cap - (d if self.align != "none" else 0.0)
+            if self.buf.ready:
+                th_p, th_t = self.buf.at([t_cap - config.CAMERA_DELAY_S - 0.01,
+                                          t_cap - config.CAMERA_DELAY_S + 0.01])
+                rate = ((th_p[1] - th_p[0]) / 0.02, (th_t[1] - th_t[0]) / 0.02)
+        alpha, beta = pixel_to_angles(u, v, theta[1], ctx.frame_size if ctx else None)
+        base = self._axes[0].r
+        sig = self.sigma_tau_now
+        r = tuple(base + (sig * w) ** 2 for w in rate)
+        return (theta[0] + alpha, theta[1] + beta), t_s, r
+
+    # ---- Predictor ----
+    def update(self, detection, timestamp, ctx=None):
+        now = clock.now()
+        t_cap = timestamp
+        if self._last_t_cap is not None and 0 < t_cap - self._last_t_cap < 0.2:
+            self._frame_period += 0.05 * (t_cap - self._last_t_cap - self._frame_period)
+        self._last_t_cap = t_cap
+
+        theta_at = getattr(ctx, "theta_at", None) if ctx is not None else None
+        if theta_at is not None:
+            self.buf.update(theta_at, now)
+            if self._t_upd_prev is not None and ctx.cmd is not None:
+                self.lag_est.add_command(self._t_upd_prev, ctx.cmd)
+            if self.lag_mode == "online":
+                self.lag_est.update(self.buf)
+        self._t_upd_prev = now
+
+        frame_size = ctx.frame_size if ctx is not None else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
+        if detection is not None:
+            if self.align == "online" and theta_at is not None:
+                u, v = detection.center
+                self.cam_est.add(t_cap, u, v, frame_size, self.buf, self._frame_period)
+            zs, t_s, rs = self._measure(detection, t_cap, ctx)
+            if self._t_filt is None:
+                for ax, z, r in zip(self._axes, zs, rs):
+                    ax.init(z, r)
+                self._t_filt = t_s
+            else:
+                dt = max(0.0, t_s - self._t_filt)
+                details = None
+                for ax, z, r in zip(self._axes, zs, rs):
+                    nu, sd = ax.innovation(dt, z, r)
+                    if abs(nu) > max(self.gate, 6.0 * sd):
+                        details = f"нев'язка {nu:+.1f}° (СКВ {sd:.1f}°, dt={dt * 1000:.0f} мс)"
+                if details is None:
+                    self._outliers = 0
+                    for ax, z, r in zip(self._axes, zs, rs):
+                        ax.step(dt, z, r)
+                elif self._outliers < 1:
+                    # Поодинокий викид (збій детекції) -- пропускаємо вимірювання.
+                    self._outliers += 1
+                    for ax in self._axes:
+                        ax.step(dt)
+                else:
+                    # Два викиди поспіль -- це інша ціль або ціль після довгої втрати.
+                    self._event("track_reinit", details)
+                    self._outliers = 0
+                    self._new_axes()
+                    for ax, z, r in zip(self._axes, zs, rs):
+                        ax.init(z, r)
+                    self._t_filt = t_s
+                self._t_filt = max(self._t_filt, t_s)
+            self._last_det = t_cap
+        else:
+            self.cam_est.reset_chain()
+            if self._t_filt is None:
+                self.omega = self.phi_pred = None
+                self.diag = self._diag(None, False)
+                return None
+            if self._last_det is None or t_cap - self._last_det > self.coast_s:
+                self.reset()
+                self.diag = self._diag(None, False)
+                return None
+            t_s = t_cap - self.cam_delay
+            dt = max(0.0, t_s - self._t_filt)
+            for ax in self._axes:
+                ax.step(dt)
+            self._t_filt = max(self._t_filt, t_s)
+
+        # Горизонт: на який момент потрібен кут цілі.
+        if self.horizon is None:
+            t_target = now + self.act_lag + self._gain_lag(ctx)
+        else:
+            t_target = t_cap + self.horizon
+        h = t_target - self._t_filt
+        pred = [ax.predict(h) for ax in self._axes]
+        omega = [max(-self.max_omega, min(self.max_omega, float(x[1]))) for x in pred]
+        phi = [float(x[0]) for x in pred]
+        # Обмеження випередження: якщо ціль раптово зупиниться чи розвернеться,
+        # камера, наведена на прогноз, має ще бачити її (частка lead_fov половини кута огляду).
+        now_est = [float(ax.estimate()[0]) for ax in self._axes]
+        limits = (self.lead_fov * config.CAMERA_HFOV_DEG / 2, self.lead_fov * config.CAMERA_VFOV_DEG / 2)
+        for i in range(2):
+            lead = phi[i] - now_est[i]
+            if abs(lead) > limits[i]:
+                phi[i] = now_est[i] + (limits[i] if lead > 0 else -limits[i])
+        h_log = t_cap + (ctx.horizon_s if ctx is not None else 0.0) - self._t_filt
+        self.phi_pred = tuple(float(ax.predict(h_log)[0]) for ax in self._axes)
+        self.omega = tuple(omega)
+
+        # Ціль у пікселях цього кадру відносно кута, яким користується регулятор.
+        ref = ctx.angles if ctx is not None and ctx.angles is not None else (phi[0], phi[1])
+        tilt_ctrl = ctx.cmd[1] if ctx is not None and ctx.cmd is not None else ref[1]
+        w, hgt = frame_size
+        u = w / 2 + (phi[0] - ref[0]) / (config.PAN_DIR * config.DEG_PER_PX_X * pan_scale(tilt_ctrl))
+        v = hgt / 2 + (phi[1] - ref[1]) / (config.TILT_DIR * config.DEG_PER_PX_Y)
+        coasting = detection is None
+        self.diag = self._diag(h, coasting)
+        self._report(t_cap)
+        if not self.ff:
+            return Target(u, v, t_cap)
+        return Target(u, v, t_cap, omega_p=omega[0], omega_t=omega[1], ff_gain=self.ff_gain)
+
+    def _diag(self, h, coasting):
+        mu_m = None
+        if self.use_imm and self._axes and self._axes[0].ready:
+            mu_m = 0.5 * (self._axes[0].mu[1] + self._axes[1].mu[1])
+        return {"d_hat": self.cam_delay, "lag_hat": self.act_lag, "horizon_eff": h,
+                "mu_maneuver": mu_m, "coasting": int(coasting),
+                "d_contrast": self.cam_est.contrast, "d_conf": self.cam_est.confidence,
+                "omega_p": None if self.omega is None else self.omega[0],
+                "omega_t": None if self.omega is None else self.omega[1],
+                "phi_pred_p": None if self.phi_pred is None else self.phi_pred[0],
+                "phi_pred_t": None if self.phi_pred is None else self.phi_pred[1]}
+
+    def _report(self, t):
+        """Раз на 5 с -- подія з оцінками затримок (events.csv)."""
+        if self._last_report is None or t - self._last_report >= 5.0:
+            self._last_report = t
+            self._event("latency_estimate",
+                        f"tau_cam={self.cam_delay:.3f} lag={self.act_lag:.3f} "
+                        f"H={self.diag.get('horizon_eff') or 0:.3f} contrast={self.cam_est.contrast:.2f}")
+
+
+def config_theta_var():
+    """Дисперсія одиночного виміру кута потенціометром, °² (без згладження ThetaBuffer)."""
+    return config.TAIMM_THETA_NOISE_DEG ** 2
+

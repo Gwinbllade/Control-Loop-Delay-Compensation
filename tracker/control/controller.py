@@ -20,6 +20,23 @@ def apply_deadzone(err, deadzone):
     return err - deadzone if err > 0 else err + deadzone
 
 
+def feedforward(target):
+    """Доданок прямого зв'язку (feedforward) за швидкістю цілі: (pan, tilt), °/с.
+
+    Предиктор передає кутову швидкість цілі ω у Target.omega_p/omega_t (шкала
+    серво) і, за бажанням, свій коефіцієнт Target.ff_gain; інакше -- config.FF_GAIN
+    (за замовчуванням 0). Швидкість повороту стає K·похибка + k_ff·ω: для цілі
+    зі сталою швидкістю зникає стале запізнення ω/K пропорційного регулятора.
+    Доданок не залежить від кута камери, тож у замкнений контур не входить
+    (стійкість -- docs/LATENCY_COMPENSATION.md, розділ 4.6).
+    """
+    gain = target.ff_gain if target.ff_gain is not None else config.FF_GAIN
+    if not gain:
+        return 0.0, 0.0
+    return (gain * target.omega_p if target.omega_p is not None else 0.0,
+            gain * target.omega_t if target.omega_t is not None else 0.0)
+
+
 class _OffsetEstimator:
     """Статична різниця "виміряний - заданий кут" однієї осі.
 
@@ -164,12 +181,16 @@ class PanTiltController:
 
             # Похибка в градусах -> швидкість повороту (град/с) -> крок за dt.
             # Залежить від реального часу, а не від кількості кадрів.
-            # Ціль у мертвій зоні -- вісь стоїть, навіть якщо серво ще не доїхало.
-            if err_x:
-                pan_speed = clamp(gain * pan_err, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
+            # Ціль у мертвій зоні -- вісь стоїть, навіть якщо серво ще не доїхало
+            # (рухає її лише прямий зв'язок, якщо він є).
+            ff_pan, ff_tilt = feedforward(target)
+            if err_x or ff_pan:
+                pan_fb = gain * pan_err if err_x else 0.0
+                pan_speed = clamp(pan_fb + ff_pan, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
                 self.pan = clamp(self.pan + pan_speed * dt, config.PAN_MIN, config.PAN_MAX)
-            if err_y:
-                tilt_speed = clamp(gain * tilt_err, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
+            if err_y or ff_tilt:
+                tilt_fb = gain * tilt_err if err_y else 0.0
+                tilt_speed = clamp(tilt_fb + ff_tilt, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
                 self.tilt = clamp(self.tilt + tilt_speed * dt, config.TILT_MIN, config.TILT_MAX)
 
         self.t_cmd_ready = clock.now()
