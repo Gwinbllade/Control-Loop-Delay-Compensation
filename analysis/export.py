@@ -13,6 +13,10 @@ import datetime as _dt
 import json
 import math
 import os
+import re
+import zipfile
+from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import unescape as _xml_unescape
 
 import numpy as np
 import pandas as pd
@@ -104,41 +108,147 @@ def write_table(wb, title, df, formats=None, progress=None, label=None):
 
     formats -- {колонка: формат}; за замовчуванням -- column_format(назва колонки).
     Понад MAX_DATA_ROWS рядків -- кілька аркушів «назва», «назва (2)»… Повертає назви аркушів.
+
+    openpyxl пише лише заголовок і службовий рядок зі стилями колонок; самі дані
+    дописує _save() напряму в XML аркуша (_FastRows) -- у десятки разів швидше, ніж
+    комірка за коміркою через openpyxl (той дає ~20 тис. комірок/с).
     """
     df = df if df is not None else pd.DataFrame()
     cols = [str(c) for c in df.columns]
     fmts = [(formats or {}).get(c, column_format(c)) for c in cols]
-    arrays = [df.iloc[:, i].to_numpy(dtype=object) for i in range(len(cols))]
+    arrays = [df.iloc[:, i].to_numpy() for i in range(len(cols))]
     n = len(df)
     chunks = [(a, min(a + MAX_DATA_ROWS, n)) for a in range(0, n, MAX_DATA_ROWS)] or [(0, 0)]
     titles = []
-    done = 0
     for k, (a, b) in enumerate(chunks):
         ws = wb.create_sheet(_safe_title(wb, title if k == 0 else f"{title} ({k + 1})"))
         titles.append(ws.title)
         sample = [[_py(x) for x in arr[a:min(b, a + WIDTH_SAMPLE)]] for arr in arrays]
         for i, c in enumerate(cols):
             ws.column_dimensions[get_column_letter(i + 1)].width = _width(sample[i], c)
-        if cols:
-            ws.freeze_panes = "A2"
-            ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(1, b - a + 1)}"
-            ws.append(_header_cells(ws, cols))
-        # Одна комірка на колонку, що перевикористовується: write_only пише рядок одразу в append,
-        # а створення об'єкта комірки на кожне значення -- основна витрата часу.
-        cells = []
-        for f in fmts:
-            c = WriteOnlyCell(ws, None)
-            if f:
-                c.number_format = f
-            cells.append(c)
-        for r in range(a, b):
-            for j, arr in enumerate(arrays):
-                cells[j].value = _py(arr[r])
-            ws.append(cells)
-            done += 1
-            if progress and done % 20000 == 0:
-                progress(f"{label or title}: {done}/{n} рядків")
+        if not cols:
+            ws.append(["немає даних"])
+            continue
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(1, b - a + 1)}"
+        ws.append(_header_cells(ws, cols))
+        if b > a:
+            # Службовий рядок 2: комірка з форматом у кожній колонці, щоб openpyxl зареєстрував
+            # стилі; _save() замінить його справжніми даними з тими самими s="…".
+            marker = []
+            for f in fmts:
+                c = WriteOnlyCell(ws, 0)
+                if f:
+                    c.number_format = f
+                marker.append(c)
+            ws.append(marker)
+            _fast_sheets(wb).append(_FastRows(ws.title, [arr[a:b] for arr in arrays],
+                                              progress, label or title))
     return titles
+
+
+# ---------------------------------------------------------------- швидкий запис рядків
+_ILLEGAL_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_BLOCK_ROWS = 5000
+
+
+class _FastRows:
+    """Дані аркуша, які _save() дописує прямо в XML (замість службового рядка 2)."""
+
+    def __init__(self, title, arrays, progress, label):
+        self.title, self.arrays, self.progress, self.label = title, arrays, progress, label
+
+    @property
+    def n_rows(self):
+        return len(self.arrays[0]) if self.arrays else 0
+
+
+def _fast_sheets(wb):
+    if not hasattr(wb, "_viewer_fast"):
+        wb._viewer_fast = []
+    return wb._viewer_fast
+
+
+def _xml_text(v):
+    return xml_escape(_ILLEGAL_XML.sub("", v[:32000]))
+
+
+def _column_cells(arr, letter, style, row0):
+    """Рядки XML <c> однієї колонки для блоку рядків; порожні значення -- ''."""
+    s_attr = f' s="{style}"' if style else ""
+    kind = arr.dtype.kind
+    if kind == "f":
+        vals = arr.astype(float)
+        fin = np.isfinite(vals).tolist()
+        return [f'<c r="{letter}{row0 + i}"{s_attr}><v>{v!r}</v></c>' if ok else ""
+                for i, (v, ok) in enumerate(zip(vals.tolist(), fin))]
+    if kind in "iu":
+        return [f'<c r="{letter}{row0 + i}"{s_attr}><v>{v}</v></c>' for i, v in enumerate(arr.tolist())]
+    if kind == "b":
+        return [f'<c r="{letter}{row0 + i}" t="b"{s_attr}><v>{int(v)}</v></c>' for i, v in enumerate(arr.tolist())]
+    out = []
+    for i, raw in enumerate(arr.tolist()):
+        v = _py(raw)
+        r = f"{letter}{row0 + i}"
+        if v is None:
+            out.append("")
+        elif isinstance(v, bool):
+            out.append(f'<c r="{r}" t="b"{s_attr}><v>{int(v)}</v></c>')
+        elif isinstance(v, (int, float)):
+            out.append(f'<c r="{r}"{s_attr}><v>{v!r}</v></c>')
+        else:
+            text = v.isoformat(sep=" ") if isinstance(v, _dt.datetime) else str(v)
+            out.append(f'<c r="{r}" t="inlineStr"><is><t xml:space="preserve">{_xml_text(text)}</t></is></c>')
+    return out
+
+
+def _sheet_paths(zin):
+    """Назва аркуша -> шлях XML у zip (за xl/workbook.xml і його зв'язками)."""
+    wbx = zin.read("xl/workbook.xml").decode("utf-8")
+    rels = zin.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+    targets = {}
+    for tag in re.findall(r"<Relationship\b[^>]*>", rels):
+        rid = re.search(r'\bId="([^"]+)"', tag)
+        target = re.search(r'\bTarget="([^"]+)"', tag)
+        if rid and target:
+            targets[rid.group(1)] = target.group(1)
+    out = {}
+    for tag in re.findall(r"<sheet\b[^>]*>", wbx):
+        name = re.search(r'\bname="([^"]*)"', tag)
+        rid = re.search(r'\br:id="([^"]+)"', tag) or re.search(r':id="([^"]+)"', tag)
+        if not (name and rid):
+            continue
+        t = targets.get(rid.group(1), "").lstrip("/")
+        out[_xml_unescape(name.group(1), {"&quot;": '"', "&apos;": "'"})] = t if t.startswith("xl/") else f"xl/{t}"
+    return out
+
+
+def _write_fast_sheet(xml, fast, zout, name):
+    """Замінює службовий рядок 2 аркуша даними fast і пише аркуш у zout."""
+    start = xml.index('<row r="2"')
+    end = xml.index("</sheetData>")
+    styles = dict(re.findall(r'<c r="([A-Z]+)2"[^>]*?\ss="(\d+)"', xml[start:end]))
+    head, tail = xml[:start], xml[end:]
+    ncol = len(fast.arrays)
+    last = f"{get_column_letter(ncol)}{fast.n_rows + 1}"
+    head = re.sub(r'<dimension ref="[^"]*"', f'<dimension ref="A1:{last}"', head, count=1)
+    letters = [get_column_letter(j + 1) for j in range(ncol)]
+    with zout.open(name, "w", force_zip64=True) as fh:
+        fh.write(head.encode("utf-8"))
+        for b0 in range(0, fast.n_rows, _BLOCK_ROWS):
+            b1 = min(b0 + _BLOCK_ROWS, fast.n_rows)
+            row0 = b0 + 2
+            cols = [_column_cells(arr[b0:b1], letters[j], styles.get(letters[j]), row0)
+                    for j, arr in enumerate(fast.arrays)]
+            parts = []
+            for i in range(b1 - b0):
+                parts.append(f'<row r="{row0 + i}">')
+                parts.extend(c[i] for c in cols)
+                parts.append("</row>")
+            fh.write("".join(parts).encode("utf-8"))
+            if fast.progress and fast.n_rows > _BLOCK_ROWS:
+                fast.progress(f"{fast.label}: {b1}/{fast.n_rows} рядків")
+        fh.write(tail.encode("utf-8"))
 
 
 def _write_kv(wb, title, sections):
@@ -266,8 +376,30 @@ def default_out(path, suffix=""):
 
 
 def _save(wb, out):
+    """Зберігає книгу; аркуші з _FastRows дописуються напряму в XML (див. write_table)."""
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    wb.save(out)
+    fast = {f.title: f for f in getattr(wb, "_viewer_fast", [])}
+    if not fast:
+        wb.save(out)
+        return out
+    tmp, result = out + ".part", out + ".tmp"
+    wb.save(tmp)
+    try:
+        with zipfile.ZipFile(tmp) as zin, zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as zout:
+            paths = {p: t for t, p in _sheet_paths(zin).items() if t in fast}
+            if len(paths) != len(fast):
+                raise RuntimeError(f"не знайдено XML аркушів: {sorted(set(fast) - set(paths.values()))}")
+            for item in zin.infolist():
+                if item.filename in paths:
+                    _write_fast_sheet(zin.read(item).decode("utf-8"), fast[paths[item.filename]], zout,
+                                      item.filename)
+                else:
+                    zout.writestr(item, zin.read(item))
+        os.replace(result, out)
+    finally:
+        for p in (tmp, result):
+            if os.path.exists(p):
+                os.remove(p)
     return out
 
 
@@ -311,7 +443,7 @@ def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
                 "hypotheses": rep["hypotheses"], "markdown": rep["markdown"], "latency": rep["latency"]}
     from .stats import comparison_table, group_table, hypotheses, hypotheses_markdown
     say = progress or (lambda msg: None)
-    rows, omega_tables = [], []
+    rows, omega_tables, errors = [], [], []
     for node in iter_runs(scan_runs(series_dir)):
         say(f"Метрики {node.name}…")
         d = load_run_data(node.path, center_deg, use_cache=True)
@@ -329,11 +461,25 @@ def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
            "results": pd.DataFrame(rows)}
     if rows:
         res = out["results"]
-        out["groups"] = group_table(res)
-        comp = [comparison_table(res, m) for m in ("e_rms", "pred_err_rms", "omega_max") if m in res]
-        out["comparisons"] = pd.concat(comp, ignore_index=True) if comp else pd.DataFrame()
-        out["hypotheses"] = hypotheses(res, omega_tables, None)
-        out["markdown"] = hypotheses_markdown(out["hypotheses"])
+        # Кожна частина окремо: серія без еталону (живе відео) не має e_rms, і гіпотези
+        # не рахуються, але results і groups лишаються.
+        try:
+            out["groups"] = group_table(res)
+        except Exception as exc:
+            errors.append(f"groups: {type(exc).__name__}: {exc}")
+        try:
+            comp = [comparison_table(res, m) for m in ("e_rms", "pred_err_rms", "omega_max") if m in res]
+            out["comparisons"] = pd.concat(comp, ignore_index=True) if comp else pd.DataFrame()
+        except Exception as exc:
+            errors.append(f"comparisons: {type(exc).__name__}: {exc}")
+        try:
+            out["hypotheses"] = hypotheses(res, omega_tables, None)
+            out["markdown"] = hypotheses_markdown(out["hypotheses"])
+        except Exception as exc:
+            errors.append(f"hypotheses: {type(exc).__name__}: {exc}")
+    if errors:
+        out["source"] += ". Не пораховано: " + "; ".join(errors)
+        out.setdefault("markdown", "Не пораховано: " + "; ".join(errors))
     return out
 
 

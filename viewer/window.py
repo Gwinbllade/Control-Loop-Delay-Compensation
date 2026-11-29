@@ -248,6 +248,8 @@ class MainWindow(QMainWindow):
         if isinstance(res, str):
             size = os.path.getsize(res) / 1024 if os.path.exists(res) else 0
             self.statusBar().showMessage(f"{title}: збережено {res} ({size:.0f} КБ)", 15000)
+        else:
+            self.statusBar().showMessage(f"{title}: готово", 8000)
         self.last_result = res
 
     def _job_failed(self, job, title, msg):
