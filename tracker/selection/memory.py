@@ -172,6 +172,7 @@ class _Meas:
     det: object
     phi: np.ndarray  # (φ_p, φ_t), °
     size: float  # кутовий розмір √(w°·h°)
+    wh: np.ndarray  # кутові ширина і висота рамки (w°, h°)
     rank: int  # місце за pick_primary (0 -- його обрав би primary)
     hist: object = None
     hist_done: bool = False
@@ -182,7 +183,8 @@ class _Track:
     """Кандидат або захоплена ціль."""
 
     kf: _CVKalman
-    size: float
+    size: float  # √(ŵ·ĥ)
+    wh: np.ndarray  # згладжені кутові ширина і висота рамки
     hist: Optional[np.ndarray]
     label: Optional[str]
     det: object
@@ -336,8 +338,8 @@ class MemorySelector(TargetSelector):
                 # Кут камери невідомий: кути відносно оптичної осі (поворот камери
                 # тоді не компенсується, див. docs/MEMORY.md, «Обмеження»).
                 phi = pixel_to_angles(u, v, config.TILT_LEVEL_DEG, frame_size)
-            size = math.sqrt(max(det.w, 1) * config.DEG_PER_PX_X * max(det.h, 1) * config.DEG_PER_PX_Y)
-            out.append(_Meas(det, np.array(phi, float), size, rank[i]))
+            wh = np.array([max(det.w, 1) * config.DEG_PER_PX_X, max(det.h, 1) * config.DEG_PER_PX_Y])
+            out.append(_Meas(det, np.array(phi, float), math.sqrt(wh[0] * wh[1]), wh, rank[i]))
         return out
 
     def _hist(self, frame, m):
@@ -348,13 +350,14 @@ class MemorySelector(TargetSelector):
 
     def _new_track(self, m, frame, t):
         kf = _CVKalman(m.phi, t, self.meas_sigma_deg, self.accel_q, self.init_vel_sigma)
-        return _Track(kf=kf, size=m.size, hist=self._hist(frame, m), label=m.det.label, det=m.det,
+        return _Track(kf=kf, size=m.size, wh=m.wh.copy(), hist=self._hist(frame, m), label=m.det.label, det=m.det,
                       rank=m.rank, t_last=t)
 
     def _blend(self, tr, m, frame):
         """Повільне оновлення розміру і вигляду (EMA з hist_alpha)."""
         a = self.hist_alpha
-        tr.size = math.exp((1 - a) * math.log(tr.size) + a * math.log(m.size))
+        tr.wh = np.exp((1 - a) * np.log(tr.wh) + a * np.log(m.wh))
+        tr.size = math.sqrt(tr.wh[0] * tr.wh[1])
         h = self._hist(frame, m)
         if h is not None:
             tr.hist = h if tr.hist is None else (1 - a) * tr.hist + a * h
@@ -464,8 +467,9 @@ class MemorySelector(TargetSelector):
             m = best.meas
             tr.misses = 0
             tr.det, tr.rank, tr.t_last = m.det, m.rank, t
-            if m.size > tr.size * self.merge_ratio:
-                # Рамка помітно більша за модель -- ціль злилася з сусідом (перетин).
+            if np.any(m.wh > tr.wh * self.merge_ratio):
+                # Рамка помітно ширша або вища за модель -- ціль злилася з сусідом (перетин;
+                # при вертикальному чи горизонтальному злитті росте лише один вимір).
                 # Центр злитої плями зміщений до сусіда: фільтр не оновлюємо, ведемо
                 # за прогнозом, доки об'єкти не розійдуться. Камера йде за плямою.
                 if tr.merged_since is None:
@@ -474,7 +478,7 @@ class MemorySelector(TargetSelector):
                     self.stats["merged_frames"] += 1
                     return replace(m.det, track_id=self.track_id)
                 # Задовго для перетину -- ціль справді збільшилась (наблизилась).
-                tr.size = m.size
+                tr.size, tr.wh = m.size, m.wh.copy()
             tr.merged_since = None
             tr.kf.update(m.phi, t)
             tr.hits += 1
