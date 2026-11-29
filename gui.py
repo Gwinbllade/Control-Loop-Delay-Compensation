@@ -248,6 +248,12 @@ class PipelineWorker(QObject):
 
 
 # ---------------------------------------------------------------- вставка "Кадр камери"
+from gui_testmode import ResultsDialog, TestDialog, TestPlan, make_series_worker  # noqa: E402
+
+# Режим тесту: серія прогонів на штучних сценах (gui_testmode.py).
+SeriesWorker = make_series_worker(PipelineWorker)
+
+
 class InsetView(QWidget):
     """Кадр трекера в синій заокругленій рамці; клік -- збільшити/зменшити."""
 
@@ -523,6 +529,8 @@ class MainWindow(QMainWindow):
         self._payload = None
         self._dirty = True
         self._run_t0 = None
+        self._test_plan = TestPlan()  # останній план режиму тесту (заповнює вікно наступного разу)
+        self._series_dir = None  # папка завершеної серії -- показати результати після finished
 
         self.scene = Scene()
         self.renderer = Renderer(self.scene.ground)
@@ -765,6 +773,12 @@ class MainWindow(QMainWindow):
         row.addWidget(self.bt_start)
         row.addWidget(self.bt_stop)
         v.addLayout(row)
+        self.bt_test = QPushButton("🧪  Тест…")
+        self.bt_test.clicked.connect(self.open_test)
+        self.bt_test.setToolTip("Режим тесту: серія прогонів на штучних сценах -- кілька сценаріїв, "
+                                "предикторів, кількостей об'єктів, швидкостей і параметрів траєкторії.\n"
+                                "Параметри -- у вікні, що відкриється; результати -- зведення метрик після серії.")
+        v.addWidget(self.bt_test)
         self.lb_status = QLabel("Готово до запуску")
         self.lb_status.setObjectName("status")
         self.lb_status.setWordWrap(True)
@@ -970,6 +984,7 @@ class MainWindow(QMainWindow):
         self.sp_r_rel.setEnabled(not running and "meas_r_rel" in accepted and people_on)
         self.ch_imm.setEnabled(not running and "imm" in accepted)
         self.bt_start.setEnabled(not running)
+        self.bt_test.setEnabled(not running)
         self.bt_stop.setEnabled(running)
         w, h = self.cb_res.currentData()
         self.lb_vfov.setText(f"VFOV = {settings.vfov_from_hfov(self.sp_hfov.value(), w, h):.1f}° "
@@ -1001,6 +1016,8 @@ class MainWindow(QMainWindow):
                          distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed())
 
     def mode_text(self):
+        if self.worker is not None and getattr(self.worker, "current_text", None):
+            return self.worker.current_text  # режим тесту: поточний прогін серії
         if self.rb_sim.isChecked():
             src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
             n = self.sp_distractors.value()
@@ -1072,16 +1089,60 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, error):
         saved = None
+        series = None
         if self.worker is not None:
             self.worker.join(2.0)
             saved = self.worker.logger.path if self.worker.logger else None
+            series = self.worker if hasattr(self.worker, "series_dir") else None
         self.worker = None
         text = f"Помилка: {error}" if error else "Зупинено"
         if saved:
             text += f". Прогін: {saved} (python analyze.py run {saved} --plot)"
+        if series is not None:
+            text = (f"{'Помилка: ' + error + '. ' if error else ''}Тест: виконано {len(series.done_runs)} з "
+                    f"{series.total} прогонів · {series.series_dir}")
         self.lb_status.setText(text)
         self._update_enabled()
         self._mark_dirty()
+        if self._series_dir:
+            path, self._series_dir = self._series_dir, None
+            ResultsDialog(self, path).exec()
+
+    # ---- режим тесту ----
+    def open_test(self):
+        """Модальне вікно плану серії; «Запустити» -- серія у фоновому потоці."""
+        if self.worker is not None:
+            return
+        port = self.cb_port.currentText().strip()
+        dlg = TestDialog(self, self._test_plan, SCENARIO_NAMES, port)
+        if dlg.exec() != TestDialog.DialogCode.Accepted or dlg.result_plan() is None:
+            return
+        self._test_plan = dlg.result_plan()
+        self.start_series(self._test_plan)
+
+    def start_series(self, plan):
+        """Запуск серії тестів за планом (порт, роздільність, кут огляду, затримка, розмір цілі -- з панелі)."""
+        if self.worker is not None:
+            return
+        if not self.cb_port.currentText().strip():
+            self.lb_status.setText("Вкажіть COM-порт Arduino.")
+            return
+        base = self.options()
+        self.overview.set_target_size(self.sp_size.value())
+        self._payload = None
+        self._run_t0 = None
+        self._series_dir = None
+        self.view.inset.set_image(None)
+        self.worker = SeriesWorker(base, plan)
+        self.worker.frame_ready.connect(self._on_frame)
+        self.worker.status.connect(self.lb_status.setText)
+        self.worker.series_done.connect(self._on_series_done)
+        self.worker.finished.connect(self._on_finished)
+        self._update_enabled()
+        self.worker.start()
+
+    def _on_series_done(self, path):
+        self._series_dir = path
 
     def closeEvent(self, event):
         if self.worker is not None:

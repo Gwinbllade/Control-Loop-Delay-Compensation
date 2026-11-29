@@ -15,6 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Реалізовано також (29.11.2026, рішення користувача): **обличчя — основна ціль для роботи з людиною зблизька**: детектор `yunet_face` (`tracker/detection/face.py`, OpenCV Zoo YuNet через `cv2.FaceDetectorYN`, MIT, модель `models/face_detection_yunet_2023mar.onnx` — `tools/get_models.py yunet`). Детектори людей лишаються для наступних експериментів.
 - Реалізовано також (29.11.2026): відкидання повторів кадрів реальної камери (`FrameDeduper` у `tracker/camera.py` — `cap.read()` віддавав той самий кадр 3–4 рази, 50–74 % кадрів; камера смикалась), шум виміру `box` росте зі швидкістю камери (`BOX_SIGMA_TAU_S`), попередження GUI про затримку камери < 100 мс (`docs/REAL_CAMERA.md`, розділ 5).
 - Реалізовано також (29.11.2026; основна задача роботи — компенсація затримки, тож методи мають працювати і на людині, і на обличчі): **вимірювальний фронтенд** `tracker/prediction/measure.py` (`TargetMeasure`, `HoldStage`, `docs/PEOPLE_MEASUREMENT.md`) у `FilteredPredictor` (усі `pred_img_*`/`pred_ang_*`), `EmaPredictor` і `TaimmPredictor`: для `label` person/face — точка наведення з урахуванням обрізаних країв і розміру, дисперсія вимірювання (r0 + r_rel·розмір)² + (σ_τ·θ̇)² через `r_scale`, вісь без інформації — `None` (фільтри EMA/α-β/Калман і `AxisImm` по ній лише прогнозують), утримання людини, що стоїть; онлайн-оцінка τ_cam у TA-IMM-FF — лише за необрізаними рамками. Для дрона (label None) поведінка та сама. Параметри `people=auto|on|off`, `hold`, `meas_r_rel`, `sigma_tau`. `BOX_AIM_FRAC_PERSON` = 0.5 (центр тіла, було 0.3). GUI більше не перемикає прогноз на `box`.
+- Реалізовано також (29.11.2026): **режим тесту GUI** (`gui_testmode.py`, кнопка «🧪 Тест…»): модальне вікно плану (`TestDialog`: сценарії, предиктори і горизонт, кількість відволікачів, розстановка і seed, селектор, списки швидкостей/відстаней/висот, тривалість, повтори) → серія прогонів (декартів добуток, `TestPlan.runs`) на штучних сценах зі справжніми серво у фоновому потоці (`SeriesWorker` на основі `PipelineWorker`, драйвер відкривається один раз — `build_pipeline(opts, driver=...)`) → `runs/test_<час>/<№>_<параметри>/`, `plan.json`, `summary.csv` (`run_metrics`) і вікно результатів (`ResultsDialog`: середнє за групою за будь-яким параметром, усі прогони, переглядач).
 - Не перевірено на обладнанні: усі методи прогнозу і пам'ять перевірені лише в симуляції з віртуальними серво; детектор людей — на фото і на темному кадрі живої камери (людини перед камерою не було). Людина в симуляції не моделюється (рішення користувача).
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
@@ -41,6 +42,7 @@ python analyze.py camdelay runs/<прогони>   # затримка реаль
 python main.py --port COM3 --distractors 2 --selector memory   # симуляція з відволікачами
 python main.py --port COM3 --distractors 8 --distractor-seed 5 --selector memory   # 8 випадкових відволікачів
 python viewer.py [runs/серія]             # переглядач прогонів, порівняння, експорт
+# GUI «🧪 Тест…» -- серія прогонів на штучних сценах (сценарії × предиктори × відволікачі × швидкість × відстань × висота)
 python analyze.py export runs/<прогін|серія> [--out файл.xlsx]   # Excel для звіту
 python tools/get_models.py [--list] [імена] [--onnx]   # ваги детекторів у models/
 python tools/bench_detectors.py           # швидкість детекторів на фото
@@ -57,6 +59,7 @@ python tools/bench_detectors.py           # швидкість детектор�
 ```
 main.py                              точка входу CLI: аргументи, build_pipeline, start_run_logging, pipeline.run, вікно відео
 gui.py                               GUI на PySide6: панель параметрів, оглядова 3D-сцена, вставка кадру
+gui_testmode.py                      режим тесту GUI: TestPlan, модальне TestDialog, SeriesWorker, ResultsDialog, summary.csv
 identify.py                          ідентифікація затримки: flash (τ_cap), step (τ_act)
 analyze.py                           CLI аналізу: run / all / latency
 experiments.py                       матриця експериментів: послідовні запуски main.py

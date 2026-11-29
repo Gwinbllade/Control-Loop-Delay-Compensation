@@ -189,8 +189,11 @@ def _warn_unreachable(scenario, params, log):
             "Частину шляху камера не дістане (ціль нижче горизонту -- збільште висоту траєкторії).")
 
 
-def build_pipeline(opts: PipelineOptions, log=print):
+def build_pipeline(opts: PipelineOptions, log=print, driver=None):
     """Створює компоненти і повертає TrackingPipeline (з полями camera, driver, controller).
+
+    driver -- уже відкритий драйвер серво (серія прогонів, режим тесту GUI): не створюється
+    заново і не закривається тут при помилці (відкриття порту перезавантажує Arduino на 2–4 с).
 
     Для симуляції спершу записує роздільність і кут огляду віртуальної
     камери в tracker.config (settings.apply_camera_config) -- до створення
@@ -226,12 +229,16 @@ def build_pipeline(opts: PipelineOptions, log=print):
     else:
         sim_settings.restore_camera_config()  # після попереднього запуску симуляції (GUI)
 
-    camera = driver = None
+    camera = None
+    own_driver = driver is None
     try:
         if not sim:
             from .camera import Camera
             camera = Camera(opts.camera_index)
-        if opts.driver == "virtual":
+        if not own_driver:
+            if getattr(driver, "home", None) is not None and not sim and opts.driver != "virtual":
+                home = driver.home
+        elif opts.driver == "virtual":
             from .sim import VirtualServoDriver
             driver = VirtualServoDriver(home=home)
         else:
@@ -264,13 +271,13 @@ def build_pipeline(opts: PipelineOptions, log=print):
         controller = PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
                                        home=home)
 
-        if opts.calibrate and hasattr(driver, "calibrate"):
+        if opts.calibrate and own_driver and hasattr(driver, "calibrate"):
             driver.calibrate()
-        if not getattr(driver, "calibrated", False):
+        if own_driver and not getattr(driver, "calibrated", False):
             log("Потенціометри не відкалібровано -- працюю без зворотного зв'язку. "
                 "Запустіть з --calibrate.")
     except BaseException:
-        if driver is not None:
+        if driver is not None and own_driver:
             driver.close()
         if camera is not None:
             camera.close()
