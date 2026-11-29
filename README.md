@@ -523,7 +523,7 @@ _Розділ заповнює гілка `feature/latency-compensation` (docs/L
 | `PRED_KALMAN_Q`, `PRED_KALMAN_R` | 2000, 0.1 | Фільтр Калмана: більше `q` — швидше реагує на маневр, але шумніший прогноз |
 | `PRED_AB_ALPHA` | 0.5 | α-β фільтр: більше — швидше реагує, менше — плавніше |
 | `PRED_MAX_MISSED` | 10 | Скільки кадрів без детекції предиктор веде ціль за прогнозом |
-| `PRED_MAX_SHIFT_DEG`, `PRED_MAX_HORIZON_S`, `PRED_GATE_DEG` | 30, 1.0, 20 | Обмеження прогнозу і поріг перезапуску фільтра |
+| `PRED_MAX_SHIFT_DEG`, `PRED_MAX_HORIZON_S`, `PRED_GATE_DEG` | 15, 1.0, 20 | Обмеження прогнозу і поріг перезапуску фільтра |
 | `RED_HSV_RANGES`, `MIN_CONTOUR_AREA` | — | Діапазон кольору та мінімальний розмір плями для `RedBlobDetector` |
 | `SEND_INTERVAL_S` | 0.03 | Як часто надсилати кути на Arduino. **Не збільшуйте**: більша затримка спричиняє коливання |
 | `CLOCK_SYNC_INITIAL`, `CLOCK_SYNC_PERIOD_S` | 20, 0.25 | Синхронізація часу Arduino: кількість запитів на старті і період |
