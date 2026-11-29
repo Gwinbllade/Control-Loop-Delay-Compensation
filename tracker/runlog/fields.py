@@ -24,11 +24,15 @@ TRUTH_FIELDS = [
     "t_display", "scen_frame", "x_screen_px", "y_screen_px",
     "phi_ref_p", "phi_ref_t", "visible",
     "segment", "x_world", "y_world", "z_world",
+    # Відволікачі (SimParams.distractors, до 3): проєкція центру, px; порожньо -- не видно.
+    "d1_x_px", "d1_y_px", "d2_x_px", "d2_y_px", "d3_x_px", "d3_y_px",
 ]
 
 # events.csv
 EVENT_FIELDS = ["t", "type", "details"]
-EVENT_TYPES = ("target_lost", "target_reacquired", "home", "serial_timeout", "frame_drop", "mode_switch")
+EVENT_TYPES = ("target_lost", "target_reacquired", "home", "serial_timeout", "frame_drop", "mode_switch",
+               # селектор memory (tracker/selection/memory.py, docs/MEMORY.md)
+               "track_locked", "track_lost", "track_reidentified", "switch_rejected", "track_released")
 
 # cmds.csv -- кожна надіслана команда кутів і момент її прийому на МК (echo).
 CMD_FIELDS = ["cmd_id", "frame_idx", "t_cmd_ready", "t_cmd_sent", "t_cmd_mcu", "cmd_p", "cmd_t"]

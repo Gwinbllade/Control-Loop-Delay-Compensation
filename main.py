@@ -56,6 +56,8 @@ def parse_args(argv=None):
                      help="Імітована затримка камери, с")
     sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
                      help="Розмах цілі-дрона, м")
+    sim.add_argument("--distractors", type=int, choices=range(0, 4), default=0, metavar="N",
+                     help="Додаткові червоні дрони-відволікачі, 0..3 (перевірка --selector memory, docs/MEMORY.md)")
 
     comp = parser.add_argument_group("компоненти конвеєра (реєстри tracker/registry.py)")
     comp.add_argument("--detector", choices=DETECTORS.names(), default="red_blob",
@@ -115,7 +117,7 @@ def main(argv=None):
     sim_params = SimParams(width=args.sim_res[0], height=args.sim_res[1], hfov_deg=args.sim_hfov,
                            distance_m=args.sim_distance, speed_m_s=args.sim_speed,
                            height_m=args.sim_height, target_size_m=args.target_size,
-                           latency_s=args.sim_latency)
+                           latency_s=args.sim_latency, distractors=args.distractors)
     opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
                            scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params,

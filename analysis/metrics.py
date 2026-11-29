@@ -337,4 +337,12 @@ def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
     for name, st in run_latency(run).items():
         s[f"{name}_mean"] = st["mean"]
         s[f"{name}_p95"] = st["p95"]
+
+    # Ідентичність цілі серед кількох об'єктів (analysis/identity.py): лише якщо є дані;
+    # помилка тут не має зривати решту метрик прогону.
+    try:
+        from .identity import identity_metrics
+        s.update(identity_metrics(run))
+    except Exception as exc:  # noqa: BLE001
+        s["identity_error"] = f"{type(exc).__name__}: {exc}"
     return s, tables

@@ -17,8 +17,8 @@ import numpy as np
 from .. import clock
 from . import settings
 from .render import Mesh, PinholeCamera, Renderer
-from .scene import Scene, drone_mesh
-from .trajectory import make_trajectory, reference_angles
+from .scene import DISTRACTOR_COLORS, Scene, drone_mesh
+from .trajectory import make_distractors, make_trajectory, reference_angles
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,8 @@ class SimParams:
     height_m: float = settings.DEFAULT_HEIGHT_M
     target_size_m: float = settings.DEFAULT_TARGET_SIZE_M
     latency_s: float = settings.DEFAULT_LATENCY_S
+    # Додаткові червоні дрони-відволікачі, 0..3 (trajectory.DISTRACTOR_SPECS) -- для селектора memory.
+    distractors: int = 0
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -57,7 +59,9 @@ class SimCamera:
         visible     1/0 -- чи намальовано ціль (0 у фазах зникнення C5);
         segment     мітка фази сценарію (див. trajectory.py);
         x_world, y_world, z_world  положення центру цілі, м;
-        cam_pan, cam_tilt          кути серво, з якими відрендерено кадр.
+        cam_pan, cam_tilt          кути серво, з якими відрендерено кадр;
+        d<i>_x_px, d<i>_y_px       проєкція центру i-го відволікача (i = 1..distractors),
+                                   None -- його не видно (ще не з'явився або поза кадром).
     """
 
     TRAIL_S = 6.0  # скільки секунд траєкторії тримати для оглядової сцени
@@ -73,6 +77,10 @@ class SimCamera:
         self.renderer = Renderer(self.scene.ground)
         self.camera = PinholeCamera(p.width, p.height, p.hfov_deg, settings.pivot_position())
         self._drone = Mesh.merge(drone_mesh(p.target_size_m))
+        self.distractors = make_distractors(scenario, p.distractors, p.distance_m, p.speed_m_s, p.height_m)
+        self._distractor_meshes = [
+            Mesh.merge(drone_mesh(p.target_size_m * d.spec.scale, DISTRACTOR_COLORS[d.spec.shade]))
+            for d in self.distractors]
         self._interval = 1.0 / p.fps
         self._next_due = None
         self._t0 = None
@@ -104,14 +112,16 @@ class SimCamera:
         meshes = [self.scene.static]
         if sample.visible:
             meshes.append(self._drone.transformed(offset=sample.pos))
+        others = [d.sample(t_scen, self.frame_index) for d in self.distractors]
+        for d, mesh in zip(others, self._distractor_meshes):
+            if d.visible:
+                meshes.append(mesh.transformed(offset=d.pos))
         start = clock.now()
         frame = self.renderer.render(self.camera, meshes)
         self.last_render_s = clock.now() - start
 
         pos = sample.pos
-        xy = self.camera.project(pos)
-        if xy is not None and not (0 <= xy[0] < self.params.width and 0 <= xy[1] < self.params.height):
-            xy = None
+        xy = self._on_screen(pos)
         ref_p, ref_t = reference_angles(pos)
         self.last_truth = {
             "t_display": t_display, "t_cap": t_cap, "scen_frame": self.frame_index,
@@ -120,18 +130,33 @@ class SimCamera:
             "segment": sample.segment, "x_world": pos[0], "y_world": pos[1], "z_world": pos[2],
             "cam_pan": pan, "cam_tilt": tilt,
         }
+        for i, d in enumerate(others, 1):
+            dxy = self._on_screen(d.pos) if d.visible else None
+            self.last_truth[f"d{i}_x_px"] = None if dxy is None else dxy[0]
+            self.last_truth[f"d{i}_y_px"] = None if dxy is None else dxy[1]
         with self._lock:
             self._trail.append((t_scen, *pos))
             while self._trail and t_scen - self._trail[0][0] > self.TRAIL_S:
                 self._trail.popleft()
             self._state = {"t_scen": t_scen, "target_pos": np.array(pos, float),
                            "visible": sample.visible, "segment": sample.segment,
-                           "cam_angles": (pan, tilt)}
+                           "cam_angles": (pan, tilt),
+                           # Для оглядової сцени: положення, розмір відносно цілі, колір, видимість.
+                           "distractors": [{"pos": np.array(d.pos, float), "scale": dt.spec.scale,
+                                            "color": DISTRACTOR_COLORS[dt.spec.shade], "visible": d.visible}
+                                           for d, dt in zip(others, self.distractors)]}
         self.frame_index += 1
         return frame, t_cap
 
     def close(self):
         pass
+
+    def _on_screen(self, pos):
+        """Проєкція точки на кадр трекера, px; None -- поза кадром або позаду камери."""
+        xy = self.camera.project(pos)
+        if xy is not None and not (0 <= xy[0] < self.params.width and 0 <= xy[1] < self.params.height):
+            return None
+        return xy
 
     # ---- для оглядової сцени ----
     def scene_state(self):
