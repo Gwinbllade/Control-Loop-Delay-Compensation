@@ -67,7 +67,9 @@ def cmd_run(args):
         _, s, _ = analyze_run(path, args.center_deg, args.plot)
         keys = ["e_rms", "e_mean_abs", "e_p95", "e_max", "center_ratio", "fov_ratio", "n_losses",
                 "t_reacq_mean", "omega_max", "e_img_rms", "fps", "cmd_rate_hz", "servo_rate_hz", "cpu_load",
-                "tau_det_mean", "tau_proc_mean", "tau_tx_mean"]
+                "tau_det_mean", "tau_proc_mean", "tau_tx_mean",
+                # ідентичність цілі (analysis/identity.py) -- лише з відволікачами / селектором memory
+                "wrong_target_ratio", "id_switches", "track_id_changes", "lock_time_s"]
         print(f"== {s['run_id']}")
         for k in keys:
             if s.get(k) is not None:

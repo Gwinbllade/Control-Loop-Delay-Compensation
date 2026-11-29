@@ -627,8 +627,7 @@ class MainWindow(QMainWindow):
         self.sp_distractors = QSpinBox()
         self.sp_distractors.setRange(0, 3)
         self.sp_distractors.setToolTip("Додаткові червоні дрони-відволікачі (0–3) на траєкторіях, що "
-                                       "перетинають шлях цілі або йдуть слідом.
-З'являються через 1.5, "
+                                       "перетинають шлях цілі або йдуть слідом.\nЗ'являються через 1.5, "
                                        "2.5, 3.5 с — після захоплення цілі. Перевірка вибору цілі "
                                        "«Пам'ять про об'єкт» (docs/MEMORY.md).")
         f.addRow("Відволікачі", self.sp_distractors)
