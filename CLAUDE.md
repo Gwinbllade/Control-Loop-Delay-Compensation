@@ -9,7 +9,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Що реалізовано, а що заплановано** (важливо для звіту, не плутати):
 - Реалізовано: детектор червоної плями за кольором (`RedBlobDetector`), згладжування положення без прогнозу (`EmaPredictor`), регулятор pan-tilt, драйвер Serial, скетч Arduino з плавним рухом, тестовий скетч для перевірки серво. Зворотний зв'язок за кутом від потенціометрів серво: калібрування в EEPROM, потік виміряних кутів на ПК, регулятор, що рахує похибку від виміряного кута камери в момент зйомки; діагностичний скетч потенціометрів. Логування прогонів (`runs/<run_id>/`: кадри, вимірювання серво з часом Arduino, команди з echo, події), синхронізація годинника Arduino з ПК, ідентифікація затримки (`identify.py`), розрахунок метрик, агрегація і перевірка гіпотез (`analyze.py`), запуск матриці експериментів (`experiments.py`). Опис метрик — `docs/METRICS.md`.
 - Реалізовано також: симуляція відеопотоку для перевірки без обладнання (пакет `tracker/sim`: програмний 3D-рендерер, траєкторії цілі `complex`, `C1`–`C5`, віртуальна камера `SimCamera`, модель серво `VirtualServoDriver`; режим HIL — віртуальна камера + справжні серво) і GUI на PySide6 (`gui.py`) з оглядовою 3D-сценою.
-- Заплановано, коду ще немає: детектор YOLO і предиктор руху, який компенсуватиме затримку системи (режими `pred_img`, `pred_ang` і фільтри α-β, Калман з ТЗ експериментів: CLI їх приймає, але `main.py` завершується з помилкою, а `experiments.py` пропускає). Архітектуру спроєктовано так, щоб їх можна було додати без змін в інших модулях.
+- Реалізовано також (29.11.2026, злиття п'яти гілок): розширювані інтерфейси (реєстри детекторів, селекторів цілі, предикторів); прогноз руху `pred_img`/`pred_ang` × фільтри `ema`/`ab`/`kalman` (`docs/PREDICTION.md`); власний метод компенсації затримки TA-IMM-FF (`pred_ang`/`taimm`, `docs/LATENCY_COMPENSATION.md`); детектори людей YOLO/YOLOX/HOG (`docs/DETECTION.md`); селектор цілі з пам'яттю `memory` і відволікачі в симуляції (`docs/MEMORY.md`); переглядач прогонів `viewer.py` і експорт в Excel (`docs/VIEWER.md`).
+- Не перевірено на обладнанні: усі методи прогнозу і пам'ять перевірені лише в симуляції з віртуальними серво; детектор людей — на фото і на темному кадрі живої камери (людини перед камерою не було). Людина в симуляції не моделюється (рішення користувача).
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
 
@@ -26,9 +27,17 @@ python main.py --port COM3 --scenario C2 --duration 60 --no-display --repeat 1  
 python identify.py step --port COM3       # τ_act; identify.py flash --camera 1 -- τ_cap
 python analyze.py run runs/<run_id> --plot   # метрики одного прогону; all runs/<серія> -- серія і гіпотези
 python experiments.py --tau 0.25 --main-args "--port COM3" --dry-run   # матриця експериментів
+python main.py --port COM3 --mode pred_ang --filter kalman --horizon 0.25   # прогноз руху (або --horizon auto)
+python main.py --port COM3 --mode pred_ang --filter taimm  # власний метод компенсації затримки
+python main.py --port COM3 --source camera --detector yolo_person --selector memory   # люди + пам'ять про ціль
+python main.py --port COM3 --distractors 2 --selector memory   # симуляція з відволікачами
+python viewer.py [runs/серія]             # переглядач прогонів, порівняння, експорт
+python analyze.py export runs/<прогін|серія> [--out файл.xlsx]   # Excel для звіту
+python tools/get_models.py [--list] [імена] [--onnx]   # ваги детекторів у models/
+python tools/bench_detectors.py           # швидкість детекторів на фото
 ```
 
-Кожен запуск `main.py` (і GUI з прапорцем «Записувати прогін») пише прогін у `runs/<run_id>/` (`--no-log` вимикає). Для аналізу: `pip install pandas scipy matplotlib`.
+Кожен запуск `main.py` (і GUI з прапорцем «Записувати прогін») пише прогін у `runs/<run_id>/` (`--no-log` вимикає). Для аналізу: `pip install pandas scipy matplotlib openpyxl`. Для детекції людей: `pip install ultralytics` і для GPU CUDA-збірка torch (`torch==2.15.0+cu132` з download.pytorch.org/whl/cu132 — так встановлено, CUDA на GTX 1660 Ti працює); ваги — `models/` (у .gitignore), `tools/get_models.py`.
 
 Серво завжди справжні: у `main.py` і GUI варіанта віртуальних серво немає (рішення користувача, 26.11.2026), `--port` обов'язковий, джерело кадрів за замовчуванням — симуляція. Тестів, лінтера і збирання немає. Скетчі Arduino заливаються через Arduino IDE. Без обладнання (лише для автоматичної перевірки) — скрипт, що викликає `build_pipeline(PipelineOptions(source="sim", driver="virtual", …))` напряму, далі `start_run_logging`, `pipeline.home()`, `pipeline.run(duration=…)`: `SimCamera.last_truth` дає правду про кожен кадр, `VirtualServoDriver.true_angles_at(t)` — справжній кут камери, отже похибку наведення рахує тимчасовий скрипт як `phi_ref − true_angles_at(t_display)`. GUI без дисплея перевіряється з `QT_QPA_PLATFORM=offscreen` і `QT_QPA_FONTDIR=C:/Windows/Fonts` (без нього кирилиця — квадратики): програмно натиснути `bt_start`, почекати, `window.grab().save(...)`. Для перевірки `SerialServoDriver` без Arduino можна підмінити `serial.Serial` фальшивим портом, що моделює скетч (`READY CAL=1 …`, рядки `A …`). Скетчі компілюються `arduino-cli compile --fqbn arduino:avr:uno` (потрібна бібліотека Servo).
 
@@ -42,23 +51,57 @@ gui.py                               GUI на PySide6: панель параме
 identify.py                          ідентифікація затримки: flash (τ_cap), step (τ_act)
 analyze.py                           CLI аналізу: run / all / latency
 experiments.py                       матриця експериментів: послідовні запуски main.py
+viewer.py                            переглядач прогонів (PySide6): python viewer.py [runs_dir]
+viewer/     window.py                MainWindow: дерево, вкладки, кеш RunData, експорт у фоні (Job)
+            tree.py                  RunTree: серії і прогони, пошук, фільтри, мультивибір
+            tabs.py                  SummaryTab, PlotsTab, TablesTab, CompareTab, SeriesTab, PlotPanel
+            charts.py                графіки на Figure (без pyplot), події і фази, export_figure (світла тема)
+            table_model.py           DataFrameModel -- віртуальна pandas-модель QTableView
+            style.py                 тема Qt, кольори графіків DARK/LIGHT
+tools/      get_models.py            завантаження ваг детекторів у models/, експорт ONNX
+            bench_detectors.py       заміри детекторів на фото
+models/                              ваги нейромереж (у .gitignore)
 analysis/   io.py                    load_run(), find_runs(), Run
             metrics.py               метрики прогону (run_metrics, frame_errors…)
             latency.py               складові затримки, τ_Σ, апроксимація τ_act
             stats.py                 групи, CI, Вілкоксон, гіпотези H1–H4
             plots.py                 графіки PNG 300 dpi + SVG
+            identity.py              метрики ідентичності цілі (id_switches, wrong_target_ratio, lock_time_s)
+            latency_stability.py     аналіз стійкості контуру з прогнозом (лінеаризація, Найквіст)
+            runinfo.py               METRIC_INFO, key_params, load_run_data, scan_runs, read_report (для viewer)
+            export.py                export_run / export_series / export_runs_summary -> .xlsx (без Qt)
 docs/METRICS.md                      опис усіх файлів прогону, метрик, формул і місць у коді
+docs/PREDICTION.md                   прогноз руху: моделі, рівняння фільтрів, pred_img vs pred_ang, результати
+docs/LATENCY_COMPENSATION.md         огляд способів компенсації затримки, метод TA-IMM-FF, стійкість, результати
+docs/DETECTION.md                    детектори, огляд моделей і датасетів людей, ліцензії, заміри
+docs/MEMORY.md                       пам'ять про об'єкт: метод, автомат станів, результати з відволікачами
+docs/VIEWER.md                       переглядач прогонів і формат xlsx
+docs/img/                            рисунки до документації
 tracker/
   __init__.py                        лише docstring з описом конвеєра
   clock.py                           now = time.perf_counter -- єдиний годинник ПК
+  registry.py                        Registry: реєстри компонентів, discover(), parse_params()
+  geometry.py                        піксель <-> кут серво, pan_scale, absolute_angles / absolute_to_pixel
   config.py                          усі налаштування (константи модуля)
   pipeline.py                        TrackingPipeline (цикл кадру), build_pipeline(), draw_overlay()
   models.py                          Detection, Target — дані між компонентами
   camera.py                          Camera
-  detection/  base.py                Detector (ABC), pick_primary()
-              red_blob.py            RedBlobDetector
-  prediction/ base.py                Predictor (ABC)
-              ema.py                 EmaPredictor
+  detection/  base.py                Detector (ABC), реєстр DETECTORS, pick_primary()
+              red_blob.py            RedBlobDetector (red_blob)
+              _nn.py                 NNDetector -- база нейромережевих детекторів, letterbox, NMS, розбір YOLO/YOLOX
+              yolo.py                YoloDetector (yolo_coco), YoloPersonDetector (yolo_person)
+              yolox.py               yolox_person -- YOLOX ONNX через cv2.dnn
+              hog.py                 HogPersonDetector (hog_person) -- потребує opencv-contrib
+  selection/  base.py                TargetSelector (ABC), реєстр SELECTORS
+              primary.py             PrimarySelector (primary) -- pick_primary на кожному кадрі
+              memory.py              MemorySelector (memory) -- пам'ять про перший захоплений об'єкт
+  prediction/ base.py                Predictor (ABC), реєстр PREDICTORS
+              ema.py                 EmaPredictor (ema, reactive)
+              modes.py               FilteredPredictor, PredImgPredictor, PredAngPredictor, register_mode()
+              horizon.py             recommended_horizon() -- --horizon auto
+              filters/ base.py       StateFilter (ABC), реєстр FILTERS
+                       ema.py, ab.py, kalman.py   EmaFilter, AlphaBetaFilter, KalmanCVFilter
+              taimm/                 TA-IMM-FF: predictor.py, imm.py (AxisImm), delays.py (оцінки τ_cam, L), kinematics.py
   control/    driver.py              ServoDriver (ABC), SerialServoDriver
               clocksync.py           ClockSync: micros() Arduino -> clock.now()
               controller.py          PanTiltController, clamp(), apply_deadzone()
@@ -113,7 +156,7 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
 Обидва класи — незмінні `@dataclass(frozen=True)`.
 
 - **`Detection`** — один знайдений об'єкт. Поля: `x, y, w, h: int` — рамка в пікселях (лівий верхній кут, ширина, висота); `timestamp: float` — час кадру, с (`clock.now()`); `confidence: float = 1.0`; `label: Optional[str] = None` — клас об'єкта, зарезервовано для YOLO. Властивості: `center` → `(x + w/2, y + h/2)`, `area` → `w·h`.
-- **`Target`** — точка, куди має дивитися камера (вихід предиктора, вхід контролера). Поля: `x, y: float` — пікселі кадру; `timestamp: float`; `vx, vy: float = 0.0` — швидкість, пікс/с. Поточний `EmaPredictor` швидкість не рахує, вона завжди 0.
+- **`Target`** — точка, куди має дивитися камера (вихід предиктора, вхід контролера). Поля: `x, y: float` — пікселі кадру; `timestamp: float`; `vx, vy: float = 0.0` — швидкість, пікс/с (`EmaPredictor` її не рахує — 0); необов'язкові `omega_p`, `omega_t` (°/с) і `ff_gain` — для прямого зв'язку в регуляторі (TA-IMM-FF).
 
 ### `tracker/config.py` — налаштування
 
@@ -125,6 +168,9 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
 | Детекція | `RED_HSV_RANGES` — два діапазони HSV (H 0–10 і 170–180, S ≥ 120, V ≥ 70), бо червоний лежить на обох кінцях шкали H; `MIN_CONTOUR_AREA=100` |
 | Згладжування | `POS_SMOOTHING_ALPHA=0.7`, `MAX_MISSED_FRAMES=3` |
 | Регулятор | `PAN_DIR=-1`, `TILT_DIR=1`, `TRACK_GAIN=3.0` (1/с, без зворотного зв'язку), `FB_TRACK_GAIN=8.0` (1/с, зі зворотним зв'язком), `MAX_SPEED_DEG_S=150`, `MAX_DT_S=0.1`, `DEADZONE_PX=12`, межі `PAN_MIN/MAX = 0/180`, `TILT_MIN/MAX = 15/180`, `HOME_PAN/HOME_TILT = 90/15`, `TILT_LEVEL_DEG=180` (tilt горизонту: 180° — вперед, 90° — зеніт, 0° — назад), `PAN_FORWARD_DEG=90`, `PAN_TILT_COS_MIN=0.25`, `HOME_SETTLE_S=1.5` (очікування без зворотного зв'язку), `HOME_TIMEOUT_S=5.0`, `HOME_TOLERANCE_DEG=3.0` |
+| Пам'ять про об'єкт | `MEMORY_*` (у кінці файлу): `MEMORY_CONFIRM_FRAMES=5`, `MEMORY_TIMEOUT_S=3`, `MEMORY_AFTER_TIMEOUT="keep"`, `MEMORY_LOST_FRAMES=3`, строб, ваги вартості, гістограма, злиття рамок, виключення — див. «Пам'ять про об'єкт» |
+| Прогноз | `PRED_EMA_ALPHA=0.7`, `PRED_AB_ALPHA=0.5`, `PRED_AB_BETA=None` (Бенедикт–Борднер), `PRED_KALMAN_Q=2000` ((°/с²)²), `PRED_KALMAN_R=0.1` (°²), `PRED_KALMAN_V0=60`, `PRED_MAX_HORIZON_S=1`, `PRED_MAX_SHIFT_DEG=15`, `PRED_MAX_MISSED=10`, `PRED_GATE_DEG=20` |
+| Компенсація затримки | `FF_GAIN=0` (прямий зв'язок для всіх режимів), `TAIMM_*`: `FF`, `FF_GAIN=1`, `ALIGN="online"`, `LAG="online"`, `ACT_LAG_S=0.09`, `IMM`, `Q_CV=50`, `SIGMA_M=150`, `TAU_M=0.4`, `R=0.04`, `SIGMA_TAU_S=0.05`, `SIGMA_TAU0_S=0.15`, `COAST_S=0.5`, `GATE_DEG=8`, `LEAD_FOV=0.3`, `MAX_OMEGA=200` |
 | Serial | `SERIAL_BAUD=115200`, `SERIAL_BOOT_TIMEOUT_S=4.0` (максимум очікування `READY`), `SEND_INTERVAL_S=0.03` |
 | Зворотний зв'язок | `FEEDBACK_ENABLED=True`, `FEEDBACK_HISTORY_S=1.0`, `FEEDBACK_TIMEOUT_S=0.2`, `CAMERA_DELAY_S=0.05` — на скільки кадр знято раніше за `timestamp`; `OFFSET_SETTLE_S=0.3`, `OFFSET_MOTION_DEG=0.5`, `OFFSET_ALPHA=0.1`, `OFFSET_MAX_DEG=3.0` — оцінка статичної різниці «виміряний − заданий»; `FEEDBACK_FAULT_DEG=30`, `FEEDBACK_FAULT_S=1.0` — захист від хибного зворотного зв'язку; `CALIBRATION_TIMEOUT_S=60`; `CLOCK_SYNC_INITIAL=20`, `CLOCK_SYNC_PERIOD_S=0.25` — синхронізація часу Arduino |
 
@@ -146,10 +192,10 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
   1. перетворює кадр BGR → HSV;
   2. для кожного діапазону будує маску `cv2.inRange` і об'єднує маски через OR;
   3. морфологічна обробка: `erode` (1 ітерація) прибирає дрібний шум, `dilate` (2 ітерації) заповнює розриви;
-  4. шукає зовнішні контури (`findContours`, `RETR_EXTERNAL`) і бере найбільший за площею;
-  5. якщо площа < `min_area`, повертає `[]`, інакше — `[Detection(boundingRect…, timestamp)]` з `confidence = 1.0`.
+  4. шукає зовнішні контури (`findContours`, `RETR_EXTERNAL`);
+  5. повертає `Detection(boundingRect…, timestamp)` (`confidence = 1.0`) для кожної плями з площею ≥ `min_area`, від найбільшої.
 
-  Повертає не більше одного об'єкта.
+  Один об'єкт з кількох обирає селектор цілі (`tracker/selection/`).
 
 ### `tracker/prediction/` — прогнозування
 
@@ -203,12 +249,12 @@ Camera ──► Detector ──► pick_primary ──► Predictor ──► P
   - `run(stop_event=None, on_frame=None, duration=None)` — цикл `step()` до `stop_event.set()`, до `duration` секунд (`clock.now()`) або поки `on_frame(state)` не поверне `False`. Повертає кількість кадрів. Кадри `None` пропускає (`continue`).
 - **`draw_overlay(frame, detection, target, pan, tilt, measured)`** — повертає **копію** кадру з накладками: зелена рамка детекції, червона точка цілі (вихід предиктора), блакитний хрестик у центрі (з `frame.shape`), текст `pan=… tilt=…` і `fb=…` (виміряні кути або `--`). Сам кадр не змінюється: червоні накладки на ньому обдурили б детектор.
 - **`PipelineOptions`** (dataclass): `source` (`"camera"`/`"sim"`), `driver` (`"serial"`/`"virtual"`), `port`, `camera_index`, `calibrate`, `scenario`, `sim_params` (`SimParams` або `None`).
-- **`build_pipeline(opts, log=print)`** — створює компоненти в порядку: (для симуляції) `settings.apply_camera_config(...)` → `Camera` (реальна) → драйвер (`VirtualServoDriver(home=SIM_HOME)` або `SerialServoDriver(port)`) → `SimCamera(driver, …)` (симуляція) → `RedBlobDetector`, `EmaPredictor` → `PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT), home=…)` → за `calibrate` — `driver.calibrate()` → повідомлення, якщо калібрування немає. Домашня позиція: `config.HOME_PAN/TILT` для Serial-драйвера з реальною камерою, `settings.SIM_HOME = (90, 180)` для симуляції і віртуальних серво. Для реальної камери повертає в `config` параметри камери з `config.py` (`restore_camera_config`), бо GUI може запускати режими по черзі в одному процесі. Якщо щось не створилося, закриває вже відкрите і прокидає виняток.
+- **`build_pipeline(opts, log=print)`** — створює компоненти в порядку: (для симуляції) `settings.apply_camera_config(...)` → `Camera` (реальна) → драйвер (`VirtualServoDriver(home=SIM_HOME)` або `SerialServoDriver(port)`) → `SimCamera(driver, …)` (симуляція) → детектор, селектор і предиктор з реєстрів за `opts.detector/selector/predictor` (+ `*_params`; для детектора з `sim_ok=False` у симуляції — попередження) → `PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT), home=…)` → за `calibrate` — `driver.calibrate()` → повідомлення, якщо калібрування немає. Домашня позиція: `config.HOME_PAN/TILT` для Serial-драйвера з реальною камерою, `settings.SIM_HOME = (90, 180)` для симуляції і віртуальних серво. Для реальної камери повертає в `config` параметри камери з `config.py` (`restore_camera_config`), бо GUI може запускати режими по черзі в одному процесі. Якщо щось не створилося, закриває вже відкрите і прокидає виняток.
 
 ### `main.py`
 
-- `MODES`, `IMPLEMENTED_MODES = ("reactive",)`, `FILTERS`, `IMPLEMENTED_FILTERS = ("ema",)` — режими і фільтри з ТЗ експериментів; `experiments.py` імпортує їх, щоб пропускати нереалізовані.
-- `parse_args(argv=None)` — аргументи: `--source {sim,camera}` (за замовч. `sim`), `--port` (обов'язковий, серво завжди справжні; `--driver` немає), `--camera`, `--calibrate`; симуляція: `--scenario {complex,C1..C5,sweep,overhead,dome,random}` (за замовч. `complex` для `sim`; для реальної камери — лише мітка в `config.json`), `--sim-res WxH`, `--sim-hfov` (°), `--sim-speed` (м/с), `--sim-distance` (м), `--sim-height` (м), `--sim-latency` (с), `--target-size` (м); експеримент і логування: `--mode`, `--horizon`, `--filter`, `--filter-q/-r`, `--repeat`, `--run-id`, `--runs-dir`, `--no-log`, `--duration` (с, потім вихід), `--no-display`, `--note`. Нереалізований режим чи фільтр → `parser.error`.
+- `MODES`, `IMPLEMENTED_MODES`, `FILTERS`, `IMPLEMENTED_FILTERS` — режими і фільтри з ТЗ плюс зареєстровані в `PREDICTORS` (зараз реалізовано всі з ТЗ і `taimm`); пару (`--mode`, `--filter`) у предиктор перетворює `predictor_for`.
+- `parse_args(argv=None)` — аргументи: `--source {sim,camera}` (за замовч. `sim`), `--port` (обов'язковий, серво завжди справжні; `--driver` немає), `--camera`, `--calibrate`; симуляція: `--scenario {complex,C1..C5,sweep,overhead,dome,random}` (за замовч. `complex` для `sim`; для реальної камери — лише мітка в `config.json`), `--sim-res WxH`, `--sim-hfov` (°), `--sim-speed` (м/с), `--sim-distance` (м), `--sim-height` (м), `--sim-latency` (с), `--target-size` (м), `--distractors N` (0–3); компоненти: `--detector`, `--detector-param`, `--selector`, `--selector-param` (списки з реєстрів); експеримент і логування: `--mode`, `--horizon` (число або `auto`), `--filter`, `--filter-q/-r` (→ `q=`, `r=` предиктора), `--predictor-param`, `--repeat`, `--run-id`, `--runs-dir`, `--no-log`, `--duration` (с, потім вихід), `--no-display`, `--note`. Нереалізований режим чи фільтр → `parser.error`.
 - `main(argv=None)` — `PipelineOptions` → `build_pipeline` → (без `--no-log`) `run_config` + `start_run_logging` → `pipeline.home(details="старт")` → `pipeline.run(on_frame=show, duration=…)`; `show` малює `draw_overlay` і `cv2.imshow` (крім `--no-display`), клавіша `q` — вихід. Наприкінці друкує кількість кадрів і кадр/с, шлях до прогону.
 
 ### `tracker/sim/` — симуляція
@@ -245,6 +291,35 @@ pitch = −TILT_DIR · (tilt − TILT_LEVEL_DEG)      TILT_LEVEL_DEG  = 180
 - **`PipelineWorker(QObject)`**: `build_pipeline` → (якщо `log_dir`, тобто прапорець «Записувати прогін у runs/» `ch_log`, увімкнений за замовчуванням) `run_config(..., note="gui")` + `start_run_logging` → `pipeline.home(details="старт")` → `pipeline.run(stop_event, on_frame)` у `threading.Thread`; у `finally` — як у `main.py`: `pipeline.home(wait=False)`, `finish_run_logging`, `driver.close()`, `camera.close()`. Шлях прогону показується в рядку стану під час роботи і після зупинки. Сигнали `frame_ready(dict)` (стан кадру + `overlay`, `scene` (`scene_state()` або `None`), `meas_scene` — `driver.angles_at(t_display)` (для реальної камери — зараз), `frame_angles` — кути, з якими знято кадр, `frame_size`, `hfov`, `fps`), `status(str)`, `finished(str помилки)`. GUI-таймер 33 мс перемальовує сцену, лише якщо прийшов новий кадр або змінився вигляд. До старту — попередній перегляд: установка в `SIM_HOME`, ціль у t = 0 і її шлях за 4 с.
 - Режим реальної камери: вставка — живе відео, сцена — установка з поточними кутами (без цілі), зелена лінія — оцінка фільтра з `config.CAMERA_HFOV_DEG`.
 
+### Прогноз руху (`tracker/prediction/`, `docs/PREDICTION.md`)
+
+- **Режим × фільтр.** `filters/`: `StateFilter` (ABC) для z = (z1, z2): `update(z, t, r_scale=None)`, `coast(t)`, `predict(t_future)`, `position`, `velocity`, `reset()`; реєстр `FILTERS`. `EmaFilter(alpha)` — без швидкості; `AlphaBetaFilter(alpha, beta=None, q=None, r=None)` — змінний dt, β за Бенедиктом–Борднером, з `q`/`r` — коефіцієнти Калати (= усталений Калман); `KalmanCVFilter(q, r, v0)` — модель CV з дискретним білим шумом прискорення, дві незалежні осі.
+- **`FilteredPredictor(Predictor)`** (`modes.py`): параметри `max_missed`, `max_horizon_s`, `max_shift_deg`, `gate_deg`, `camera_delay_s`, решта `**filter_params` — фільтру. Вимірювання подається з моментом `t_cap − CAMERA_DELAY_S`, прогноз — на `t_cap + h` (`h = ctx.horizon_s`), зсув від поточної оцінки ≤ `max_shift_deg`. Пропуск детекції → `coast` до `max_missed` кадрів, далі `reset` і подія `pred_reset`; стрибок нев'язки > `gate_deg` або зміна `track_id` → перезапуск. Атрибути `omega`, `phi_pred` після кожного `update`.
+  - `PredAngPredictor` (`pred_ang`): z = φ = `absolute_angles(u, v, ctx.angles)`, `r_scale = (pan_scale(θ_t)², 1)`, прогноз обмежено межами серво, Target = `absolute_to_pixel(φ_pred, θ)` — регулятор без змін.
+  - `PredImgPredictor` (`pred_img`): фільтр у пікселях (в кутових одиницях), наївний: рух камери сприймається як рух цілі.
+  - `register_mode(mode, клас, title, tip)` реєструє `<mode>_<фільтр>` для кожного фільтра з `FILTERS`: `pred_img_ema/ab/kalman`, `pred_ang_ema/ab/kalman`. Новий фільтр — файл у `filters/`, і він з'являється в усіх режимах.
+- `horizon.recommended_horizon(runs_dir)` — `--horizon auto` з `runs/_latency/latency.json`.
+- `experiments.py`: `PRED_FILTER = "kalman"`, `--pred-filter` — фільтр для `pred_img` і розгортки горизонту `pred_ang`; `reactive` завжди з `ema`. `analysis/stats.py`: `_main_filter` — H1–H4 беруть фільтр розгортки горизонту, не змішують фільтри.
+
+### TA-IMM-FF — власний метод компенсації затримки (`tracker/prediction/taimm/`, `docs/LATENCY_COMPENSATION.md`)
+
+Часоузгоджений IMM-предиктор із самокалібруванням затримок і прямим зв'язком за швидкістю цілі; реєстр `taimm` (`mode="pred_ang"`, `filter="taimm"`). Прогноз абсолютного кута φ = θ̄(t_cap − τ̂_cam) + (α, β) у шкалі часу подій (θ̄ — історія `ctx.theta_at` = `driver.angles_at`, передискретизована на 5 мс і згладжена); онлайн-оцінка затримки камери τ_cam (мінімум «шорсткості» φ_d по сітці d 0–250 мс, `delays.CameraDelayEstimator`) і запізнення приводу L (min Var[θ − u(t−L)], `ActuatorLagEstimator`); адаптивний горизонт t* = t_now + L̂; IMM CV + Зінгер (`imm.AxisImm`, дискретизація Ван Лоана) з R = R₀ + (σ_τ·θ̇)² і «обережним стартом» σ_τ0 до збіжності τ̂_cam; обмеження випередження `lead_fov`; ведення наосліп `coast_s`; прямий зв'язок за ω̂. Виставляє `omega` = ω̂(t*), `phi_pred` = φ̂(t_cap + horizon_s) (тобто `--horizon` задає лише момент для `pred_err_rms`), атрибут `diag`, події `latency_estimate` (раз на 5 с) і `track_reinit`. ≈ 2 мс на кадр. Параметри — група `TAIMM_*` у кінці `config.py`, `--predictor-param` (align, lag, imm, ff, horizon=число — фіксований горизонт від t_cap, sigma_tau…), `--filter-q/-r` → q_cv / r. Стійкість — `analysis/latency_stability.py` (критична похибка прив'язки: реактивний 190 мс, прогноз 90 мс, маневрова модель 48 мс).
+- **Прямий зв'язок у регуляторі.** `Target` має необов'язкові поля `omega_p`, `omega_t` (°/с, шкала серво) і `ff_gain`. `controller.feedforward(target)` = k_ff·ω додається до швидкості повороту (діє і в мертвій зоні); k_ff = `target.ff_gain` або `config.FF_GAIN` (= 0 — інші режими без змін). `FrameContext.theta_at` = `driver.angles_at` (передає `TrackingPipeline.context()`).
+
+### Детекція людей (`tracker/detection/`, `docs/DETECTION.md`)
+
+Лише реальна камера (усі детектори людей `sim_ok=False`; GUI в симуляції попереджає). `_nn.py` (не плагін — модуль на `_`): `NNDetector(Detector)` — нащадок реалізує `_infer(frame) -> (xyxy, score, cls)`, база робить `conf`, `classes` (номери/назви/рядок "0,2"), `max_det`, `aim` ("center" | "upper" — верхні `upper_frac = 0.4` рамки), `Detection(..., confidence, label=назва класу)`, `warmup()`, `last_infer_s`; утиліти `letterbox/unletterbox`, `decode_yolo` (v5, v8/11 84×8400, end-to-end YOLO26), `decode_yolox`, `nms`, `torch_device("auto")`, `onnx_net` (читає байти: cv2 у Windows не відкриває кириличні шляхи), `resolve_model` (ім'я без теки → `models/`), `COCO_CLASSES`. Детектори: `yolo_person` / `yolo_coco` (`model=yolo11n.pt`, `backend` auto|ultralytics|onnx, `conf=0.4`, `iou=0.5`, `imgsz=640`, `device=auto`; torch/ultralytics імпортуються лише в конструкторі), `yolox_person` (Megvii YOLOX ONNX, Apache-2.0, без torch), `hog_person` (у OpenCV 5.0 pip немає `HOGDescriptor` → у списку «недоступний»; потрібен opencv-contrib-python). Ліцензія Ultralytics (код і ваги) — AGPL-3.0. Заміри під навантаженим CPU: YOLO11n на GPU 26–45 мс, YOLOX-Nano на CPU 41–114 мс, ONNX YOLO11n через cv2.dnn 240–508 мс.
+
+### Пам'ять про об'єкт (`tracker/selection/memory.py`, `docs/MEMORY.md`)
+
+Селектор `memory` супроводжує ПЕРШИЙ зафіксований об'єкт серед кількох. Автомат `state`: `SEARCH → TENTATIVE` (кандидати зі своїми фільтрами; до захоплення повертає провідного кандидата, `track_id = 0`) `→ LOCKED` (зіставлено `MEMORY_CONFIRM_FRAMES = 5` кадрів поспіль; `track_id = 1, 2, …`) `⇄ LOST` (`MEMORY_LOST_FRAMES = 3` кадри без пари; повертає `None` — камера стоїть, на інші об'єкти не перемикається) `→` повторна ідентифікація або після `MEMORY_TIMEOUT_S = 3` с політика `after_timeout`: `keep` (за замовч.) / `reacquire` (`track_released`, знову SEARCH). Модель цілі: `_CVKalman` по pan/tilt в абсолютних кутах φ = θ + (α, β) (дисперсії pan × `pan_scale²`, під час LOST швидкість затухає `MEMORY_VEL_TAU_S`); кутові ширина/висота рамки (EMA в log); вигляд — 2D H-S гістограма 16×8 з ядром Єпанечникова, відстань Бхаттачар'ї. Зіставлення: лише той самий `Detection.label`; строб Махаланобіса `d² ≤ 13.8` або ≤ 1.5° (у LOST радіус `min(1.5 + 30·t_lost, 25)°`), розмір ≤ ×2, вигляд ≤ 0.6 (LOST ≤ 0.4); вартість `w_pos·c_pos + w_size·c_size + w_app·c_app`. Злиття рамок (ширина/висота > ×1.35 моделі): детекція повертається, фільтр не оновлюється (до 0.5 с). Принцип виключення: інші детекції ведуться простими CV-фільтрами, і ту, яку краще пояснює об'єкт, що був у кадрі одночасно з ціллю, ціль не забирає. Події: `track_locked`, `track_lost`, `track_reidentified`, `switch_rejected`, `track_released`. Параметри — група `MEMORY_*` у `config.py`, `--selector memory --selector-param ключ=значення`.
+- **Відволікачі в симуляції:** `SimParams.distractors` (0–3), `--distractors N`, GUI «Відволікачі»; `trajectory.DistractorSpec`/`DISTRACTOR_SPECS`/`make_distractors` (1 — дзеркальний, перетинає ціль, як ціль на вигляд; 2 — та сама траєкторія на 2 с позаду, відтінок crimson; 3 — дзеркальний зі зсувом 4 с, ближче; на першому кадрі в полі зору лише ціль); `last_truth`/`truth.csv` — `d1_x_px … d3_y_px`; оглядова сцена малює їх.
+- **Метрики:** `analysis/identity.py` (з `run_metrics` у try): `wrong_target_ratio`, `id_switches` (за еталоном), `main_selected_ratio`, `track_id_changes`, `lock_time_s`, `n_track_*`, `n_switch_rejected` (`docs/METRICS.md`, розділ 5, «Ідентичність цілі»).
+
+### Переглядач прогонів (`viewer.py`, `viewer/`, `analysis/export.py`, `docs/VIEWER.md`)
+
+Дерево `RunTree` (`analysis.runinfo.scan_runs`: прогін — папка з `config.json`, серія — папка з прогонами, до 4 рівнів) з пошуком і фільтрами. Вкладки «Підсумок» (`METRIC_INFO`), «Графіки» (`charts.RUN_PLOTS`; події, фази `truth.segment`), «Таблиці» (`DataFrameModel` сортує й фільтрує numpy-масивами), «Порівняння», «Серія» (`_report/` або «Порахувати зараз»). `load_run_data` бере `summary.json`, якщо він не старший за файли прогону, інакше `run_metrics`; помилки показуються червоним рядком; переглядач нічого не пише в папки прогонів. `analysis/export.py`: заморожений заголовок, автофільтр, автоширина, формати; > 1 048 575 рядків — аркуші «назва (2)»…; дані пишуться прямо в XML аркуша (~270 тис. клітинок/с). Нова метрика — рядок у `METRIC_INFO` (`analysis/runinfo.py`).
+
 ## Послідовність роботи
 
 **Запуск** (`build_pipeline`, далі `main.py`).
@@ -252,15 +327,15 @@ pitch = −TILT_DIR · (tilt − TILT_LEVEL_DEG)      TILT_LEVEL_DEG  = 180
 1. Реальна камера: створюється `Camera`.
 2. Драйвер. `SerialServoDriver`: відкриття порту → Arduino перезавантажується → очікування `READY` → `F1`. Або `VirtualServoDriver(home=SIM_HOME)` — потік моделі стартує одразу.
 3. Симуляція: `SimCamera(driver, scenario, params)`.
-4. Створюються `RedBlobDetector`, `EmaPredictor`, `PanTiltController(driver, frame_size, home)`.
+4. Створюються детектор, селектор і предиктор з реєстрів, `PanTiltController(driver, frame_size, home)`.
 5. Якщо `--calibrate` — `driver.calibrate()`. Якщо калібрування немає — повідомлення, далі робота без зворотного зв'язку.
 6. Без `--no-log` (або з прапорцем у GUI): `run_config` + `start_run_logging` — `RunLogger` (папка прогону, `config.json` зі знімком `config` уже з параметрами віртуальної камери) і `TrackingRecorder`, який підписується на слухачі драйвера (`servo.csv` пишеться з цього моменту) і пише подію `mode_switch`.
 7. `pipeline.home(details="старт")` → подія `home` і `controller.home()`: надсилає `P<home>#id` (реальна камера з Arduino — `"P90,15"`, симуляція — `"P90,180"`) і чекає, поки серво доїдуть (не довше `HOME_TIMEOUT_S`). Скетч на старті вже сам повільно їде додому від виміряного положення.
 
 **Цикл обробки кадру** (`TrackingPipeline.step`, викликається з `run`; до `--duration`, `stop_event` або `q`).
 1. `camera.read()` → `frame, t_cap`. Якщо кадру немає — `recorder.frame_dropped(t_cap)`, `None` (у `run` — `continue`).
-2. `t_det_start`, `detector.detect(frame, t_cap)` → `detections`, `pick_primary` → `detection`, `t_det_end`.
-3. `predictor.update(detection, t_cap)` → `target`, `t_est_end`.
+2. `t_det_start`, `ctx = context(frame, t_cap)` (θ на `t_cap − CAMERA_DELAY_S`), `detector.detect(frame, t_cap)` → `detections`, `selector.select(detections, frame, t_cap, ctx)` → `detection`, `t_det_end`.
+3. `predictor.update(detection, t_cap, ctx)` → `target`, `t_est_end`.
 4. `controller.update(target, t_cap)` → `pan, tilt`, усередині — `t_cmd_ready` і `driver.move_to` (→ `controller.last_send`).
 5. Якщо є `recorder`: `recorder.record(times, detections, detection, target, predictor, controller)` — рядок `frames.csv`, `cmds.csv`, `truth.csv` (з `camera.last_truth`), події.
 6. `on_frame(state)`: у `main.py` — `draw_overlay` (на копії) → `cv2.imshow`, клавіша `q` — вихід; у GUI — сигнал `frame_ready`.
@@ -331,7 +406,7 @@ Arduino → ПК (розбирає `SerialServoDriver._handle_line`):
 
 ## Затримка системи
 
-Затримку від зйомки до руху серво оцінено в ~0.2–0.3 с. Вона складається з таких частин: буфер і експозиція камери, обробка кадру, очікування `SEND_INTERVAL_S` (до 30 мс), передача по Serial (≈ 1 мс на команду), поступовий рух на Arduino, інерція MG995. Без зворотного зв'язку через цю затримку діє обмеження `TRACK_GAIN · затримка < ~0.5`. Якщо його порушити, камера проскакує центр і розгойдується. Тому `SEND_INTERVAL_S` збільшувати не можна. Зі зворотним зв'язком затримка в контур майже не входить (лише похибка синхронізації кадру й вимірювання, яку задає `CAMERA_DELAY_S`), тому `FB_TRACK_GAIN` більший. Проте запізнення камери відносно рухомої цілі лишається: його має компенсувати майбутній предиктор. Він повинен рахувати швидкість в абсолютних кутах (кут серво в момент зйомки плюс зміщення в кадрі), а не в пікселях: поворот самої камери зсуває об'єкт у кадрі. Виміряний кут на момент кадру дає `driver.angles_at(ts − CAMERA_DELAY_S)`; щоб предиктор не залежав від драйвера, цей кут варто передавати йому ззовні (напр. полем у `Detection` або окремим аргументом). Ступінчасту реакцію серво можна виміряти командою `t` у `servo_feedback_test.ino` або, з логом і статистикою, `identify.py step`. Складові затримки (τ_cap, τ_det, τ_proc, τ_tx, τ_act) і τ_Σ тепер вимірюються (`identify.py`, `analyze.py latency`), див. `docs/METRICS.md`, розділ 4.
+Затримку від зйомки до руху серво оцінено в ~0.2–0.3 с. Вона складається з таких частин: буфер і експозиція камери, обробка кадру, очікування `SEND_INTERVAL_S` (до 30 мс), передача по Serial (≈ 1 мс на команду), поступовий рух на Arduino, інерція MG995. Без зворотного зв'язку через цю затримку діє обмеження `TRACK_GAIN · затримка < ~0.5`. Якщо його порушити, камера проскакує центр і розгойдується. Тому `SEND_INTERVAL_S` збільшувати не можна. Зі зворотним зв'язком затримка в контур майже не входить (лише похибка синхронізації кадру й вимірювання, яку задає `CAMERA_DELAY_S`), тому `FB_TRACK_GAIN` більший. Запізнення камери відносно рухомої цілі компенсує прогноз `pred_ang` (`docs/PREDICTION.md`) і власний метод TA-IMM-FF (`docs/LATENCY_COMPENSATION.md`), який ще й оцінює затримку камери онлайн. Він повинен рахувати швидкість в абсолютних кутах (кут серво в момент зйомки плюс зміщення в кадрі), а не в пікселях: поворот самої камери зсуває об'єкт у кадрі. Виміряний кут на момент кадру дає `driver.angles_at(ts − CAMERA_DELAY_S)`; щоб предиктор не залежав від драйвера, цей кут варто передавати йому ззовні (напр. полем у `Detection` або окремим аргументом). Ступінчасту реакцію серво можна виміряти командою `t` у `servo_feedback_test.ino` або, з логом і статистикою, `identify.py step`. Складові затримки (τ_cap, τ_det, τ_proc, τ_tx, τ_act) і τ_Σ тепер вимірюються (`identify.py`, `analyze.py latency`), див. `docs/METRICS.md`, розділ 4.
 
 ## Логування, затримка і метрики
 
@@ -368,10 +443,20 @@ Arduino → ПК (розбирає `SerialServoDriver._handle_line`):
 - **У GUI відкриття реальної камери може тривати кілька секунд** (`cv2.VideoCapture` у Windows); Стоп спрацює після цього. Якщо камери немає — у рядку стану «Помилка: RuntimeError: Не вдалося відкрити камеру.»
 - **Похибка стеження в симуляції** (віртуальні серво, параметри за замовчуванням, 30 с, середня `|phi_ref − справжній кут|` після 2 с): complex ≈ 4.2°, C2 ≈ 5.3°, C3 ≈ 5.4°, C4 ≈ 3.0° (на зупинках 1.6°), C5 ≈ 4.6° (147 прихованих кадрів, хибних детекцій 0); C1 росте з ω: 4.4° (10 °/с) … 14.6° (60 °/с), тобто запізнення ≈ 0.25–0.45 с без предиктора. На ω ≥ 70 °/с ціль може виходити з кадру (половина кута огляду — 30°).
 
+- **Прогноз `pred_*` — модель сталої швидкості, осі незалежні.** Після різкого маневру (розворот C1, вершини C3) прогноз помиляється, поки фільтр не оновить швидкість; IMM є лише в TA-IMM-FF.
+- **Горизонт `pred_*` відлічується від `t_cap`, а `CAMERA_DELAY_S` компенсується завжди**, тож при h = 0 прогноз уже екстраполює на δ. `--horizon auto` = mean(τ_Σ), що не містить запізнення регулятора 1/K.
+- **Параметри фільтрів і TA-IMM-FF підібрано в симуляції** (шум θ σ = 0.3°); на реальній установці їх варто переналаштувати офлайн за `frames.csv`.
+- **TA-IMM-FF:** оцінка τ_cam потребує власних ривків приводу (зміщення 5–10 мс); на миттєвих розворотах ≥ 70 °/с камера проскакує і ціль зникає на 0.07–0.15 с (ω_max нижча, ніж у pred_ang/kalman); перерегулювання після зупинки ~1.4°.
+- **Пам'ять:** однакові на вигляд об'єкти розрізняються лише рухом і розміром; зіставлення жадібне; поки ціль втрачена, камера стоїть.
+- **Детекція людей не перевірена з людиною перед живою камерою**; HOG недоступний у pip-збірці OpenCV 5.0; `cv2.dnn` у pip-збірці лише на CPU; ONNX-моделі мають фіксований вхід.
+- **Переглядач:** свіжість `summary.json` — за часом файлів (зміна лише коду метрик кеш не скидає); діаграми Excel — за прорідженими даними (≤ 4000 точок).
+- **`analysis.metrics.omega_table`:** C1 зациклюється після 54 с, тож у прогоні 60 с ступінь 10 °/с трапляється двічі.
+
 ## Як розширювати
 
-- **Новий детектор** (`tracker/detection/yolo.py`): нащадок `Detector`, який повертає `Detection` з `confidence` і `label`. Підключається в `main.py`.
-- **Новий предиктор**: нащадок `Predictor`, який повертає `Target`, зсунутий уперед на затримку, і за потреби веде ціль за прогнозом, коли об'єкт пропав.
+- **Новий детектор:** файл у `tracker/detection/` з `@DETECTORS.register(...)`; нейромережевий — нащадок `NNDetector` з `_infer`.
+- **Новий фільтр прогнозу:** файл у `tracker/prediction/filters/` з `@FILTERS.register(...)` — з'явиться в усіх режимах (`pred_img_<назва>`, `pred_ang_<назва>`). **Новий предиктор:** файл у `tracker/prediction/` з `@PREDICTORS.register(name, mode=..., filter=...)`, атрибути `omega`, `phi_pred`.
+- **Новий селектор цілі:** файл у `tracker/selection/` з `@SELECTORS.register(...)`.
 - **Інше обладнання** (PCA9685, GPIO Raspberry Pi) або заглушка для тестів: нащадок `ServoDriver`. Для перевірки без заліза вже є `VirtualServoDriver`.
 - **Новий сценарій симуляції**: клас у `tracker/sim/trajectory.py` з `sample(t, frame) → TrajSample`, ключ у `_CLASSES` і назва в `settings.SCENARIOS` (тоді він з'явиться в `--scenario` і в GUI; підпис — `SCENARIO_NAMES` у `gui.py`).
 - **Нові об'єкти сцени**: примітиви в `tracker/sim/scene.py` (`box`, `prism`, `cone`, `disc`); кольори — поза червоним діапазоном детектора (перевірити HSV після затінення).

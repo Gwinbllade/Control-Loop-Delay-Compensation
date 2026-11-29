@@ -242,14 +242,21 @@ main.py                         — точка входу: збирає комп
 identify.py                     — ідентифікація затримки: спалахи (τ_cap), ступінчасті входи (τ_act)
 analyze.py                      — метрики прогонів, затримка, гіпотези, графіки
 experiments.py                  — запуск матриці експериментів
-analysis/                       — розрахунок метрик, затримки, статистики, графіків
+viewer.py, viewer/              — переглядач прогонів (графіки, таблиці, порівняння, експорт в Excel)
+analysis/                       — розрахунок метрик, затримки, статистики, графіків, експорт xlsx
 docs/METRICS.md                 — опис усіх метрик, файлів прогону і формул
+docs/PREDICTION.md              — прогноз руху: фільтри EMA, α-β, Калман; pred_img і pred_ang
+docs/LATENCY_COMPENSATION.md    — огляд способів компенсації затримки і метод TA-IMM-FF
+docs/MEMORY.md                  — пам'ять про об'єкт (селектор memory)
+docs/VIEWER.md                  — переглядач прогонів і формат xlsx
 docs/DETECTION.md               — детектори, моделі детекції людей, ліцензії, швидкість
 tools/get_models.py             — завантаження ваг у models/ (у .gitignore) і експорт в ONNX
 tools/bench_detectors.py        — заміри швидкості детекторів на фото (без камери і серво)
 gui.py                          — графічний інтерфейс (PySide6) з оглядовою 3D-сценою
 tracker/
   clock.py                      — єдиний годинник clock.now() (perf_counter)
+  registry.py                   — реєстри компонентів (детектори, селектори, предиктори)
+  geometry.py                   — піксель кадру <-> кут серво, абсолютний кут цілі
   config.py                     — усі налаштування
   pipeline.py                   — конвеєр обробки кадру, збирання компонентів
   models.py                     — Detection, Target: дані між компонентами
@@ -261,9 +268,17 @@ tracker/
     yolo.py                     — YoloPersonDetector, YoloDetector (ultralytics або ONNX)
     yolox.py                    — YoloxPersonDetector (Megvii YOLOX, ONNX, Apache-2.0)
     hog.py                      — HogPersonDetector (OpenCV HOG + SVM)
+  selection/
+    base.py                     — інтерфейс TargetSelector
+    primary.py                  — PrimarySelector: найбільший / найвпевненіший об'єкт
+    memory.py                   — MemorySelector: пам'ять про перший захоплений об'єкт
   prediction/
     base.py                     — інтерфейс Predictor
-    ema.py                      — EmaPredictor
+    ema.py                      — EmaPredictor (без прогнозу)
+    modes.py                    — режими pred_img і pred_ang (фільтр + горизонт)
+    filters/                    — фільтри стану: ema, ab (α-β), kalman
+    horizon.py                  — --horizon auto
+    taimm/                      — TA-IMM-FF: власний метод компенсації затримки
   control/
     driver.py                   — інтерфейс ServoDriver, SerialServoDriver
     clocksync.py                — ClockSync: час Arduino -> час ПК
@@ -286,7 +301,7 @@ servo_feedback_test/            — тестовий скетч Arduino: пот�
   і оцінка швидкості `vx, vy` у пікселях за секунду.
 
 `timestamp` передається через увесь ланцюжок від камери до контролера. Він потрібен
-майбутньому прогнозу руху, щоб знати, наскільки застаріли дані.
+прогнозу руху, щоб знати, наскільки застаріли дані.
 
 ### Camera — `tracker/camera.py`
 
