@@ -3,15 +3,21 @@ import argparse
 import cv2
 
 from tracker import clock
+from tracker.detection import DETECTORS
 from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
+from tracker.prediction import implemented_filters, implemented_modes, predictor_for
+from tracker.registry import parse_params
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
+from tracker.selection import SELECTORS
 from tracker.sim import settings as sim_settings
 
-# Режими наведення з ТЗ експериментів. Реалізовано лише reactive (без прогнозу).
-MODES = ("reactive", "pred_img", "pred_ang")
-IMPLEMENTED_MODES = ("reactive",)
-FILTERS = ("ema", "ab", "kalman")
-IMPLEMENTED_FILTERS = ("ema",)
+# Режими наведення і фільтри з ТЗ експериментів плюс усе, що зареєстровано в
+# tracker.prediction.PREDICTORS (новий предиктор додає свій режим/фільтр сам).
+# Реалізовані -- ті, для яких є предиктор; пару (--mode, --filter) перевіряє parse_args.
+IMPLEMENTED_MODES = tuple(implemented_modes())
+IMPLEMENTED_FILTERS = tuple(implemented_filters())
+MODES = tuple(dict.fromkeys(("reactive", "pred_img", "pred_ang") + IMPLEMENTED_MODES))
+FILTERS = tuple(dict.fromkeys(("ema", "ab", "kalman") + IMPLEMENTED_FILTERS))
 
 
 def parse_resolution(text):
@@ -23,7 +29,7 @@ def parse_resolution(text):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Трекінг червоної цілі pan-tilt камерою (реальною або віртуальною)")
+    parser = argparse.ArgumentParser(description="Супровід цілі pan-tilt камерою (реальною або віртуальною)")
     parser.add_argument("--source", choices=["sim", "camera"], default="sim",
                         help="Джерело кадрів: віртуальна сцена (за замовч.) або USB-камера. "
                              "Серво завжди справжні (Arduino)")
@@ -51,12 +57,28 @@ def parse_args(argv=None):
     sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
                      help="Розмах цілі-дрона, м")
 
+    comp = parser.add_argument_group("компоненти конвеєра (реєстри tracker/registry.py)")
+    comp.add_argument("--detector", choices=DETECTORS.names(), default="red_blob",
+                      help="Детектор: " + "; ".join(f"{n} -- {DETECTORS.meta(n)['title']}"
+                                                    for n in DETECTORS.names()))
+    comp.add_argument("--detector-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
+                      help="Параметр конструктора детектора (можна кілька разів)")
+    comp.add_argument("--selector", choices=SELECTORS.names(), default="primary",
+                      help="Вибір цілі серед кількох об'єктів: " + "; ".join(
+                          f"{n} -- {SELECTORS.meta(n)['title']}" for n in SELECTORS.names()))
+    comp.add_argument("--selector-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
+                      help="Параметр конструктора селектора (можна кілька разів)")
+
     exp = parser.add_argument_group("експеримент і логування (docs/METRICS.md)")
     exp.add_argument("--mode", choices=MODES, default="reactive", help="Режим наведення")
     exp.add_argument("--horizon", type=float, default=0.0, help="Горизонт прогнозу, с")
     exp.add_argument("--filter", choices=FILTERS, default="ema", help="Фільтр оцінки стану")
-    exp.add_argument("--filter-q", type=float, default=None, help="Параметр q фільтра (для config.json)")
-    exp.add_argument("--filter-r", type=float, default=None, help="Параметр R фільтра (для config.json)")
+    exp.add_argument("--filter-q", type=float, default=None,
+                     help="Параметр q фільтра (передається предиктору як q=, якщо він його приймає)")
+    exp.add_argument("--filter-r", type=float, default=None,
+                     help="Параметр R фільтра (передається предиктору як r=, якщо він його приймає)")
+    exp.add_argument("--predictor-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
+                     help="Додатковий параметр конструктора предиктора (можна кілька разів)")
     exp.add_argument("--repeat", type=int, default=None, help="Номер повтору в серії")
     exp.add_argument("--run-id", default=None, help="Назва прогону; за замовчуванням дата_сценарій_режим_rN")
     exp.add_argument("--runs-dir", default="runs", help="Куди писати прогони")
@@ -68,8 +90,19 @@ def parse_args(argv=None):
 
     if args.mode not in IMPLEMENTED_MODES:
         parser.error(f"режим {args.mode} ще не реалізовано (є: {', '.join(IMPLEMENTED_MODES)})")
-    if args.filter not in IMPLEMENTED_FILTERS:
-        parser.error(f"фільтр {args.filter} ще не реалізовано (є: {', '.join(IMPLEMENTED_FILTERS)})")
+    args.predictor = predictor_for(args.mode, args.filter)
+    if args.predictor is None:
+        parser.error(f"фільтр {args.filter} для режиму {args.mode} ще не реалізовано "
+                     f"(є: {', '.join(implemented_filters(args.mode))})")
+    try:
+        args.detector_params = parse_params(args.detector_param)
+        args.selector_params = parse_params(args.selector_param)
+        args.predictor_params = parse_params(args.predictor_param)
+    except ValueError as exc:
+        parser.error(str(exc))
+    for key, value in (("q", args.filter_q), ("r", args.filter_r)):
+        if value is not None:
+            args.predictor_params.setdefault(key, value)
     if args.source == "sim" and args.scenario is None:
         args.scenario = sim_settings.DEFAULT_SCENARIO
     return args
@@ -85,7 +118,11 @@ def main(argv=None):
                            latency_s=args.sim_latency)
     opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
-                           scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params)
+                           scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params,
+                           detector=args.detector, detector_params=args.detector_params,
+                           selector=args.selector, selector_params=args.selector_params,
+                           predictor=args.predictor, predictor_params=args.predictor_params,
+                           horizon_s=args.horizon)
 
     # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
     # створює build_pipeline -- кожен можна замінити іншою реалізацією
@@ -101,7 +138,7 @@ def main(argv=None):
                              filter_name=args.filter, filter_q=args.filter_q, filter_r=args.filter_r,
                              sim_params=sim_params if args.source == "sim" else None, port=args.port,
                              camera_index=args.camera if args.source == "camera" else None,
-                             duration_s=args.duration, note=args.note)
+                             duration_s=args.duration, note=args.note, opts=opts)
             logger = start_run_logging(pipeline, args.runs_dir, cfg, args.run_id)
             print(f"Прогін: {logger.path}")
         pipeline.home(details="старт")
@@ -116,7 +153,7 @@ def main(argv=None):
             return True
         # Накладки -- на копії: кадр для детектора не змінюємо.
         frame = draw_overlay(state["frame"], state["detection"], state["target"],
-                             state["pan"], state["tilt"], state["measured"])
+                             state["pan"], state["tilt"], state["measured"], state["detections"])
         cv2.imshow("Pan-tilt tracking", frame)
         return (cv2.waitKey(1) & 0xFF) != ord("q")
 

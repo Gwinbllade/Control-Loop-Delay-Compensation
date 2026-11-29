@@ -3,13 +3,17 @@ import numpy as np
 
 from .. import config
 from ..models import Detection
-from .base import Detector
+from .base import DETECTORS, Detector
 
 
+@DETECTORS.register("red_blob", title="Червона пляма (HSV)",
+                    tip="Об'єкти червоного кольору за порогами HSV (RED_HSV_RANGES), без ML. "
+                        "Ціль симуляції — червоний дрон.", sim_ok=True)
 class RedBlobDetector(Detector):
-    """Детекція червоної плями по кольору в HSV (тест без ML).
+    """Детекція червоних плям по кольору в HSV (тест без ML).
 
-    Повертає не більше одного об'єкта -- найбільшу пляму.
+    Повертає всі плями з площею >= min_area, від найбільшої до найменшої.
+    З селектором primary поведінка та сама, що й раніше (береться найбільша).
     """
 
     def __init__(self, hsv_ranges=config.RED_HSV_RANGES, min_area=config.MIN_CONTOUR_AREA):
@@ -28,12 +32,10 @@ class RedBlobDetector(Detector):
         mask = cv2.dilate(mask, None, iterations=2)
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not contours:
-            return []
-
-        largest = max(contours, key=cv2.contourArea)
-        if cv2.contourArea(largest) < self._min_area:
-            return []
-
-        x, y, w, h = cv2.boundingRect(largest)
-        return [Detection(x, y, w, h, timestamp)]
+        blobs = [(cv2.contourArea(c), c) for c in contours]
+        blobs = sorted((b for b in blobs if b[0] >= self._min_area), key=lambda b: -b[0])
+        out = []
+        for _, contour in blobs:
+            x, y, w, h = cv2.boundingRect(contour)
+            out.append(Detection(x, y, w, h, timestamp))
+        return out

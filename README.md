@@ -289,26 +289,58 @@ class Detector(ABC):
     def detect(self, frame, timestamp) -> List[Detection]: ...
 ```
 
-Отримує кадр і повертає всі знайдені об'єкти. Якщо їх кілька, `pick_primary()` обирає
-одну ціль: найвпевненішу, а серед однаково впевнених — найбільшу.
+Отримує кадр і повертає всі знайдені об'єкти. Одну ціль серед них обирає селектор
+(`TargetSelector`, нижче). Детектор обирається `--detector <назва>` або в GUI (група
+«Конвеєр»); список береться з реєстру `DETECTORS` (див. «Заміна компонентів»).
 
-- **`RedBlobDetector`** — шукає червоний колір у просторі HSV і повертає найбільшу пляму.
-  Тестова реалізація, без нейромережі.
+- **`RedBlobDetector`** (`red_blob`) — шукає червоний колір у просторі HSV і повертає всі
+  плями, не менші за `MIN_CONTOUR_AREA`, від найбільшої. Тестова реалізація, без нейромережі.
+
+#### Детекція людей
+
+_Розділ заповнює гілка `feature/person-detection` (docs/DETECTION.md)._
+
+### TargetSelector — `tracker/selection/`
+
+```python
+class TargetSelector(ABC):
+    def select(self, detections, frame, timestamp, ctx=None) -> Optional[Detection]: ...
+    def reset(self) -> None: ...
+```
+
+Обирає з усіх детекцій кадру одну, за якою стежить камера. Отримує кадр (щоб
+запам'ятати вигляд об'єкта) і `FrameContext` (кут камери в момент зйомки). Обирається
+`--selector <назва>` або в GUI («Вибір цілі»).
+
+- **`PrimarySelector`** (`primary`, за замовчуванням) — на кожному кадрі окремо
+  `pick_primary()`: найвпевненіший об'єкт, серед однаково впевнених — найбільший.
+
+#### Пам'ять про об'єкт
+
+_Розділ заповнює гілка `feature/target-memory` (docs/MEMORY.md)._
 
 ### Predictor — `tracker/prediction/`
 
 ```python
 class Predictor(ABC):
-    def update(self, detection: Optional[Detection], timestamp) -> Optional[Target]: ...
+    def update(self, detection: Optional[Detection], timestamp, ctx=None) -> Optional[Target]: ...
     def reset(self) -> None: ...
 ```
 
 Викликається на кожному кадрі. Якщо на кадрі нічого не знайдено, отримує
 `detection=None`. У такому разі може повернути прогноз, де зараз об'єкт, або `None` —
-тоді камера лишається на місці.
+тоді камера лишається на місці. `ctx` (`FrameContext`) містить виміряний кут камери в
+момент зйомки `theta`: з ним предиктор рахує абсолютний кут цілі
+`φ = θ + (α, β)` (`tracker/geometry.py`). Предиктор обирається парою
+`--mode` / `--filter` (у GUI — «Прогноз руху»), горизонт — `--horizon`.
 
-- **`EmaPredictor`** — нічого не прогнозує, лише згладжує положення об'єкта, щоб шум
-  детекції не смикав серво. Якщо об'єкт зник на кілька кадрів, фільтр не скидається.
+- **`EmaPredictor`** (`ema`, режим `reactive`) — нічого не прогнозує, лише згладжує
+  положення об'єкта, щоб шум детекції не смикав серво. Якщо об'єкт зник на кілька кадрів,
+  фільтр не скидається.
+
+#### Прогнозування руху
+
+_Розділ заповнює гілка `feature/motion-prediction` (docs/PREDICTION.md)._
 
 ### PanTiltController — `tracker/control/controller.py`
 
@@ -427,6 +459,14 @@ python analyze.py all runs/matrix --latency runs/_latency/latency.json
 `comparisons.csv` (Δ %, тест Вілкоксона), `hypotheses.md` (вердикти H1–H4) і графіки
 PNG 300 dpi + SVG.
 
+### Перегляд прогонів і експорт в Excel
+
+_Розділ заповнює гілка `feature/run-viewer` (docs/VIEWER.md)._
+
+### Компенсація затримки контуру
+
+_Розділ заповнює гілка `feature/latency-compensation` (docs/LATENCY_COMPENSATION.md)._
+
 ## Що можна змінювати
 
 ### Налаштування — `tracker/config.py`
@@ -463,19 +503,25 @@ PNG 300 dpi + SVG.
 
 ### Заміна компонентів
 
-Нова реалізація — це клас-нащадок відповідного інтерфейсу. Її підключають у `main.py`,
-змінивши один рядок.
+Детектори, селектори цілі і предиктори зібрано в реєстри (`tracker/registry.py`):
+`DETECTORS`, `SELECTORS`, `PREDICTORS`. Нова реалізація — це **новий файл** у
+відповідному пакеті з класом-нащадком інтерфейсу і декоратором. Пакет під час імпорту
+сам підвантажує всі свої модулі, тож новий компонент одразу з'являється в `main.py`
+(`--detector`, `--selector`, `--mode/--filter`), у GUI (група «Конвеєр») і в
+`experiments.py`. Інші файли змінювати не треба.
 
-**Новий детектор, наприклад YOLO.** Створіть `tracker/detection/yolo.py`:
+**Новий детектор**, наприклад `tracker/detection/my_detector.py`:
 
 ```python
 from ..models import Detection
-from .base import Detector
+from .base import DETECTORS, Detector
 
 
-class YoloDetector(Detector):
-    def __init__(self, model_path, classes=None):
-        ...  # завантаження моделі
+@DETECTORS.register("my_det", title="Мій детектор", tip="Підказка в GUI", sim_ok=False)
+class MyDetector(Detector):
+    def __init__(self, model="model.onnx", conf=0.5):
+        import onnxruntime  # важкі залежності -- в конструкторі, не на рівні модуля
+        ...
 
     def detect(self, frame, timestamp):
         results = ...  # інференс
@@ -483,13 +529,20 @@ class YoloDetector(Detector):
                 for (x, y, w, h, conf, name) in results]
 ```
 
-Потім у `main.py`: `detector = YoloDetector("model.pt")`.
+Запуск: `python main.py --port COM3 --detector my_det --detector-param conf=0.4`.
+`sim_ok=False` — у симуляції GUI попередить, що таких об'єктів у сцені немає.
 
-**Новий предиктор.** Створіть нащадка `Predictor` у `tracker/prediction/`. Він має
-оцінювати швидкість об'єкта і повертати `Target`, зсунутий вперед на час затримки
-системи. Тоді камера наводитиметься туди, де об'єкт буде, а не туди, де його бачили.
-Якщо об'єкт на кількох кадрах не знайдено, предиктор може продовжувати вести його за
-прогнозом.
+**Новий предиктор.** Нащадок `Predictor` у `tracker/prediction/` з
+`@PREDICTORS.register("назва", mode="pred_ang", filter="мій_фільтр", title=..., tip=...)`.
+Пара `mode`/`filter` — те, що обирають `--mode` і `--filter`. Він має оцінювати швидкість
+об'єкта і повертати `Target`, зсунутий вперед на час затримки системи (`ctx.horizon_s`).
+Тоді камера наводитиметься туди, де об'єкт буде, а не туди, де його бачили. Якщо об'єкт
+на кількох кадрах не знайдено, предиктор може продовжувати вести його за прогнозом. Для
+логування — атрибути `omega` і `phi_pred`.
+
+**Новий селектор цілі.** Нащадок `TargetSelector` у `tracker/selection/` з
+`@SELECTORS.register("назва", ...)`. Події (`self._event(type, details)`) потрапляють у
+`events.csv` прогону.
 
 > **Увага.** Положення об'єкта в пікселях змінюється і тоді, коли повертається сама
 > камера. Предиктор, який рахує швидкість у пікселях кадру, прийме рух камери за рух

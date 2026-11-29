@@ -1,32 +1,16 @@
 """Регулятор pan-tilt: положення цілі в кадрі -> кути сервоприводів."""
 
-import math
 import time
 from typing import Optional
 
 from .. import clock, config
+from ..geometry import pan_scale  # noqa: F401 -- реекспорт: раніше функція була тут
 from ..models import Target
 from .driver import ServoDriver
 
 
 def clamp(value, lo, hi):
     return max(lo, min(hi, value))
-
-
-def pan_scale(tilt):
-    """Скільки градусів pan треба на 1° зсуву цілі в кадрі по горизонталі, зі знаком.
-
-    Поворот pan на Δ зсуває картинку на Δ·cos(нахилу), де нахил -- кут
-    камери від горизонту: tilt − TILT_LEVEL_DEG. Біля зеніту pan майже не
-    зсуває картинку, а за зенітом (камера дивиться назад «догори ногами»)
-    зсуває її у протилежний бік. Тому зміщення в кадрі ділиться на
-    cos(нахилу); |cos| обмежено знизу PAN_TILT_COS_MIN (біля зеніту --
-    сингулярність).
-    """
-    c = math.cos(math.radians(tilt - config.TILT_LEVEL_DEG))
-    if abs(c) < config.PAN_TILT_COS_MIN:
-        c = math.copysign(config.PAN_TILT_COS_MIN, c)
-    return 1.0 / c
 
 
 def apply_deadzone(err, deadzone):

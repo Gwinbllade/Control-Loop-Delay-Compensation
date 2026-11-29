@@ -1,4 +1,10 @@
-from .base import Detector, pick_primary
-from .red_blob import RedBlobDetector
+"""Детектори: кадр -> List[Detection]. Реєстр DETECTORS заповнюється автоматично
+з усіх модулів пакета (tracker.registry)."""
 
-__all__ = ["Detector", "pick_primary", "RedBlobDetector"]
+from .base import DETECTORS, Detector, pick_primary
+
+DETECTORS.discover(__name__, __path__)
+
+from .red_blob import RedBlobDetector  # noqa: E402
+
+__all__ = ["DETECTORS", "Detector", "pick_primary", "RedBlobDetector"]

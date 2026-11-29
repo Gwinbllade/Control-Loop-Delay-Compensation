@@ -9,7 +9,7 @@ from collections import deque
 from statistics import median
 
 from .. import config
-from ..control.controller import pan_scale
+from ..geometry import pixel_to_angles
 
 
 class TrackingRecorder:
@@ -42,10 +42,6 @@ class TrackingRecorder:
 
     def frame_dropped(self, t):
         self.log.event("frame_drop", "кадр не прочитано", t)
-
-    def _frame_center(self):
-        w, h = self._frame_size or (config.FRAME_WIDTH, config.FRAME_HEIGHT)
-        return w / 2, h / 2
 
     def record(self, times, detections, detection, target, predictor, controller):
         """times: t_cap, t_det_start, t_det_end, t_est_end (clock.now())."""
@@ -102,13 +98,12 @@ class TrackingRecorder:
         alpha = beta = None
         if detection is not None:
             u, v = detection.center
-            cx, cy = self._frame_center()
             tilt_now = theta[1] if theta is not None else controller.tilt
-            alpha = config.PAN_DIR * (u - cx) * config.DEG_PER_PX_X * pan_scale(tilt_now)
-            beta = config.TILT_DIR * (v - cy) * config.DEG_PER_PX_Y
+            alpha, beta = pixel_to_angles(u, v, tilt_now, self._frame_size)
+            track_id = detection.track_id if detection.track_id is not None else 1
             row.update(bbox_x=detection.x, bbox_y=detection.y, bbox_w=detection.w,
                        bbox_h=detection.h, conf=detection.confidence, u_px=u, v_px=v,
-                       alpha_deg=alpha, beta_deg=beta, track_id=1)
+                       alpha_deg=alpha, beta_deg=beta, track_id=track_id)
 
         if theta is not None:
             if alpha is not None:

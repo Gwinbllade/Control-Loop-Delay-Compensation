@@ -1,8 +1,10 @@
 from .. import config
 from ..models import Target
-from .base import Predictor
+from .base import PREDICTORS, Predictor
 
 
+@PREDICTORS.register("ema", mode="reactive", filter="ema", title="Без прогнозу (EMA)",
+                     tip="Реактивний режим: лише експоненційне згладжування центру рамки, без прогнозу.")
 class EmaPredictor(Predictor):
     """Без прогнозу: лише згладжує положення цілі (EMA).
 
@@ -16,7 +18,7 @@ class EmaPredictor(Predictor):
         self._y = None
         self._missed = 0
 
-    def update(self, detection, timestamp):
+    def update(self, detection, timestamp, ctx=None):
         if detection is None:
             self._missed += 1
             if self._missed > self._max_missed:

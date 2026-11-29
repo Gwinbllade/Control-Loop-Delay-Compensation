@@ -6,8 +6,8 @@
 Кожен прогін -- окремий процес main.py з --duration і --no-display у
 runs/<серія>/<сценарій>_<режим>_h<горизонт>_<фільтр>_rNN. Вже завершені
 прогони (є runtime.json) пропускаються, тож серію можна перервати й
-продовжити. Нереалізовані в main.py режими і фільтри пропускаються з
-попередженням. Після серії: python analyze.py all runs/<серія> --tau <τ>.
+продовжити. Пари (режим, фільтр), для яких немає предиктора в
+tracker.prediction.PREDICTORS, пропускаються з попередженням. Після серії: python analyze.py all runs/<серія> --tau <τ>.
 """
 
 import argparse
@@ -16,12 +16,14 @@ import shlex
 import subprocess
 import sys
 
-from main import IMPLEMENTED_FILTERS, IMPLEMENTED_MODES
+from tracker.prediction import implemented_filters, predictor_for
 
 SCENARIOS = ["C1", "C2", "C3", "C4", "C5"]
 MODES = ["reactive", "pred_img", "pred_ang"]
 HORIZON_FACTORS = [0.0, 0.5, 1.0, 1.5]  # частки τ для pred_ang
-FILTERS = ["ema", "ab", "kalman"]  # для pred_ang з горизонтом τ
+# Для pred_ang з горизонтом τ: фільтри з ТЗ плюс усі інші, зареєстровані для pred_ang
+# (власні методи з tracker/prediction/ потрапляють у матрицю автоматично).
+FILTERS = list(dict.fromkeys(["ema", "ab", "kalman"] + implemented_filters("pred_ang")))
 # C1: ступені ω по 5 с -- тривалість задає, до якої ω дійде сценарій.
 DURATIONS = {"C1": 90.0, "C2": 60.0, "C3": 60.0, "C4": 60.0, "C5": 60.0}
 LONG_RUN = {"scenario": "C2", "mode": "pred_ang", "duration": 30 * 60.0}
@@ -66,7 +68,7 @@ def main(argv=None):
     runs = plan(args.tau, args.repeats, args.scenarios, not args.no_long)
     todo, skipped = [], {}
     for r in runs:
-        if r["mode"] not in IMPLEMENTED_MODES or r["filter"] not in IMPLEMENTED_FILTERS:
+        if predictor_for(r["mode"], r["filter"]) is None:
             key = f"{r['mode']}/{r['filter']}"
             skipped[key] = skipped.get(key, 0) + 1
             continue
@@ -74,7 +76,7 @@ def main(argv=None):
             r["duration"] = args.duration
         todo.append(r)
     for key, n in skipped.items():
-        print(f"Пропущено {n} прогонів {key}: ще не реалізовано в main.py.")
+        print(f"Пропущено {n} прогонів {key}: такого предиктора ще немає (tracker/prediction).")
     total_s = sum(r["duration"] + 8 for r in todo)  # + старт, home, закриття
     print(f"До виконання: {len(todo)} прогонів, ~{total_s / 3600:.1f} год. Серія: {series_dir}")
 

@@ -2,8 +2,9 @@
 
 Запуск: python gui.py
 
-Ліва панель -- джерело кадрів (реальна камера / симуляція), драйвер серво
-(Serial -- справжні серво, HIL / віртуальні), параметри симуляції, Старт/Стоп.
+Ліва панель -- джерело кадрів (реальна камера / симуляція), серво (Arduino),
+компоненти конвеєра (детектор, вибір цілі, прогноз -- списки з реєстрів
+tracker/registry.py), параметри симуляції, Старт/Стоп.
 Головне поле -- оглядова 3D-сцена з вільної камери (ЛКМ -- орбіта, колесо --
 зум, ПКМ -- зсув), вставка "Кадр камери" -- кадр трекера з накладками.
 
@@ -24,7 +25,10 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QVBoxLayout, QWidget)
 
 from tracker import clock, config
+from tracker.detection import DETECTORS
 from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
+from tracker.prediction import PREDICTORS
+from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
@@ -167,11 +171,14 @@ class PipelineWorker(QObject):
             self.pipeline = build_pipeline(self.opts, log=self.status.emit)
             if self.log_dir:
                 o = self.opts
+                meta = PREDICTORS.meta(o.predictor)
                 cfg = run_config(self.pipeline, source=o.source, driver=o.driver,
+                                 mode=meta.get("mode", "reactive"), horizon_s=o.horizon_s,
+                                 filter_name=meta.get("filter", "ema"),
                                  scenario=o.scenario if o.source == "sim" else None,
                                  sim_params=o.sim_params if o.source == "sim" else None, port=o.port,
                                  camera_index=o.camera_index if o.source == "camera" else None,
-                                 note="gui")
+                                 note="gui", opts=o)
                 self.logger = start_run_logging(self.pipeline, self.log_dir, cfg)
             if not self._stop.is_set():
                 self.status.emit("Камера їде в домашню позицію…")
@@ -198,7 +205,8 @@ class PipelineWorker(QObject):
         truth = state["truth"]
         payload = dict(state)
         payload["overlay"] = draw_overlay(state["frame"], state["detection"], state["target"],
-                                          state["pan"], state["tilt"], state["measured"])
+                                          state["pan"], state["tilt"], state["measured"],
+                                          state["detections"])
         payload["scene"] = p.camera.scene_state() if hasattr(p.camera, "scene_state") else None
         # Кут камери для оглядової сцени: виміряний на момент, який показує кадр
         # (у симуляції -- t_display), інакше зараз.
@@ -551,6 +559,8 @@ class MainWindow(QMainWindow):
         f.addRow(self.ch_log)
         v.addWidget(g)
 
+        v.addWidget(self._build_pipeline_group())
+
         g = QGroupBox("Параметри симуляції")
         self.sim_group = g
         f = QFormLayout(g)
@@ -646,6 +656,63 @@ class MainWindow(QMainWindow):
         return scroll
 
     @staticmethod
+    def _registry_combo(registry, default, **where):
+        """Список компонентів з реєстру: текст -- meta title, дані -- ім'я, підказка -- meta tip."""
+        cb = QComboBox()
+        for name in registry.names(**where):
+            meta = registry.meta(name)
+            cb.addItem(meta["title"], name)
+            cb.setItemData(cb.count() - 1, meta.get("tip", ""), Qt.ItemDataRole.ToolTipRole)
+        i = cb.findData(default)
+        cb.setCurrentIndex(max(i, 0))
+
+        def sync_tip(_=None):
+            name = cb.currentData()
+            cb.setToolTip(registry.meta(name).get("tip", "") if name else "")
+        cb.currentIndexChanged.connect(sync_tip)
+        sync_tip()
+        return cb
+
+    def _build_pipeline_group(self):
+        """Детектор, вибір цілі, прогноз руху і горизонт -- з реєстрів (нові з'являються самі)."""
+        g = QGroupBox("Конвеєр")
+        g.setToolTip("Компоненти обробки кадру. Списки заповнюються з реєстрів (tracker/registry.py): "
+                     "новий детектор, селектор чи предиктор з'являється тут без змін у GUI.")
+        self.pipe_group = g
+        f = QFormLayout(g)
+        f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.cb_detector = self._registry_combo(DETECTORS, "red_blob")
+        f.addRow("Детектор", self.cb_detector)
+        self.cb_selector = self._registry_combo(SELECTORS, "primary")
+        f.addRow("Вибір цілі", self.cb_selector)
+        self.cb_predictor = self._registry_combo(PREDICTORS, "ema")
+        f.addRow("Прогноз руху", self.cb_predictor)
+        self.sp_horizon = QSpinBox()
+        self.sp_horizon.setRange(0, 1000)
+        self.sp_horizon.setSingleStep(10)
+        self.sp_horizon.setSuffix(" мс")
+        self.sp_horizon.setValue(250)
+        self.sp_horizon.setToolTip("Горизонт прогнозу: на скільки вперед предиктор зсуває ціль, щоб "
+                                   "компенсувати затримку контуру (≈ τ_Σ з analyze.py latency).\n"
+                                   "Для режиму без прогнозу не використовується.")
+        f.addRow("Горизонт", self.sp_horizon)
+        self.lb_pipe_warn = QLabel()
+        self.lb_pipe_warn.setObjectName("status")
+        self.lb_pipe_warn.setWordWrap(True)
+        f.addRow(self.lb_pipe_warn)
+        for w in (self.cb_detector, self.cb_selector, self.cb_predictor):
+            w.currentIndexChanged.connect(self._on_options_changed)
+        return g
+
+    def pipeline_warning(self):
+        """Попередження про несумісний вибір (детектор лише для реальної камери в симуляції)."""
+        meta = DETECTORS.meta(self.cb_detector.currentData())
+        if self.rb_sim.isChecked() and not meta.get("sim_ok", True):
+            return (f"⚠ «{meta['title']}» працює лише з реальною камерою: у віртуальній сцені "
+                    "таких об'єктів немає, камера стоятиме.")
+        return ""
+
+    @staticmethod
     def _dspin(lo, hi, value, step, suffix, tip):
         s = QDoubleSpinBox()
         s.setMinimumWidth(96)
@@ -684,6 +751,12 @@ class MainWindow(QMainWindow):
         self.ch_calibrate.setEnabled(not running)
         self.ch_log.setEnabled(not running)
         self.sim_group.setEnabled(not running and sim)
+        self.pipe_group.setEnabled(not running)
+        warn = self.pipeline_warning()
+        self.lb_pipe_warn.setText(warn)
+        self.lb_pipe_warn.setVisible(bool(warn))
+        self.sp_horizon.setEnabled(not running and
+                                   PREDICTORS.meta(self.cb_predictor.currentData()).get("mode") != "reactive")
         self.bt_start.setEnabled(not running)
         self.bt_stop.setEnabled(running)
         w, h = self.cb_res.currentData()
@@ -701,7 +774,8 @@ class MainWindow(QMainWindow):
             src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
         else:
             src = f"Реальна камера #{self.sp_camera.value()}"
-        return f"{src} · серво {self.cb_port.currentText().strip() or '—'}"
+        return (f"{src} · {self.cb_detector.currentText()} · {self.cb_predictor.currentText()} · "
+                f"серво {self.cb_port.currentText().strip() or '—'}")
 
     # ---- старт / стоп ----
     def start(self):
@@ -714,7 +788,11 @@ class MainWindow(QMainWindow):
                                port=self.cb_port.currentText().strip() or None,
                                camera_index=self.sp_camera.value(),
                                calibrate=self.ch_calibrate.isChecked(),
-                               scenario=self.cb_scenario.currentData(), sim_params=self.sim_params())
+                               scenario=self.cb_scenario.currentData(), sim_params=self.sim_params(),
+                               detector=self.cb_detector.currentData(),
+                               selector=self.cb_selector.currentData(),
+                               predictor=self.cb_predictor.currentData(),
+                               horizon_s=self.sp_horizon.value() / 1000.0)
         self.overview.set_target_size(self.sp_size.value())
         self._payload = None
         self._run_t0 = None

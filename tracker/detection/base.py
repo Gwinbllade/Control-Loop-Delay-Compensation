@@ -2,12 +2,20 @@ from abc import ABC, abstractmethod
 from typing import List, Optional
 
 from ..models import Detection
+from ..registry import Registry
+
+# Реєстр детекторів: новий детектор -- новий файл у tracker/detection/ з
+# декоратором @DETECTORS.register("назва", title=..., tip=..., sim_ok=...).
+DETECTORS = Registry("детектор")
 
 
 class Detector(ABC):
-    """Інтерфейс детектора: кадр -> список знайдених об'єктів.
+    """Інтерфейс детектора: кадр -> список УСІХ знайдених об'єктів.
 
-    Щоб додати YOLO, створіть клас-нащадок з методом detect().
+    Один об'єкт обирає селектор цілі (tracker.selection), тому детектор
+    не відкидає «зайві» об'єкти. Важкі залежності (torch тощо) імпортуйте
+    в конструкторі, а не на рівні модуля: інакше без них не запуститься
+    нічого (реєстр лише попередить, але детектора не буде в списку).
     """
 
     @abstractmethod
