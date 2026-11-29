@@ -24,8 +24,9 @@ TRUTH_FIELDS = [
     "t_display", "scen_frame", "x_screen_px", "y_screen_px",
     "phi_ref_p", "phi_ref_t", "visible",
     "segment", "x_world", "y_world", "z_world",
-    # Відволікачі (SimParams.distractors, до 3): проєкція центру, px; порожньо -- не видно.
-    "d1_x_px", "d1_y_px", "d2_x_px", "d2_y_px", "d3_x_px", "d3_y_px",
+    # Відволікачі (SimParams.distractors, до 8 = trajectory.MAX_DISTRACTORS): проєкція
+    # центру, px; порожньо -- не видно або відволікачів менше.
+    *(f"d{i}_{axis}_px" for i in range(1, 9) for axis in ("x", "y")),
 ]
 
 # events.csv

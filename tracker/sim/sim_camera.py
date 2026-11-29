@@ -11,6 +11,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from typing import Optional
 
 import numpy as np
 
@@ -34,8 +35,10 @@ class SimParams:
     height_m: float = settings.DEFAULT_HEIGHT_M
     target_size_m: float = settings.DEFAULT_TARGET_SIZE_M
     latency_s: float = settings.DEFAULT_LATENCY_S
-    # Додаткові червоні дрони-відволікачі, 0..3 (trajectory.DISTRACTOR_SPECS) -- для селектора memory.
+    # Додаткові червоні дрони-відволікачі, 0..8 (trajectory.distractor_specs) -- для селектора memory.
     distractors: int = 0
+    # None -- фіксований набір (перші 3 -- DISTRACTOR_SPECS); число -- випадкова генерація з цим seed.
+    distractor_seed: Optional[int] = None
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -77,7 +80,8 @@ class SimCamera:
         self.renderer = Renderer(self.scene.ground)
         self.camera = PinholeCamera(p.width, p.height, p.hfov_deg, settings.pivot_position())
         self._drone = Mesh.merge(drone_mesh(p.target_size_m))
-        self.distractors = make_distractors(scenario, p.distractors, p.distance_m, p.speed_m_s, p.height_m)
+        self.distractors = make_distractors(scenario, p.distractors, p.distance_m, p.speed_m_s, p.height_m,
+                                            seed=p.distractor_seed)
         self._distractor_meshes = [
             Mesh.merge(drone_mesh(p.target_size_m * d.spec.scale, DISTRACTOR_COLORS[d.spec.shade]))
             for d in self.distractors]

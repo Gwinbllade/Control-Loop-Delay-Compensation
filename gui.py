@@ -12,13 +12,15 @@ tracker/registry.py), параметри симуляції, Старт/Стоп
 сигналом Qt, оглядова сцена перемальовується таймером (~30 кадр/с).
 """
 
+import inspect
+import random
 import sys
 import threading
 import traceback
 
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPushButton,
                                QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton,
@@ -32,7 +34,7 @@ from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
 from tracker.sim.scene import DISTRACTOR_COLORS
-from tracker.sim.trajectory import make_distractors
+from tracker.sim.trajectory import MAX_DISTRACTORS, distractor_specs, make_distractors
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
                                   OverviewRenderer, estimate_direction)
 
@@ -70,6 +72,8 @@ SCENARIO_TIPS = {
 MAX_SPEED_M_S = 30.0  # максимальна швидкість цілі в інтерфейсі, м/с
 RESOLUTIONS = [(640, 480), (800, 600), (1280, 720)]
 MAX_RENDER_WIDTH = 1400  # ширше -- рендеримо менше і масштабуємо
+PANEL_WIDTH = 350  # ширина лівої панелі (разом зі смугою прокрутки), px
+WINDOW_SIZE = (1440, 860)  # бажаний розмір вікна; на меншому екрані -- під доступну площу
 
 STYLE = """
 QWidget { background: #1c2027; color: #d6dbe3; font-size: 13px; }
@@ -129,6 +133,19 @@ def bgr_to_qimage(img):
 
 def qcolor_bgr(bgr):
     return QColor(int(bgr[2]), int(bgr[1]), int(bgr[0]))
+
+
+def compact_combo(cb, min_chars=8):
+    """Список не розтягує панель під найдовший пункт: сам віджет вужчий (текст
+    обрізається), а розкритий список -- на всю ширину пунктів."""
+    cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    cb.setMinimumContentsLength(min_chars)
+    cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    view = cb.view()
+    view.setTextElideMode(Qt.TextElideMode.ElideNone)
+    widest = max((view.fontMetrics().horizontalAdvance(cb.itemText(i)) for i in range(cb.count())), default=0)
+    view.setMinimumWidth(widest + 40)
+    return cb
 
 
 # ---------------------------------------------------------------- конвеєр у потоці
@@ -233,6 +250,7 @@ class InsetView(QWidget):
     """Кадр трекера в синій заокругленій рамці; клік -- збільшити/зменшити."""
 
     clicked = Signal()
+    CAPTION_H = 22  # висота вкладки-підпису над рамкою
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -258,7 +276,7 @@ class InsetView(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        cap_h = 22
+        cap_h = self.CAPTION_H
         frame_rect = QRectF(1.5, cap_h + 1.5, self.width() - 3, self.height() - cap_h - 3)
         path = QPainterPath()
         path.addRoundedRect(frame_rect, 10, 10)
@@ -279,7 +297,10 @@ class InsetView(QWidget):
         font.setBold(True)
         p.setFont(font)
         text = "Кадр камери" + ("  (клік — зменшити)" if self.enlarged else "")
-        tw = p.fontMetrics().horizontalAdvance(text) + 18
+        # Вкладка не ширша за рамку: на вузькій вставці текст обрізається.
+        max_tw = max(self.width() - 20, 30)
+        text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max_tw - 18)
+        tw = min(p.fontMetrics().horizontalAdvance(text) + 18, max_tw)
         tab = QRectF(10, 0, tw, cap_h + 4)
         tab_path = QPainterPath()
         tab_path.addRoundedRect(tab, 6, 6)
@@ -291,16 +312,25 @@ class InsetView(QWidget):
 
 # ---------------------------------------------------------------- оглядова сцена
 class SceneView(QWidget):
-    """Оглядова 3D-сцена: зображення рендерера + плашки, легенда, кнопки, вставка."""
+    """Оглядова 3D-сцена: зображення рендерера + плашки, легенда, кнопки, вставка.
+
+    Розкладка (layout_children) не дає накладкам перекриватися за будь-якого розміру:
+    кнопки -- ліворуч унизу; легенда -- праворуч унизу, а якщо поруч із кнопками не
+    вміщується -- над ними; вставка -- праворуч угорі, не нижче легенди і не ширша, ніж
+    дозволяє плашка зліва (PLAQUE_MIN_W); плашка переносить рядки по своїй ширині.
+    """
 
     view_changed = Signal()
 
     LEGEND = [(COLOR_TRUE, "Напрям на ціль"), (COLOR_AXIS, "Вісь камери (виміряний кут)"),
               (COLOR_CMD, "Уставка на MCU (команда)"), (COLOR_EST, "Оцінка фільтра")]
+    MARGIN = 12
+    PLAQUE_MIN_W = 220  # плашці «t = …» лишається щонайменше стільки ліворуч від вставки
+    INSET_MIN_H = 70  # менша вставка не показується
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(640, 420)
+        self.setMinimumSize(480, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.orbit = OrbitCamera("back")
         self._image = None
@@ -308,6 +338,8 @@ class SceneView(QWidget):
         self.mode_text = "Очікування"
         self.extra_text = ""
         self._drag = None
+        self._legend_rect = QRectF()
+        self._plaque_max_w = 0
         self.inset = InsetView(self)
         self.inset.clicked.connect(self._toggle_inset)
         self._buttons = []
@@ -349,20 +381,52 @@ class SceneView(QWidget):
         self.view_changed.emit()
 
     def layout_children(self):
+        m = self.MARGIN
         w, h = self.width(), self.height()
-        frac = 0.62 if self.inset.enlarged else 0.33
-        iw = int(w * frac)
-        ih = int(iw * self.inset.aspect()) + 22
-        if ih > h - 70:
-            ih = h - 70
-            iw = int((ih - 22) / self.inset.aspect())
-        self.inset.setGeometry(w - iw - 12, 12, iw, ih)
-        x = 12
+        # Кнопки вигляду -- ліворуч унизу.
+        x, bh = m, 0
         for b in self._buttons:
-            b.adjustSize()
-            bw = max(b.sizeHint().width(), 36)
-            b.setGeometry(x, h - b.sizeHint().height() - 12, bw, b.sizeHint().height())
+            hint = b.sizeHint()
+            bw = max(hint.width(), 36)
+            b.setGeometry(x, h - hint.height() - m, bw, hint.height())
             x += bw + 6
+            bh = max(bh, hint.height())
+        buttons_right, buttons_top = x - 6, h - bh - m
+        # Легенда -- праворуч унизу; якщо налазить на кнопки -- над ними.
+        lw, lh = self._legend_size()
+        top = h - lh - m
+        if w - lw - m < buttons_right + m:
+            top = buttons_top - 6 - lh
+        self._legend_rect = QRectF(w - lw - m, top, lw, lh)
+        # Вставка -- праворуч угорі, між верхом і легендою, ліворуч лишається місце плашці.
+        cap = InsetView.CAPTION_H
+        aspect = self.inset.aspect()
+        frac = 0.62 if self.inset.enlarged else 0.33
+        iw = min(w * frac, w - self.PLAQUE_MIN_W - 3 * m)
+        ih = iw * aspect + cap
+        max_ih = top - 2 * m
+        if ih > max_ih:
+            ih = max_ih
+            iw = (ih - cap) / aspect
+        if ih >= self.INSET_MIN_H and iw >= 2 * cap:
+            self.inset.setGeometry(int(w - iw - m), m, int(iw), int(ih))
+            self.inset.show()
+            self._plaque_max_w = self.inset.x() - 2 * m
+        else:
+            self.inset.hide()
+            self._plaque_max_w = w - 2 * m
+        self.update()
+
+    def _legend_fonts(self):
+        font = QFont(self.font())
+        font.setPointSizeF(9.5)
+        fm = QFontMetricsF(font)
+        return font, fm, fm.height() + 4
+
+    def _legend_size(self):
+        _, fm, row_h = self._legend_fonts()
+        tw = max(fm.horizontalAdvance(t) for _, t in self.LEGEND)
+        return tw + 64, row_h * len(self.LEGEND) + 14
 
     # ---- миша: ЛКМ -- орбіта, ПКМ -- зсув, колесо -- зум ----
     def mousePressEvent(self, event):
@@ -416,48 +480,35 @@ class SceneView(QWidget):
         lines = [(big, self.time_text, QColor("white")), (small, self.mode_text, QColor("#cfd8e6"))]
         if self.extra_text:
             lines.append((small, self.extra_text, QColor("#9fb0c6")))
-        width = max(_Metrics.width(p, f, t) for f, t, _ in lines) + 28
-        height = sum(_Metrics.height(p, f) for f, _, _ in lines) + 18
-        rect = QRectF(12, 12, width, height)
+        pad_x, pad_y = 14, 9
+        # Ширина -- за найдовшим рядком, але не більше місця ліворуч від вставки;
+        # довші рядки переносяться по словах.
+        text_w = max(QFontMetricsF(f).horizontalAdvance(t) for f, t, _ in lines) + 2
+        text_w = max(min(text_w, self._plaque_max_w - 2 * pad_x), 60)
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop) | int(Qt.TextFlag.TextWordWrap)
+        boxes = [QFontMetricsF(f).boundingRect(QRectF(0, 0, text_w, 10000), flags, t).height()
+                 for f, t, _ in lines]
+        rect = QRectF(self.MARGIN, self.MARGIN, text_w + 2 * pad_x, sum(boxes) + 2 * pad_y)
         self._panel(p, rect)
-        y = rect.top() + 9
-        for font, text, color in lines:
+        y = rect.top() + pad_y
+        for (font, text, color), bh in zip(lines, boxes):
             p.setFont(font)
             p.setPen(color)
-            fh = _Metrics.height(p, font)
-            p.drawText(QRectF(rect.left() + 14, y, width, fh), Qt.AlignmentFlag.AlignVCenter, text)
-            y += fh
+            p.drawText(QRectF(rect.left() + pad_x, y, text_w, bh), flags, text)
+            y += bh
 
     def _draw_legend(self, p):
-        font = QFont(self.font())
-        font.setPointSizeF(9.5)
+        font, _, row_h = self._legend_fonts()
         p.setFont(font)
-        fh = _Metrics.height(p, font) + 4
-        tw = max(_Metrics.width(p, font, t) for _, t in self.LEGEND)
-        w, h = tw + 64, fh * len(self.LEGEND) + 14
-        rect = QRectF(self.width() - w - 12, self.height() - h - 12, w, h)
+        rect = self._legend_rect
         self._panel(p, rect)
         y = rect.top() + 7
         for color, text in self.LEGEND:
             p.setPen(QPen(qcolor_bgr(color), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(rect.left() + 14, y + fh / 2), QPointF(rect.left() + 42, y + fh / 2))
+            p.drawLine(QPointF(rect.left() + 14, y + row_h / 2), QPointF(rect.left() + 42, y + row_h / 2))
             p.setPen(QColor("#e3e8ef"))
-            p.drawText(QRectF(rect.left() + 52, y, tw + 8, fh), Qt.AlignmentFlag.AlignVCenter, text)
-            y += fh
-
-
-class _Metrics:
-    """Розміри тексту заданим шрифтом (QPainter перемикає шрифт)."""
-
-    @staticmethod
-    def width(p, font, text):
-        p.setFont(font)
-        return p.fontMetrics().horizontalAdvance(text)
-
-    @staticmethod
-    def height(p, font):
-        p.setFont(font)
-        return p.fontMetrics().height()
+            p.drawText(QRectF(rect.left() + 52, y, rect.width() - 56, row_h), Qt.AlignmentFlag.AlignVCenter, text)
+            y += row_h
 
 
 # ---------------------------------------------------------------- головне вікно
@@ -465,7 +516,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(TITLE)
-        self.resize(1440, 860)
+        self.resize(*WINDOW_SIZE)
         self.worker = None
         self._payload = None
         self._dirty = True
@@ -485,6 +536,7 @@ class MainWindow(QMainWindow):
         right.setSpacing(6)
         title = QLabel(TITLE)
         title.setObjectName("title")
+        title.setWordWrap(True)  # на вузькому вікні -- у два рядки, а не розпирає ширину
         right.addWidget(title)
         self.view = SceneView()
         self.view.view_changed.connect(self._mark_dirty)
@@ -505,6 +557,31 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(33)
+
+    def show_fitted(self):
+        """Показати вікно в межах доступної площі екрана (без панелі задач).
+
+        Бажаний розмір WINDOW_SIZE на ноутбуці (1366×768, або 1920×1080 з масштабом
+        150 % -- 1280×720 логічних) більший за екран, і низ вікна з кнопками сцени й
+        підписом опинявся б за краєм. Якщо екран менший за мінімальний розмір вікна --
+        розгорнути на весь екран (ліва панель і так прокручується).
+        """
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            self.show()
+            return
+        avail = screen.availableGeometry()
+        self._fit_panel_width()
+        min_hint = self.minimumSizeHint()
+        if avail.width() < min_hint.width() + 40 or avail.height() < min_hint.height() + 60:
+            self.showMaximized()
+            return
+        # Рамка й заголовок вікна ОС не входять у resize -- запас ~40 px по висоті.
+        w = min(WINDOW_SIZE[0], avail.width() - 20)
+        h = min(WINDOW_SIZE[1], avail.height() - 50)
+        self.resize(w, h)
+        self.move(avail.x() + (avail.width() - w) // 2, avail.y() + max(0, (avail.height() - h - 40) // 2))
+        self.show()
 
     # ---- ліва панель ----
     def _build_panel(self):
@@ -537,9 +614,8 @@ class MainWindow(QMainWindow):
         g.setToolTip("Завжди справжні серво: Arduino з pan_tilt_control.ino по Serial.")
         f = QFormLayout(g)
         row = QHBoxLayout()
-        self.cb_port = QComboBox()
+        self.cb_port = compact_combo(QComboBox())
         self.cb_port.setEditable(True)
-        self.cb_port.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cb_port.setToolTip("Serial-порт Arduino (COM3 тощо). Можна вписати вручну. "
                                 "Закрийте Serial Monitor в Arduino IDE — інакше порт зайнятий.")
         self.bt_ports = QToolButton()
@@ -554,10 +630,11 @@ class MainWindow(QMainWindow):
                                      "збережеться в EEPROM. Потрібно один раз і після зміни меж "
                                      "або перестановки кронштейна.")
         f.addRow(self.ch_calibrate)
-        self.ch_log = QCheckBox("Записувати прогін у runs/ (CSV, docs/METRICS.md)")
+        self.ch_log = QCheckBox("Записувати прогін у runs/")
         self.ch_log.setChecked(True)
-        self.ch_log.setToolTip("Записати прогін у runs/<дата>_<сценарій>_reactive/: frames/servo/truth/"
-                               "events/cmds.csv і config.json.\nМетрики: python analyze.py run <папка> --plot")
+        self.ch_log.setToolTip("Записати прогін у runs/<дата>_<сценарій>_<режим>/: frames/servo/truth/"
+                               "events/cmds.csv і config.json (опис — docs/METRICS.md).\n"
+                               "Метрики: python analyze.py run <папка> --plot")
         f.addRow(self.ch_log)
         v.addWidget(g)
 
@@ -581,6 +658,8 @@ class MainWindow(QMainWindow):
         self.cb_scenario.currentIndexChanged.connect(
             lambda _: self.cb_scenario.setToolTip(SCENARIO_TIPS[self.cb_scenario.currentData()]))
         self.cb_scenario.setToolTip(SCENARIO_TIPS[self.cb_scenario.currentData()])
+        compact_combo(self.cb_res)
+        compact_combo(self.cb_scenario)
         f.addRow("Сценарій", self.cb_scenario)
         self.sp_speed = self._dspin(0.2, MAX_SPEED_M_S, settings.DEFAULT_SPEED_M_S, 0.5, " м/с",
                                     f"Середня лінійна швидкість цілі вздовж траєкторії, 0.2–{MAX_SPEED_M_S:.0f} м/с.\n"
@@ -625,16 +704,35 @@ class MainWindow(QMainWindow):
                                    "(50 мс); інше значення перевіряє вплив помилки цієї оцінки.")
         f.addRow("Латентність камери", self.sp_latency)
         self.sp_distractors = QSpinBox()
-        self.sp_distractors.setRange(0, 3)
-        self.sp_distractors.setToolTip("Додаткові червоні дрони-відволікачі (0–3) на траєкторіях, що "
-                                       "перетинають шлях цілі або йдуть слідом.\nЗ'являються через 1.5, "
-                                       "2.5, 3.5 с — після захоплення цілі. Перевірка вибору цілі "
-                                       "«Пам'ять про об'єкт» (docs/MEMORY.md).")
+        self.sp_distractors.setRange(0, MAX_DISTRACTORS)
         f.addRow("Відволікачі", self.sp_distractors)
-        for w in (self.cb_res, self.cb_scenario):
+        self.cb_dist_mode = compact_combo(QComboBox())
+        self.cb_dist_mode.addItem("Фіксована", None)
+        self.cb_dist_mode.addItem("Випадкова (seed)", "random")
+        self.cb_dist_mode.setToolTip(
+            "Фіксована — перші 3 відволікачі як в експериментах docs/MEMORY.md (назустріч, слідом, "
+            "назустріч ближче), решта — однакові щоразу.\nВипадкова — усі згенеровано з seed: різні "
+            "поведінки (назустріч, слідом/попереду, зависає біля шляху цілі, власний шлях), розміри, "
+            "відтінки червоного; частина блимає. Той самий seed — та сама сцена.")
+        f.addRow("Розстановка", self.cb_dist_mode)
+        row = QHBoxLayout()
+        self.sp_dist_seed = QSpinBox()
+        self.sp_dist_seed.setRange(0, 99999)
+        self.sp_dist_seed.setValue(1)
+        self.sp_dist_seed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.sp_dist_seed.setToolTip("Seed випадкової розстановки відволікачів (пишеться в config.json "
+                                     "прогону — сцену можна відтворити: --distractor-seed).")
+        self.bt_dist_seed = QToolButton()
+        self.bt_dist_seed.setText("🎲")
+        self.bt_dist_seed.setToolTip("Новий випадковий seed")
+        self.bt_dist_seed.clicked.connect(lambda: self.sp_dist_seed.setValue(random.randrange(100000)))
+        row.addWidget(self.sp_dist_seed)
+        row.addWidget(self.bt_dist_seed)
+        f.addRow("Seed", row)
+        for w in (self.cb_res, self.cb_scenario, self.cb_dist_mode):
             w.currentIndexChanged.connect(self._on_options_changed)
         for w in (self.sp_speed, self.sp_distance, self.sp_height, self.sp_hfov, self.sp_size,
-                  self.sp_distractors):
+                  self.sp_distractors, self.sp_dist_seed):
             w.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
 
@@ -655,15 +753,44 @@ class MainWindow(QMainWindow):
         self.lb_status = QLabel("Готово до запуску")
         self.lb_status.setObjectName("status")
         self.lb_status.setWordWrap(True)
+        # Шлях прогону -- одне довге «слово»: без Ignored він розпирав би панель.
+        self.lb_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lb_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.lb_status)
         v.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setWidget(panel)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(350)
+        scroll.setFixedWidth(PANEL_WIDTH)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Смуга прокрутки завжди на місці: інакше при її появі ширина вмісту стрибає.
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # Горизонтально панель не прокручується ніколи. Інакше, якщо вміст хоч трохи
+        # ширший, QScrollArea при переході фокуса (Старт -> Стоп) підсуває до нього
+        # вміст убік, і панель «їде».
+        hbar = scroll.horizontalScrollBar()
+        hbar.valueChanged.connect(lambda v: v and hbar.setValue(0))
+        self.panel_scroll = scroll
         return scroll
+
+    def _fit_panel_width(self):
+        """Ширина лівої панелі -- не менше за мінімальну ширину вмісту.
+
+        Мінімум вмісту залежить від шрифту системи і масштабу (стилі застосовуються
+        під час показу), тому рахується в showEvent, а не під час створення.
+        """
+        scroll = self.panel_scroll
+        panel = scroll.widget()
+        panel.ensurePolished()
+        panel.layout().activate()
+        need = (panel.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width()
+                + 2 * scroll.frameWidth())
+        scroll.setFixedWidth(max(PANEL_WIDTH, need))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_panel_width()
 
     @staticmethod
     def _registry_combo(registry, default, **where):
@@ -673,6 +800,7 @@ class MainWindow(QMainWindow):
             meta = registry.meta(name)
             cb.addItem(meta["title"], name)
             cb.setItemData(cb.count() - 1, meta.get("tip", ""), Qt.ItemDataRole.ToolTipRole)
+        compact_combo(cb)
         i = cb.findData(default)
         cb.setCurrentIndex(max(i, 0))
 
@@ -743,6 +871,7 @@ class MainWindow(QMainWindow):
         except Exception:
             ports = []
         self.cb_port.addItems(ports)
+        compact_combo(self.cb_port)  # ширина розкритого списку -- під нові пункти
         if current:
             self.cb_port.setCurrentText(current)
 
@@ -772,21 +901,43 @@ class MainWindow(QMainWindow):
         w, h = self.cb_res.currentData()
         self.lb_vfov.setText(f"VFOV = {settings.vfov_from_hfov(self.sp_hfov.value(), w, h):.1f}° "
                              f"— з пропорції кадру {w}×{h}")
+        n = self.sp_distractors.value()
+        self.cb_dist_mode.setEnabled(n > 0)
+        self.sp_dist_seed.setEnabled(n > 0 and self.distractor_seed() is not None)
+        self.bt_dist_seed.setEnabled(self.sp_dist_seed.isEnabled())
+        self.sp_distractors.setToolTip(self._distractors_tip())
+
+    def distractor_seed(self):
+        """None -- фіксована розстановка відволікачів, інакше seed випадкової."""
+        return self.sp_dist_seed.value() if self.cb_dist_mode.currentData() == "random" else None
+
+    def _distractors_tip(self):
+        head = (f"Додаткові червоні дрони-відволікачі (0–{MAX_DISTRACTORS}). З'являються по черзі з 1.5 с — "
+                "після захоплення цілі.\nПеревірка вибору цілі «Пам'ять про об'єкт» (docs/MEMORY.md).")
+        specs = distractor_specs(self.sp_distractors.value(), self.distractor_seed(),
+                                 self.cb_scenario.currentData())
+        if not specs:
+            return head
+        return head + "\n\nПоточні:\n" + "\n".join(f"{i}. {s.describe()}" for i, s in enumerate(specs, 1))
 
     def sim_params(self):
         w, h = self.cb_res.currentData()
         return SimParams(width=w, height=h, hfov_deg=self.sp_hfov.value(), distance_m=self.sp_distance.value(),
                          speed_m_s=self.sp_speed.value(), height_m=self.sp_height.value(),
                          target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0,
-                         distractors=self.sp_distractors.value())
+                         distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed())
 
     def mode_text(self):
         if self.rb_sim.isChecked():
             src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
+            n = self.sp_distractors.value()
+            if n:
+                seed = self.distractor_seed()
+                src += f" · відволікачів {n}" + (f" (seed {seed})" if seed is not None else "")
         else:
             src = f"Реальна камера #{self.sp_camera.value()}"
-        return (f"{src} · {self.cb_detector.currentText()} · {self.cb_predictor.currentText()} · "
-                f"серво {self.cb_port.currentText().strip() or '—'}")
+        return (f"{src} · {self.cb_detector.currentText()} · {self.cb_selector.currentText()} · "
+                f"{self.cb_predictor.currentText()} · серво {self.cb_port.currentText().strip() or '—'}")
 
     # ---- старт / стоп ----
     def start(self):
@@ -911,7 +1062,7 @@ class MainWindow(QMainWindow):
                 {"pos": np.array(d.sample(d.spec.appear_s, 0).pos), "scale": d.spec.scale,
                  "color": DISTRACTOR_COLORS[d.spec.shade], "visible": True}
                 for d in make_distractors(self.cb_scenario.currentData(), p.distractors, p.distance_m,
-                                          p.speed_m_s, p.height_m)]
+                                          p.speed_m_s, p.height_m, seed=p.distractor_seed)]
             self.overview.set_target_size(p.target_size_m)
         return state
 
@@ -928,7 +1079,7 @@ def main():
     app.setPalette(pal)
     app.setStyleSheet(STYLE)
     win = MainWindow()
-    win.show()
+    win.show_fitted()
     return app.exec()
 
 

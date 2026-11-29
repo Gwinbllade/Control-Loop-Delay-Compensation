@@ -73,7 +73,7 @@ const int TILT_MAX = 180;
 // ---- Домашня позиція (при ввімкненні і по команді "C") ----
 // Має бути всередині меж і збігатися з HOME_PAN / HOME_TILT у tracker/config.py.
 const int HOME_PAN  = 90;
-const int HOME_TILT = 15;  // найнижче дозволене положення (TILT_MIN), далі лише вгору
+const int HOME_TILT = 150; // камера прямо вперед на горизонт (TILT_MAX; 90 -- зеніт)
 
 // ---- Плавність руху ----
 const int STEP_DELAY_MS = 4;   // трекінг: пауза між мікрокроками, 4мс ~ 250 град/с

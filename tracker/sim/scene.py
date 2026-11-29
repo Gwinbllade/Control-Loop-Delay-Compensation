@@ -27,9 +27,11 @@ TREE_COLORS = [(60, 120, 50), (70, 135, 60), (55, 110, 48)]
 TRUNK_COLOR = (50, 80, 110)  # коричневий: H = 15 (OpenCV), поза діапазоном 0–10
 POLE_COLOR = (170, 200, 215)  # бежевий
 TARGET_RED = (40, 40, 220)
-# Корпуси відволікачів (trajectory.DISTRACTOR_SPECS.shade). Обидва в RED_HSV_RANGES:
-# red -- як у цілі (H = 0), crimson -- BGR (70, 25, 200): H ≈ 172, S ≈ 223.
-DISTRACTOR_COLORS = {"red": TARGET_RED, "crimson": (70, 25, 200)}
+# Корпуси відволікачів (trajectory.DistractorSpec.shade). Усі в RED_HSV_RANGES, і після
+# затінення ×0.55 теж (V ≥ 88): red -- як у цілі (H = 0), crimson -- BGR (70, 25, 200):
+# H ≈ 172, S ≈ 223; scarlet -- (30, 60, 230): H ≈ 4; maroon -- темніший (40, 30, 165): H ≈ 178.
+DISTRACTOR_COLORS = {"red": TARGET_RED, "crimson": (70, 25, 200), "scarlet": (30, 60, 230),
+                     "maroon": (40, 30, 165)}
 PROP_WHITE = (245, 245, 245)
 ARM_GRAY = (70, 70, 70)
 RIG_DARK = (55, 52, 50)

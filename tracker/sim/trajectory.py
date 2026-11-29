@@ -17,7 +17,7 @@ segment -- мітка фази сценарію (для журналу/анал�
     complex -> "complex", C1 -> ω у °/с (число), C2 -> "harmonic",
     C3 -> "leg<i>" (номер прямого відрізка), C4 -> "move"/"stop",
     C5 -> "visible"/"hidden", sweep/overhead/dome -> назва, random -> "wp<i>".
-    Відволікачі (DistractorTrajectory, --distractors) -> "distractor".
+    Відволікачі (DistractorTrajectory, --distractors, --distractor-seed) -> "distractor".
 
 Траєкторії sweep, overhead, dome, random задано прямо в кутах серво
 (_ServoSpace) і проходять майже весь допустимий діапазон: pan 5–175°,
@@ -330,18 +330,24 @@ def make_trajectory(name, distance=settings.DEFAULT_DISTANCE_M, speed=settings.D
 # ---------------------------------------------------------------- відволікачі
 @dataclass(frozen=True)
 class DistractorSpec:
-    """Як із траєкторії основної цілі отримати траєкторію відволікача.
+    """Як із траєкторії основної цілі (або іншого сценарію) отримати траєкторію відволікача.
 
     mirror  -- дзеркально відносно площини x = 0 (азимут −yaw): відволікач
                рухається назустріч цілі й перетинає її шлях у кадрі;
     phase_s -- зсув у часі, с (від'ємний -- відстає, летить «слідом»);
+               для hover -- момент базової траєкторії, у точці якого він зависає;
     dz      -- зсув висоти, м (щоб у 3D не зіткнулися);
     k_dist  -- множник горизонтальної відстані від установки (< 1 -- ближче, більший у кадрі);
     scale   -- розмір відносно цілі;
-    shade   -- колір корпусу (scene.DISTRACTOR_COLORS): "red" -- як у цілі,
-               "crimson" -- інший відтінок червоного (H ≈ 172, детектор його теж бачить);
+    shade   -- колір корпусу (scene.DISTRACTOR_COLORS): "red" -- як у цілі, "crimson",
+               "scarlet", "maroon" -- інші відтінки червоного (детектор їх теж бачить);
     appear_s -- з цього часу сценарію відволікач видно (до того -- у кадрі лише ціль,
-               її захоплення однозначне, як коли оператор вказує ціль першою).
+               її захоплення однозначне, як коли оператор вказує ціль першою);
+    base    -- сценарій базової траєкторії; None -- той самий, що в цілі;
+    hover   -- зависає (з легким погойдуванням) у точці базової траєкторії на момент
+               phase_s: ціль пролітає повз нерухомий схожий об'єкт;
+    on_s, off_s -- якщо on_s > 0, після появи on_s секунд його видно, off_s -- ні
+               (з'являється і зникає, як за перешкодою).
     """
 
     mirror: bool
@@ -351,9 +357,28 @@ class DistractorSpec:
     scale: float
     shade: str
     appear_s: float
+    base: str = None
+    hover: bool = False
+    on_s: float = 0.0
+    off_s: float = 0.0
+
+    def describe(self):
+        """Короткий опис поведінки українською (підказка GUI)."""
+        if self.hover:
+            what = "зависає біля шляху цілі"
+        elif self.base is not None:
+            what = f"власний шлях ({self.base})"
+        elif self.mirror:
+            what = "назустріч цілі"
+        else:
+            what = f"слідом за ціллю ({-self.phase_s:.1f} с)" if self.phase_s < 0 else \
+                f"попереду цілі ({self.phase_s:.1f} с)"
+        blink = f", блимає {self.on_s:.1f}/{self.off_s:.1f} с" if self.on_s > 0 else ""
+        return f"{what}, ×{self.scale:.2f}, {self.shade}, з {self.appear_s:.1f} с{blink}"
 
 
-# Порядок важливий: --distractors N бере перші N.
+# Фіксований набір (seed = None): --distractors N бере перші N. Порядок важливий --
+# на ньому зроблено експерименти docs/MEMORY.md, розділ 6.
 DISTRACTOR_SPECS = (
     # 1: назустріч, перетинає шлях цілі в кадрі, на 0.5 м вище і на 10 % далі, на 15 % більший.
     DistractorSpec(mirror=True, phase_s=0.0, dz=0.5, k_dist=1.1, scale=1.15, shade="red", appear_s=1.5),
@@ -362,17 +387,79 @@ DISTRACTOR_SPECS = (
     # 3: назустріч зі зсувом фази, ближче за ціль -- у кадрі помітно більший.
     DistractorSpec(mirror=True, phase_s=4.0, dz=-0.25, k_dist=0.85, scale=1.2, shade="red", appear_s=3.5),
 )
-MAX_DISTRACTORS = len(DISTRACTOR_SPECS)
+MAX_DISTRACTORS = 8  # межа GUI/CLI і колонок d<i>_* у truth.csv (runlog/fields.py)
+
+# Сценарії для відволікачів із власним шляхом -- з тієї самої «родини», що й ціль,
+# щоб відволікач літав у тій самій частині неба (спереду або по всьому куполу).
+_FRONT_FAMILY = ("complex", "C2", "C3", "C4")
+_DOME_FAMILY = ("sweep", "dome", "random")
+_KINDS = ("cross", "follow", "hover", "own")
+
+
+def random_distractor_specs(n, seed, scenario="complex"):
+    """n випадкових відволікачів (seed -- для відтворюваності).
+
+    Поведінки чергуються (порядок перемішано): cross -- назустріч цілі зі зсувом фази;
+    follow -- той самий шлях позаду або попереду на 1–3.5 с; hover -- зависає біля
+    точки шляху цілі, ціль пролітає поруч; own -- власний шлях іншого сценарію тієї
+    самої родини. Розмір ×0.8–1.25; колір -- половина точно як у цілі, решта інші
+    відтінки червоного; третина блимає. З'являються по черзі з 1.5 с, тож на першому
+    кадрі в полі зору лише ціль. Генерується завжди MAX_DISTRACTORS, повертаються перші
+    n: з тим самим seed більше відволікачів -- ті самі плюс нові.
+    """
+    rng = np.random.default_rng(seed)
+    family = _DOME_FAMILY if scenario in _DOME_FAMILY + ("overhead",) else _FRONT_FAMILY
+    own = [s for s in family if s != scenario] or list(family)
+    kinds = [_KINDS[i % len(_KINDS)] for i in range(MAX_DISTRACTORS)]
+    rng.shuffle(kinds)
+    specs = []
+    for i, kind in enumerate(kinds):
+        appear = 1.5 + 0.9 * i + float(rng.uniform(0.0, 0.6))
+        common = dict(dz=float(rng.uniform(-0.5, 0.6)), k_dist=float(rng.uniform(0.8, 1.2)),
+                      scale=float(rng.uniform(0.8, 1.25)),
+                      shade="red" if rng.random() < 0.5 else str(rng.choice(["crimson", "scarlet", "maroon"])))
+        if rng.random() < 1 / 3:
+            common.update(on_s=float(rng.uniform(2.0, 5.0)), off_s=float(rng.uniform(0.8, 2.5)))
+        if kind == "cross":
+            spec = DistractorSpec(mirror=True, phase_s=float(rng.uniform(-4.0, 4.0)), appear_s=appear, **common)
+        elif kind == "follow":
+            lag = float(rng.uniform(1.0, 3.5)) * (1 if rng.random() < 0.4 else -1)
+            # Слідом -- видно лише тоді, коли його точка шляху вже існує (t + phase ≥ 0).
+            spec = DistractorSpec(mirror=False, phase_s=lag, appear_s=max(appear, -lag + 0.5), **common)
+        elif kind == "hover":
+            # Близько до шляху цілі по висоті -- щоб вона пролітала впритул.
+            common["dz"] = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.25, 0.6))
+            spec = DistractorSpec(mirror=bool(rng.random() < 0.5), phase_s=float(rng.uniform(2.0, 15.0)),
+                                  hover=True, appear_s=appear, **common)
+        else:
+            spec = DistractorSpec(mirror=bool(rng.random() < 0.5), phase_s=float(rng.uniform(0.0, 10.0)),
+                                  base=str(rng.choice(own)), appear_s=appear, **common)
+        specs.append(spec)
+    return specs[:max(0, n)]
+
+
+def distractor_specs(n, seed=None, scenario="complex"):
+    """Специфікації n відволікачів (0..MAX_DISTRACTORS).
+
+    seed = None -- фіксований набір: перші 3 -- DISTRACTOR_SPECS, далі випадкові з
+    seed 0 (з індексом ≥ 3 вони з'являються з ≥ 4.2 с, тобто після фіксованих);
+    число -- усі випадкові з цим seed.
+    """
+    n = max(0, min(int(n), MAX_DISTRACTORS))
+    if seed is not None:
+        return random_distractor_specs(n, int(seed), scenario)
+    return list(DISTRACTOR_SPECS[:n]) + random_distractor_specs(n, 0, scenario)[len(DISTRACTOR_SPECS):]
 
 
 class DistractorTrajectory(Trajectory):
-    """Відволікач: траєкторія основного сценарію, перетворена за DistractorSpec.
+    """Відволікач: траєкторія основного (або іншого) сценарію, перетворена за DistractorSpec.
 
-    Базова траєкторія -- окремий екземпляр того самого сценарію (у C5 розклад
-    зникнень належить лише цілі: відволікач не зникає). segment = "distractor".
+    Базова траєкторія -- окремий екземпляр сценарію (у C5 розклад зникнень належить
+    лише цілі: відволікач не зникає, якщо сам не блимає). segment = "distractor".
     """
 
     name = "distractor"
+    MIN_Z_M = 1.0  # не нижче: дзеркало і зсув висоти не заводять під землю
 
     def __init__(self, base, spec):
         self.base = base
@@ -380,18 +467,26 @@ class DistractorTrajectory(Trajectory):
 
     def sample(self, t, frame=0):
         sp = self.spec
-        x, y, z = self.base.sample(t + sp.phase_s, 0).pos
+        if sp.hover:
+            x, y, z = self.base.sample(sp.phase_s, 0).pos
+            # Погойдування ~0.3 м: зависання, а не нерухома точка.
+            x += 0.3 * math.sin(0.9 * t + sp.phase_s)
+            z += 0.2 * math.sin(1.3 * t + 2.0 * sp.phase_s)
+        else:
+            x, y, z = self.base.sample(max(0.0, t + sp.phase_s), 0).pos
         if sp.mirror:
             x = -x
-        return TrajSample((x * sp.k_dist, y * sp.k_dist, z + sp.dz), t >= sp.appear_s, "distractor")
+        visible = t >= sp.appear_s
+        if visible and sp.on_s > 0:
+            visible = (t - sp.appear_s) % (sp.on_s + sp.off_s) < sp.on_s
+        return TrajSample((x * sp.k_dist, y * sp.k_dist, max(self.MIN_Z_M, z + sp.dz)), visible, "distractor")
 
 
 def make_distractors(name, n, distance=settings.DEFAULT_DISTANCE_M, speed=settings.DEFAULT_SPEED_M_S,
-                     height=settings.DEFAULT_HEIGHT_M):
-    """Перші n відволікачів (0..MAX_DISTRACTORS) для сценарію name."""
-    n = max(0, min(int(n), MAX_DISTRACTORS))
-    return [DistractorTrajectory(make_trajectory(name, distance, speed, height), spec)
-            for spec in DISTRACTOR_SPECS[:n]]
+                     height=settings.DEFAULT_HEIGHT_M, seed=None):
+    """n відволікачів (0..MAX_DISTRACTORS) для сценарію name; seed -- див. distractor_specs."""
+    return [DistractorTrajectory(make_trajectory(spec.base or name, distance, speed, height), spec)
+            for spec in distractor_specs(n, seed, name)]
 
 
 def _limits_excess(pan, tilt):
