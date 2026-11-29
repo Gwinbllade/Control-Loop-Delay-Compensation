@@ -1,9 +1,10 @@
-"""Завантаження готових ваг детекторів людей у models/ (і експорт YOLO в ONNX).
+"""Завантаження готових ваг детекторів людей і облич у models/ (і експорт YOLO в ONNX).
 
     python tools/get_models.py --list                 # що є в каталозі
     python tools/get_models.py                        # yolo11n.pt (+ yolo11n.onnx, якщо можна) і yolox_tiny.onnx
     python tools/get_models.py yolo26n --onnx         # ваги Ultralytics і експорт в ONNX
     python tools/get_models.py yolox_nano yolox_s     # готові ONNX Megvii (Apache-2.0), без torch
+    python tools/get_models.py yunet                  # детектор облич YuNet (OpenCV Zoo, MIT), ~0.2 МБ
 
 Ваги Ultralytics (yolo*.pt) завантажує сам пакет ultralytics; ONNX з них --
 експорт ultralytics (export format=onnx; пакети onnx/onnxslim ultralytics
@@ -24,7 +25,14 @@ AGPL = ("AGPL-3.0 (Ultralytics): код і ваги; для відкритого
         "але програма, що їх використовує й поширюється (або надається як мережевий сервіс), "
         "має бути відкрита під AGPL-3.0; для закритого/комерційного -- Enterprise License")
 APACHE = "Apache-2.0 (Megvii YOLOX): дозволяє будь-яке використання із збереженням повідомлення про авторство"
+MIT_YUNET = "MIT (OpenCV Zoo, YuNet, Shiqi Yu та ін.): дозволяє будь-яке використання із збереженням повідомлення"
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/{}.onnx"
+# Файли, що мають власну назву й адресу (не за шаблоном YOLOX).
+URLS = {
+    "yunet": ("face_detection_yunet_2023mar.onnx",
+              "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
+              "face_detection_yunet_2023mar.onnx"),
+}
 
 # назва -> (тип, ліцензія, опис)
 CATALOG = {
@@ -36,8 +44,10 @@ CATALOG = {
     "yolox_nano": ("url", APACHE, "YOLOX-Nano, COCO, вхід 416, mAP 25.8, 0.91 M"),
     "yolox_tiny": ("url", APACHE, "YOLOX-Tiny, COCO, вхід 416, mAP 32.8, 5.06 M"),
     "yolox_s": ("url", APACHE, "YOLOX-S, COCO, вхід 640, mAP 40.5, 9.0 M"),
+    "yunet": ("url", MIT_YUNET, "YuNet 2023mar -- обличчя (WIDER Face), 75 тис. параметрів, CPU ~2–10 мс; "
+                                "детектор yunet_face"),
 }
-DEFAULT = ["yolo11n", "yolox_tiny"]
+DEFAULT = ["yolo11n", "yolox_tiny", "yunet"]
 
 
 def _size(path):
@@ -68,22 +78,25 @@ def get_ultralytics(name, onnx, imgsz):
 
 
 def get_url(name):
-    target = MODELS_DIR / f"{name}.onnx"
+    fname, url = URLS.get(name, (f"{name}.onnx", YOLOX_URL.format(name)))
+    target = MODELS_DIR / fname
     if target.is_file():
         print(f"  {target} уже є ({_size(target)})")
         return True
-    url = YOLOX_URL.format(name)
     print(f"  {url}")
     tmp = target.with_suffix(".part")
     with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f)
+    if tmp.stat().st_size < 10_000 or tmp.read_bytes()[:40].startswith(b"version https://git-lfs"):
+        tmp.unlink()
+        raise RuntimeError("отримано вказівник Git LFS замість файлу моделі -- завантажте вручну: " + url)
     tmp.replace(target)
     print(f"  {target} ({_size(target)})")
     return True
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Завантаження готових моделей детекції людей у models/.")
+    ap = argparse.ArgumentParser(description="Завантаження готових моделей детекції людей і облич у models/.")
     ap.add_argument("names", nargs="*", help=f"моделі з каталогу (за замовч. {' '.join(DEFAULT)})")
     ap.add_argument("--onnx", action="store_true",
                     help="експортувати ваги Ultralytics ще й в ONNX (для cv2.dnn без torch); "
