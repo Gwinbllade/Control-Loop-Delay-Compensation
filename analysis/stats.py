@@ -123,11 +123,23 @@ def _verdict(ok, p):
     return "не підтверджено"
 
 
+def _main_filter(part):
+    """Фільтр розгортки горизонту pred_ang: той, що має найбільше різних горизонтів
+    (при рівності -- найбільше прогонів). Інші фільтри матриця має лише на h = τ,
+    тому змішувати їх з розгорткою в H1–H4 не можна."""
+    if part.empty:
+        return None
+    counts = part.groupby("filter")["horizon_s"].agg(["nunique", "size"])
+    return counts.sort_values(["nunique", "size"], ascending=False, kind="stable").index[0]
+
+
 def _best_horizon(df, scenario, tau):
-    """Горизонт pred_ang, найближчий до τ (для H1–H3, щоб не перебирати всі)."""
+    """Горизонт pred_ang, найближчий до τ (для H1–H3, щоб не перебирати всі);
+    фільтр -- фільтр розгортки горизонту (_main_filter)."""
     part = df[(df["scenario"] == scenario) & (df["mode"] == "pred_ang")]
     if part.empty:
         return None, None
+    part = part[part["filter"] == _main_filter(part)]
     combos = sorted({(h, f) for h, f in zip(part["horizon_s"], part["filter"])})
     if tau is None:
         return combos[0]
@@ -161,6 +173,8 @@ def hypotheses(results, omega_tables=None, tau=None):
         if h is None or not img:
             out.append({"id": "H2", "scenario": scenario, "verdict": "немає даних"})
             continue
+        same = [c for c in img if c[1] == f]  # pred_img з тим самим фільтром, якщо є
+        img = same or img
         res = {"id": "H2", "scenario": scenario}
         verdicts = []
         for metric in ("e_rms", "pred_err_rms"):
@@ -175,7 +189,7 @@ def hypotheses(results, omega_tables=None, tau=None):
         res["verdict"] = verdicts[0] if verdicts[0] == verdicts[1] else f"e_rms: {verdicts[0]}; pred_err: {verdicts[1]}"
         out.append(res)
     if omega_tables:
-        growth = omega_growth(omega_tables, tau)
+        growth = omega_growth(_c1_tables(df, omega_tables, tau), tau)
         if growth is not None:
             out.append({"id": "H2", "scenario": "C1 (ріст з ω)", **growth})
 
@@ -200,6 +214,7 @@ def hypotheses(results, omega_tables=None, tau=None):
     # H4: мінімум e_rms(horizon) біля τ.
     for scenario in sorted(df["scenario"].unique()):
         part = df[(df["scenario"] == scenario) & (df["mode"] == "pred_ang")]
+        part = part[part["filter"] == _main_filter(part)]
         curve = part.groupby("horizon_s")["e_rms"].mean().dropna()
         if len(curve) < 3 or tau is None:
             out.append({"id": "H4", "scenario": scenario, "verdict": "немає даних"
@@ -212,6 +227,22 @@ def hypotheses(results, omega_tables=None, tau=None):
                     "curve": {f"{k:g}": float(v) for k, v in curve.items()},
                     "verdict": "підтверджено" if ok else "не підтверджено"})
     return out
+
+
+def _c1_tables(df, omega_tables, tau):
+    """Таблиці ω лише тих прогонів pred_ang / pred_img, що порівнюються в H2
+    (pred_ang -- горизонт, найближчий до τ, фільтр розгортки; pred_img -- той самий фільтр)."""
+    c1 = df[df["scenario"].astype(str).str.upper() == "C1"]
+    if c1.empty or "run_id" not in c1:
+        return omega_tables
+    h, f = _best_horizon(df, c1["scenario"].iat[0], tau)
+    ang = c1[(c1["mode"] == "pred_ang") & (c1["horizon_s"] == h) & (c1["filter"] == f)]
+    img = c1[c1["mode"] == "pred_img"]
+    if (img["filter"] == f).any():
+        img = img[img["filter"] == f]
+    keep = set(ang["run_id"]) | set(img["run_id"])
+    return [t for t in omega_tables
+            if t["mode"].iat[0] not in ("pred_ang", "pred_img") or t["run_id"].iat[0] in keep]
 
 
 def omega_growth(omega_tables, tau=None):
