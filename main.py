@@ -28,6 +28,16 @@ def parse_resolution(text):
     return w, h
 
 
+def parse_horizon(text):
+    """Число секунд або "auto" (розв'язується в parse_args після --runs-dir)."""
+    if text.strip().lower() == "auto":
+        return "auto"
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("горизонт -- число секунд або auto")
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Супровід цілі pan-tilt камерою (реальною або віртуальною)")
     parser.add_argument("--source", choices=["sim", "camera"], default="sim",
@@ -73,7 +83,9 @@ def parse_args(argv=None):
 
     exp = parser.add_argument_group("експеримент і логування (docs/METRICS.md)")
     exp.add_argument("--mode", choices=MODES, default="reactive", help="Режим наведення")
-    exp.add_argument("--horizon", type=float, default=0.0, help="Горизонт прогнозу, с")
+    exp.add_argument("--horizon", type=parse_horizon, default=0.0,
+                     help="Горизонт прогнозу, с, або auto -- horizon_recommended_s з "
+                          "<runs-dir>/_latency/latency.json (analyze.py latency)")
     exp.add_argument("--filter", choices=FILTERS, default="ema", help="Фільтр оцінки стану")
     exp.add_argument("--filter-q", type=float, default=None,
                      help="Параметр q фільтра (передається предиктору як q=, якщо він його приймає)")
@@ -90,6 +102,13 @@ def parse_args(argv=None):
     exp.add_argument("--note", default="", help="Довільна примітка в config.json")
     args = parser.parse_args(argv)
 
+    if args.horizon == "auto":
+        from tracker.prediction.horizon import recommended_horizon
+        try:
+            args.horizon, path = recommended_horizon(args.runs_dir)
+        except (OSError, KeyError, ValueError) as exc:
+            parser.error(str(exc).strip("'\""))
+        print(f"Горизонт прогнозу з {path}: {args.horizon:.3f} с")
     if args.mode not in IMPLEMENTED_MODES:
         parser.error(f"режим {args.mode} ще не реалізовано (є: {', '.join(IMPLEMENTED_MODES)})")
     args.predictor = predictor_for(args.mode, args.filter)

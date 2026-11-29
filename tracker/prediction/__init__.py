@@ -6,6 +6,8 @@ from .base import PREDICTORS, Predictor
 PREDICTORS.discover(__name__, __path__)
 
 from .ema import EmaPredictor  # noqa: E402
+from .filters import FILTERS, StateFilter  # noqa: E402
+from .modes import FilteredPredictor, PredAngPredictor, PredImgPredictor, register_mode  # noqa: E402
 
 
 def predictor_for(mode, filter_name):
@@ -26,4 +28,5 @@ def implemented_filters(mode=None):
 
 
 __all__ = ["PREDICTORS", "Predictor", "EmaPredictor", "predictor_for", "implemented_modes",
-           "implemented_filters"]
+           "implemented_filters", "FILTERS", "StateFilter", "FilteredPredictor", "PredAngPredictor",
+           "PredImgPredictor", "register_mode"]
