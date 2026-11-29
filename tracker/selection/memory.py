@@ -193,6 +193,7 @@ class _Track:
     hits: int = 1
     misses: int = 0
     merged_since: Optional[float] = None  # з якого часу ціль у злитій рамці (None -- ні)
+    coexisted: bool = False  # (інші об'єкти) бачили на одному кадрі з ціллю -- точно не ціль
 
 
 @dataclass
@@ -229,7 +230,10 @@ class MemorySelector(TargetSelector):
         reid_confirm_frames -- строб;
         w_pos, w_size, w_app, size_ratio_max, app_max, reid_app_max -- вартість;
         hist_bins, hist_alpha, update_cost, max_candidates;
-        merge_ratio, merge_max_s -- злиття рамок (зіставлення без оновлення фільтра).
+        merge_ratio, merge_max_s -- злиття рамок (зіставлення без оновлення фільтра);
+        exclusion, others_max_misses -- принцип виключення: інші об'єкти теж ведуться
+                            фільтрами, і детекцію, яку краще пояснює інший об'єкт,
+                            бачений одночасно з ціллю, ціль не забирає.
 
     Атрибути для GUI/аналізу: state, track_id (номер захопленої цілі або
     None), phi і omega (оцінка положення і швидкості цілі, ° і °/с, або
@@ -249,7 +253,8 @@ class MemorySelector(TargetSelector):
                  reid_app_max=config.MEMORY_REID_APP_MAX, hist_bins=config.MEMORY_HIST_BINS,
                  hist_alpha=config.MEMORY_HIST_ALPHA, update_cost=config.MEMORY_UPDATE_COST,
                  max_candidates=config.MEMORY_MAX_CANDIDATES, merge_ratio=config.MEMORY_MERGE_RATIO,
-                 merge_max_s=config.MEMORY_MERGE_MAX_S):
+                 merge_max_s=config.MEMORY_MERGE_MAX_S, others_max_misses=config.MEMORY_OTHERS_MAX_MISSES,
+                 exclusion=config.MEMORY_EXCLUSION):
         if after_timeout not in AFTER_TIMEOUT:
             raise ValueError(f"after_timeout має бути одним з {AFTER_TIMEOUT}, а не {after_timeout!r}")
         self.confirm_frames = max(1, int(confirm_frames))
@@ -275,9 +280,11 @@ class MemorySelector(TargetSelector):
         self.max_candidates = max(1, int(max_candidates))
         self.merge_ratio = float(merge_ratio)
         self.merge_max_s = float(merge_max_s)
+        self.others_max_misses = max(0, int(others_max_misses))
+        self.exclusion = bool(exclusion)
         self._next_id = 0
         self.stats = {"locked": 0, "lost": 0, "reidentified": 0, "released": 0, "rejected_frames": 0,
-                      "merged_frames": 0}
+                      "merged_frames": 0, "excluded": 0}
         self._clear()
 
     # ---- стан ----
@@ -286,6 +293,7 @@ class MemorySelector(TargetSelector):
         self.track: Optional[_Track] = None
         self.track_id = None
         self._cands: List[_Track] = []
+        self._others: List[_Track] = []  # інші об'єкти після захоплення (принцип виключення)
         self._pending = None  # (φ, t, кадрів) -- кандидат на повторну ідентифікацію поза стробом
         self._timed_out = False
         self._rejecting = False
@@ -314,6 +322,8 @@ class MemorySelector(TargetSelector):
             chosen = self._locked(meas, frame, timestamp)
         else:
             chosen = self._lost(meas, frame, timestamp)
+        if self.track is not None and self.state in (LOCKED, LOST):
+            self._update_others(meas, chosen, frame, timestamp)
         self._check_rejected(detections, meas, chosen, timestamp)
         return chosen
 
@@ -343,6 +353,8 @@ class MemorySelector(TargetSelector):
         return out
 
     def _hist(self, frame, m):
+        if frame is None:  # інші об'єкти ведуться без гістограм
+            return m.hist
         if not m.hist_done:
             m.hist = appearance_hist(frame, m.det, self.hist_bins)
             m.hist_done = True
@@ -358,6 +370,8 @@ class MemorySelector(TargetSelector):
         a = self.hist_alpha
         tr.wh = np.exp((1 - a) * np.log(tr.wh) + a * np.log(m.wh))
         tr.size = math.sqrt(tr.wh[0] * tr.wh[1])
+        if frame is None:
+            return
         h = self._hist(frame, m)
         if h is not None:
             tr.hist = h if tr.hist is None else (1 - a) * tr.hist + a * h
@@ -437,6 +451,10 @@ class MemorySelector(TargetSelector):
     def _lock(self, c, t):
         self._next_id += 1
         self.track, self.track_id = c, self._next_id
+        # Решта кандидатів -- інші об'єкти, які бачили одночасно з ціллю.
+        self._others = [o for o in self._cands if o is not c]
+        for o in self._others:
+            o.coexisted = True
         self._cands = []
         self.state = LOCKED
         self.stats["locked"] += 1
@@ -457,7 +475,74 @@ class MemorySelector(TargetSelector):
             app_limit = self.reid_app_max
         out = [m for m in (self._gate(tr, m, x, P, radius, frame, app_limit, maha_gate=not lost) for m in meas)
                if m is not None]
+        if self.exclusion and out:
+            out = [m for m in out if not self._explained_by_other(m, tr, t)]
         return sorted(out, key=lambda m: m.cost)
+
+    def _explained_by_other(self, match, tr, t):
+        """Принцип виключення: детекцію краще пояснює інший об'єкт, бачений разом з ціллю.
+
+        Інший об'єкт, що спостерігався на одному кадрі з ціллю (coexisted), -- точно не
+        ціль. Якщо його прогноз пояснює детекцію краще (менша відстань Махаланобіса), ніж
+        прогноз цілі, детекція належить йому. Злиті рамки (перетин) не виключаються --
+        вони належать обом.
+        """
+        m = match.meas
+        if np.any(m.wh > tr.wh * self.merge_ratio):
+            return False
+        for o in self._others:
+            if not o.coexisted or o.hits < 2:
+                continue
+            x, P = o.kf.predicted(t)
+            nu, S, _ = o.kf.innovation(m.phi, x, P)
+            d2 = float(np.sum(nu ** 2 / S))
+            if d2 <= self.gate_chi2 and d2 < match.d2:
+                self.stats["excluded"] += 1
+                return True
+        return False
+
+    def _update_others(self, meas, chosen, frame, t):
+        """Супровід інших об'єктів (без гістограм): ті самі фільтри і строби, що й для кандидатів."""
+        target_seen = chosen is not None
+        rest = [m for m in meas if chosen is None or m.det is not self.track.det]
+        pairs = []
+        for oi, o in enumerate(self._others):
+            x, P = o.kf.predicted(t)
+            for mi, m in enumerate(rest):
+                match = self._gate(o, m, x, P, self.gate_min_deg, None, app_limit=math.inf)
+                if match is not None:
+                    pairs.append((match.d2, oi, mi))
+        pairs.sort()
+        matched, used = {}, set()
+        for _, oi, mi in pairs:
+            if oi not in matched and mi not in used:
+                matched[oi] = mi
+                used.add(mi)
+        others = []
+        for oi, o in enumerate(self._others):
+            if oi in matched:
+                m = rest[matched[oi]]
+                o.kf.update(m.phi, t)
+                o.hits += 1
+                o.misses = 0
+                o.det, o.t_last = m.det, t
+                o.coexisted = o.coexisted or target_seen
+                self._blend(o, m, None)
+                others.append(o)
+            else:
+                o.misses += 1
+                if o.misses <= self.others_max_misses:
+                    others.append(o)
+        # Нові інші об'єкти: лише поки ціль видно (інакше новий «інший» може бути самою ціллю).
+        if target_seen:
+            for mi in sorted((i for i in range(len(rest)) if i not in used), key=lambda i: rest[i].rank):
+                if len(others) >= self.max_candidates:
+                    break
+                m = rest[mi]
+                kf = _CVKalman(m.phi, t, self.meas_sigma_deg, self.accel_q, self.init_vel_sigma)
+                others.append(_Track(kf=kf, size=m.size, wh=m.wh.copy(), hist=None, label=m.det.label,
+                                     det=m.det, rank=m.rank, t_last=t, coexisted=True))
+        self._others = others
 
     def _locked(self, meas, frame, t):
         tr = self.track
@@ -528,6 +613,7 @@ class MemorySelector(TargetSelector):
             if self._pending[2] < self.reid_confirm_frames:
                 return None
         tr.kf.update(m.phi, t, damp_tau=self.vel_tau_s)
+        tr.merged_since = None
         tr.hits += 1
         tr.misses = 0
         tr.det, tr.rank, tr.t_last = m.det, m.rank, t
