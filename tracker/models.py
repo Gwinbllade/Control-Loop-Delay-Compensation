@@ -1,7 +1,7 @@
 """Структури даних, якими обмінюються компоненти системи."""
 
-from dataclasses import dataclass
-from typing import Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,10 @@ class Target:
     x, y -- точка в пікселях кадру, куди має дивитися камера
     (для прогнозуючого предиктора -- вже зміщена на час затримки).
     vx, vy -- оцінка швидкості в пікселях/с, якщо предиктор її рахує.
+    omega_p, omega_t -- кутова швидкість цілі, °/с у шкалі серво, для прямого
+             зв'язку (feedforward) у регуляторі; None -- прямого зв'язку немає.
+    ff_gain -- коефіцієнт прямого зв'язку, який просить предиктор; None --
+             config.FF_GAIN (за замовчуванням 0, тобто вимкнено).
     """
 
     x: float
@@ -40,6 +44,9 @@ class Target:
     timestamp: float
     vx: float = 0.0
     vy: float = 0.0
+    omega_p: Optional[float] = None
+    omega_t: Optional[float] = None
+    ff_gain: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,9 @@ class FrameContext:
     cmd   -- задані регулятором кути (pan, tilt) на момент перед цим кадром.
     frame_size -- (ширина, висота) кадру, px.
     horizon_s  -- горизонт прогнозу, с (--horizon).
+    theta_at   -- driver.angles_at: виміряні кути на довільний момент (історія
+                  ~FEEDBACK_HISTORY_S) або None; потрібна предикторам, що самі
+                  уточнюють момент зйомки (tracker/prediction/taimm).
     """
 
     t_cap: float
@@ -61,6 +71,8 @@ class FrameContext:
     theta: Optional[Tuple[float, float]] = None
     cmd: Optional[Tuple[float, float]] = None
     horizon_s: float = 0.0
+    theta_at: Optional[Callable[[float], Optional[Tuple[float, float]]]] = field(
+        default=None, repr=False, compare=False)
 
     @property
     def angles(self):

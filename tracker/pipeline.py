@@ -39,7 +39,8 @@ class TrackingPipeline:
         if self.driver is not None:
             theta = self.driver.angles_at(t_cap - config.CAMERA_DELAY_S)
         return FrameContext(t_cap=t_cap, frame_size=(frame.shape[1], frame.shape[0]), theta=theta,
-                            cmd=(self.controller.pan, self.controller.tilt), horizon_s=self.horizon_s)
+                            cmd=(self.controller.pan, self.controller.tilt), horizon_s=self.horizon_s,
+                            theta_at=getattr(self.driver, "angles_at", None))
 
     def step(self):
         """Обробляє один кадр. Повертає dict стану або None, якщо кадр не прочитано.
