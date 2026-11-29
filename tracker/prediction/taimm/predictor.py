@@ -81,6 +81,8 @@ class TaimmPredictor(Predictor):
                  sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
+        if align is None:  # parse_params перетворює рядок «none» на None
+            align = "none"
         if align not in ALIGN_MODES:
             raise ValueError(f"align має бути одним з {ALIGN_MODES}")
         self.ff = bool(ff)
