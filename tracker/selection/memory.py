@@ -190,6 +190,7 @@ class _Track:
     t_last: float
     hits: int = 1
     misses: int = 0
+    merged_since: Optional[float] = None  # з якого часу ціль у злитій рамці (None -- ні)
 
 
 @dataclass
@@ -225,7 +226,8 @@ class MemorySelector(TargetSelector):
         gate_chi2, gate_min_deg, reid_speed_deg_s, reid_gate_max_deg,
         reid_confirm_frames -- строб;
         w_pos, w_size, w_app, size_ratio_max, app_max, reid_app_max -- вартість;
-        hist_bins, hist_alpha, update_cost, max_candidates.
+        hist_bins, hist_alpha, update_cost, max_candidates;
+        merge_ratio, merge_max_s -- злиття рамок (зіставлення без оновлення фільтра).
 
     Атрибути для GUI/аналізу: state, track_id (номер захопленої цілі або
     None), phi і omega (оцінка положення і швидкості цілі, ° і °/с, або
@@ -244,7 +246,8 @@ class MemorySelector(TargetSelector):
                  size_ratio_max=config.MEMORY_SIZE_RATIO_MAX, app_max=config.MEMORY_APP_MAX,
                  reid_app_max=config.MEMORY_REID_APP_MAX, hist_bins=config.MEMORY_HIST_BINS,
                  hist_alpha=config.MEMORY_HIST_ALPHA, update_cost=config.MEMORY_UPDATE_COST,
-                 max_candidates=config.MEMORY_MAX_CANDIDATES):
+                 max_candidates=config.MEMORY_MAX_CANDIDATES, merge_ratio=config.MEMORY_MERGE_RATIO,
+                 merge_max_s=config.MEMORY_MERGE_MAX_S):
         if after_timeout not in AFTER_TIMEOUT:
             raise ValueError(f"after_timeout має бути одним з {AFTER_TIMEOUT}, а не {after_timeout!r}")
         self.confirm_frames = max(1, int(confirm_frames))
@@ -268,8 +271,11 @@ class MemorySelector(TargetSelector):
         self.hist_alpha = float(hist_alpha)
         self.update_cost = float(update_cost)
         self.max_candidates = max(1, int(max_candidates))
+        self.merge_ratio = float(merge_ratio)
+        self.merge_max_s = float(merge_max_s)
         self._next_id = 0
-        self.stats = {"locked": 0, "lost": 0, "reidentified": 0, "released": 0, "rejected_frames": 0}
+        self.stats = {"locked": 0, "lost": 0, "reidentified": 0, "released": 0, "rejected_frames": 0,
+                      "merged_frames": 0}
         self._clear()
 
     # ---- стан ----
@@ -450,10 +456,22 @@ class MemorySelector(TargetSelector):
         if found:
             best = found[0]
             m = best.meas
-            tr.kf.update(m.phi, t)
-            tr.hits += 1
             tr.misses = 0
             tr.det, tr.rank, tr.t_last = m.det, m.rank, t
+            if m.size > tr.size * self.merge_ratio:
+                # Рамка помітно більша за модель -- ціль злилася з сусідом (перетин).
+                # Центр злитої плями зміщений до сусіда: фільтр не оновлюємо, ведемо
+                # за прогнозом, доки об'єкти не розійдуться. Камера йде за плямою.
+                if tr.merged_since is None:
+                    tr.merged_since = t
+                if t - tr.merged_since <= self.merge_max_s:
+                    self.stats["merged_frames"] += 1
+                    return replace(m.det, track_id=self.track_id)
+                # Задовго для перетину -- ціль справді збільшилась (наблизилась).
+                tr.size = m.size
+            tr.merged_since = None
+            tr.kf.update(m.phi, t)
+            tr.hits += 1
             # Вигляд і розмір оновлюємо лише при однозначному зіставленні:
             # під час перетину (злиті рамки, сусід у стробі) модель не псуємо.
             if len(found) == 1 and best.cost <= self.update_cost:
