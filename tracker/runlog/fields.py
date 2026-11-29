@@ -32,6 +32,9 @@ TRUTH_FIELDS = [
     # Відволікачі (SimParams.distractors, до 8 = trajectory.MAX_DISTRACTORS): проєкція
     # центру, px; порожньо -- не видно або відволікачів менше.
     *(f"d{i}_{axis}_px" for i in range(1, 9) for axis in ("x", "y")),
+    # Час показаного кадру 360-відео від його початку, с (SimParams.video_path, docs/VIDEO360.md);
+    # порожньо -- програмна сцена.
+    "video_t",
 ]
 
 # events.csv

@@ -16,6 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Реалізовано також (29.11.2026): відкидання повторів кадрів реальної камери (`FrameDeduper` у `tracker/camera.py` — `cap.read()` віддавав той самий кадр 3–4 рази, 50–74 % кадрів; камера смикалась), шум виміру `box` росте зі швидкістю камери (`BOX_SIGMA_TAU_S`), попередження GUI про затримку камери < 100 мс (`docs/REAL_CAMERA.md`, розділ 5).
 - Реалізовано також (29.11.2026; основна задача роботи — компенсація затримки, тож методи мають працювати і на людині, і на обличчі): **вимірювальний фронтенд** `tracker/prediction/measure.py` (`TargetMeasure`, `HoldStage`, `docs/PEOPLE_MEASUREMENT.md`) у `FilteredPredictor` (усі `pred_img_*`/`pred_ang_*`), `EmaPredictor` і `TaimmPredictor`: для `label` person/face — точка наведення з урахуванням обрізаних країв і розміру, дисперсія вимірювання (r0 + r_rel·розмір)² + (σ_τ·θ̇)² через `r_scale`, вісь без інформації — `None` (фільтри EMA/α-β/Калман і `AxisImm` по ній лише прогнозують), утримання людини, що стоїть; онлайн-оцінка τ_cam у TA-IMM-FF — лише за необрізаними рамками. Для дрона (label None) поведінка та сама. Параметри `people=auto|on|off`, `hold`, `meas_r_rel`, `sigma_tau`. `BOX_AIM_FRAC_PERSON` = 0.5 (центр тіла, було 0.3). GUI більше не перемикає прогноз на `box`.
 - Реалізовано також (29.11.2026): **режим тесту GUI** (`gui_testmode.py`, кнопка «🧪 Тест…»): модальне вікно плану (`TestDialog`: сценарії, предиктори і горизонт, кількість відволікачів, розстановка і seed, селектор, списки швидкостей/відстаней/висот, тривалість, повтори) → серія прогонів (декартів добуток, `TestPlan.runs`) на штучних сценах зі справжніми серво у фоновому потоці (`SeriesWorker` на основі `PipelineWorker`, драйвер відкривається один раз — `build_pipeline(opts, driver=...)`) → `runs/test_<час>/<№>_<параметри>/`, `plan.json`, `summary.csv` (`run_metrics`) і вікно результатів (`ResultsDialog`: середнє за групою за будь-яким параметром, усі прогони, переглядач).
+- Реалізовано також (30.11.2026, гілка `feature/sim-video360`, у master не злито — рішення користувача): **360-відео в симуляції** (`tracker/sim/panorama.py`, `docs/VIDEO360.md`): equirectangular-панорама як фон віртуальної камери (`EquirectProjector` — `cv2.remap` за картою з `cv2.phase`, `EquirectVideo` — декодування у фоновому потоці, пропуск кадрів, коли не встигає, повтор), ціль — віртуальний дрон поверх відео (`video_target="drone"`) або об'єкт у самому відео (`"video"`, правда з CSV-розмітки `VideoTruth`: t/frame + lon/lat або пікселі панорами); `SimParams.video_*`, `--sim-video*`, група GUI «360-відео», `truth.csv` → `video_t`; тестове відео з відомою правдою — `tools/make_test360.py`. Перевірено з віртуальними серво на синтетичному відео; на справжніх 360-відео не запускалось.
 - Не перевірено на обладнанні: усі методи прогнозу і пам'ять перевірені лише в симуляції з віртуальними серво; детектор людей — на фото і на темному кадрі живої камери (людини перед камерою не було). Людина в симуляції не моделюється (рішення користувача).
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
@@ -42,6 +43,9 @@ python analyze.py camdelay runs/<прогони>   # затримка реаль
 python main.py --port COM3 --distractors 2 --selector memory   # симуляція з відволікачами
 python main.py --port COM3 --distractors 8 --distractor-seed 5 --selector memory   # 8 випадкових відволікачів
 python viewer.py [runs/серія]             # переглядач прогонів, порівняння, експорт
+python tools/make_test360.py              # тестове 360-відео + розмітка -> runs/_video360/
+python main.py --port COM3 --sim-video runs/_video360/test360.mp4 --sim-video-target video --sim-video-truth runs/_video360/test360_truth.csv   # ціль з 360-відео
+python main.py --port COM3 --sim-video панорама.mp4 --scenario C2   # дрон поверх 360-відео (docs/VIDEO360.md)
 # GUI «🧪 Тест…» -- серія прогонів на штучних сценах (сценарії × предиктори × відволікачі × швидкість × відстань × висота)
 python analyze.py export runs/<прогін|серія> [--out файл.xlsx]   # Excel для звіту
 python tools/get_models.py [--list] [імена] [--onnx]   # ваги детекторів у models/
@@ -72,6 +76,7 @@ viewer/     window.py                MainWindow: дерево, вкладки, �
             style.py                 тема Qt, кольори графіків DARK/LIGHT
 tools/      get_models.py            завантаження ваг детекторів у models/, експорт ONNX
             bench_detectors.py       заміри детекторів на фото
+            make_test360.py          синтетичне 360-відео (equirect) з червоною кулею + CSV розмітки
 models/                              ваги нейромереж (у .gitignore)
 analysis/   io.py                    load_run(), find_runs(), Run
             metrics.py               метрики прогону (run_metrics, frame_errors…)
@@ -92,6 +97,8 @@ docs/VIEWER.md                       переглядач прогонів і ф
 docs/BOX_PREDICTOR.md                предиктор box: причини «бігання» камери за людиною (аналіз live-прогонів), метод, перевірка
 docs/PEOPLE_MEASUREMENT.md           компенсація затримки на людині й обличчі: вимірювальний фронтенд, результати
 docs/REAL_CAMERA.md                  затримка реальної камери, глітчі потенціометрів, різка зміна світла: аналіз, виправлення, перевірка
+docs/SYSTEM_MODEL.md                 модель системи для діаграм: прецеденти, інтерфейси, потоки, контур, алгоритми предикторів, DFD, метрики
+docs/VIDEO360.md                     360-відео в симуляції: режими, формат, розмітка, джерела відео, перевірка
 docs/img/                            рисунки до документації
 tracker/
   __init__.py                        лише docstring з описом конвеєра
@@ -137,6 +144,7 @@ tracker/
               trajectory.py          траєкторії complex, C1–C5, make_trajectory(), reference_angles()
               virtual_driver.py      VirtualServoDriver — модель серво з потенціометрами
               sim_camera.py          SimCamera, SimParams — віртуальна камера замість USB
+              panorama.py            EquirectProjector, EquirectVideo, VideoTruth — 360-відео як фон / джерело цілі
               overview.py            OrbitCamera, OverviewRenderer — оглядова сцена для GUI
 pan_tilt_control/pan_tilt_control.ino        робочий скетч Arduino (C++)
 servo_sweep_test_dual/servo_sweep_test_dual.ino  тестовий скетч: качання серво в межах

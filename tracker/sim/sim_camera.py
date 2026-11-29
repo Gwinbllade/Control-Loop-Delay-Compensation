@@ -5,6 +5,12 @@
 кут без шуму вимірювання) або angles_at будь-якого драйвера, напр.
 SerialServoDriver з реальними серво (HIL). Якщо вимірювань немає --
 остання надіслана команда, а до першої команди -- домашня позиція.
+
+Фон -- або програмна 3D-сцена (Scene), або 360-відео (SimParams.video_path,
+tracker/sim/panorama.py, docs/VIDEO360.md): кадр трекера -- перспективна
+проєкція панорами на поточні кути. Ціль -- віртуальний дрон поверх фону
+(video_target="drone") або об'єкт у самому відео (video_target="video";
+правда -- з розмітки video_truth, без неї phi_ref порожній).
 """
 
 import threading
@@ -18,6 +24,7 @@ import numpy as np
 from .. import clock
 from . import settings
 from .render import Mesh, PinholeCamera, Renderer
+from .panorama import EquirectProjector, EquirectVideo, VideoTruth, lonlat_to_vector
 from .scene import DISTRACTOR_COLORS, Scene, drone_mesh
 from .trajectory import make_distractors, make_trajectory, reference_angles
 
@@ -39,6 +46,25 @@ class SimParams:
     distractors: int = 0
     # None -- фіксований набір (перші 3 -- DISTRACTOR_SPECS); число -- випадкова генерація з цим seed.
     distractor_seed: Optional[int] = None
+    # ---- 360-відео як фон (docs/VIDEO360.md); None -- програмна 3D-сцена ----
+    video_path: Optional[str] = None
+    # "drone" -- віртуальний дрон за сценарієм поверх відео (правда точна);
+    # "video" -- ціль -- об'єкт у самому відео (дрон не малюється, сценарій не діє).
+    video_target: str = "drone"
+    # Прив'язка відео до світу: «перед» відео (центр кадру equirect) дивиться на
+    # yaw = video_yaw_deg (додатний -- ліворуч); pitch/roll -- вирівнювання горизонту.
+    video_yaw_deg: float = 0.0
+    video_pitch_deg: float = 0.0
+    video_roll_deg: float = 0.0
+    video_start_s: float = 0.0  # з якої секунди відео починати
+    video_loop: bool = True
+    video_truth: Optional[str] = None  # CSV розмітки цілі (panorama.VideoTruth), для video_target="video"
+    video_max_width: Optional[int] = None  # зменшити панораму до цієї ширини, px
+
+    @property
+    def video_is_target(self):
+        """Ціль -- об'єкт у 360-відео (не віртуальний дрон)."""
+        return bool(self.video_path) and self.video_target == "video"
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -63,6 +89,7 @@ class SimCamera:
         segment     мітка фази сценарію (див. trajectory.py);
         x_world, y_world, z_world  положення центру цілі, м;
         cam_pan, cam_tilt          кути серво, з якими відрендерено кадр;
+        video_t     час показаного кадру 360-відео від його початку, с (None -- без відео);
         d<i>_x_px, d<i>_y_px       проєкція центру i-го відволікача (i = 1..distractors),
                                    None -- його не видно (ще не з'явився або поза кадром).
     """
@@ -77,8 +104,22 @@ class SimCamera:
         p = self.params
         self.trajectory = make_trajectory(scenario, p.distance_m, p.speed_m_s, p.height_m)
         self.scene = Scene()
-        self.renderer = Renderer(self.scene.ground)
         self.camera = PinholeCamera(p.width, p.height, p.hfov_deg, settings.pivot_position())
+        self.video = self.projector = self.truth = None
+        if p.video_path:
+            # Фон -- панорама: земля і декорації програмної сцени не малюються.
+            self.renderer = Renderer(None)
+            self.video = EquirectVideo(p.video_path, p.video_start_s, p.video_loop, p.video_max_width)
+            self.projector = EquirectProjector(p.width, p.height, p.hfov_deg, p.video_yaw_deg,
+                                               p.video_pitch_deg, p.video_roll_deg)
+            try:
+                if p.video_truth and p.video_is_target:
+                    self.truth = VideoTruth(p.video_truth, fps=self.video.fps, pano_size=self.video.src_size)
+            except BaseException:
+                self.video.close()
+                raise
+        else:
+            self.renderer = Renderer(self.scene.ground)
         self._drone = Mesh.merge(drone_mesh(p.target_size_m))
         self.distractors = make_distractors(scenario, p.distractors, p.distance_m, p.speed_m_s, p.height_m,
                                             seed=p.distractor_seed)
@@ -108,42 +149,52 @@ class SimCamera:
         if self._t0 is None:
             self._t0 = t_display  # сценарій починається з першого кадру
         t_scen = max(0.0, t_display - self._t0)
-        sample = self.trajectory.sample(t_scen, self.frame_index)
         pan, tilt = self._servo_angles(t_display)
         yaw, pitch = settings.map_servo_to_camera(pan, tilt)
         self.camera.set_pose(settings.pivot_position(), yaw, pitch)
+        start = clock.now()
+        video_t = background = None
+        if self.video is not None:
+            video_t, pano = self.video.frame_at(t_scen)
+            background = self.projector.render(pano, yaw, pitch)
 
-        meshes = [self.scene.static]
-        if sample.visible:
-            meshes.append(self._drone.transformed(offset=sample.pos))
+        if self.params.video_is_target:
+            pos, visible, segment = self._video_target(video_t)
+            meshes = []
+        else:
+            sample = self.trajectory.sample(t_scen, self.frame_index)
+            pos, visible, segment = sample.pos, sample.visible, sample.segment
+            meshes = [] if background is not None else [self.scene.static]
+            if visible:
+                meshes.append(self._drone.transformed(offset=pos))
         others = [d.sample(t_scen, self.frame_index) for d in self.distractors]
         for d, mesh in zip(others, self._distractor_meshes):
             if d.visible:
                 meshes.append(mesh.transformed(offset=d.pos))
-        start = clock.now()
-        frame = self.renderer.render(self.camera, meshes)
+        frame = self.renderer.render(self.camera, meshes, img=background)
         self.last_render_s = clock.now() - start
 
-        pos = sample.pos
-        xy = self._on_screen(pos)
-        ref_p, ref_t = reference_angles(pos)
+        xy = None if pos is None else self._on_screen(pos)
+        ref_p, ref_t = (None, None) if pos is None else reference_angles(pos)
         self.last_truth = {
             "t_display": t_display, "t_cap": t_cap, "scen_frame": self.frame_index,
             "x_screen_px": None if xy is None else xy[0], "y_screen_px": None if xy is None else xy[1],
-            "phi_ref_p": ref_p, "phi_ref_t": ref_t, "visible": int(sample.visible),
-            "segment": sample.segment, "x_world": pos[0], "y_world": pos[1], "z_world": pos[2],
-            "cam_pan": pan, "cam_tilt": tilt,
+            "phi_ref_p": ref_p, "phi_ref_t": ref_t, "visible": int(visible),
+            "segment": segment, "x_world": None if pos is None else pos[0],
+            "y_world": None if pos is None else pos[1], "z_world": None if pos is None else pos[2],
+            "cam_pan": pan, "cam_tilt": tilt, "video_t": video_t,
         }
         for i, d in enumerate(others, 1):
             dxy = self._on_screen(d.pos) if d.visible else None
             self.last_truth[f"d{i}_x_px"] = None if dxy is None else dxy[0]
             self.last_truth[f"d{i}_y_px"] = None if dxy is None else dxy[1]
         with self._lock:
-            self._trail.append((t_scen, *pos))
+            if pos is not None:
+                self._trail.append((t_scen, *pos))
             while self._trail and t_scen - self._trail[0][0] > self.TRAIL_S:
                 self._trail.popleft()
-            self._state = {"t_scen": t_scen, "target_pos": np.array(pos, float),
-                           "visible": sample.visible, "segment": sample.segment,
+            self._state = {"t_scen": t_scen, "target_pos": None if pos is None else np.array(pos, float),
+                           "visible": visible, "segment": segment, "video_t": video_t,
                            "cam_angles": (pan, tilt),
                            # Для оглядової сцени: положення, розмір відносно цілі, колір, видимість.
                            "distractors": [{"pos": np.array(d.pos, float), "scale": dt.spec.scale,
@@ -153,7 +204,25 @@ class SimCamera:
         return frame, t_cap
 
     def close(self):
-        pass
+        if self.video is not None:
+            self.video.close()
+
+    def _video_target(self, video_t):
+        """Ціль у 360-відео: (положення, видимість, фаза) за розміткою.
+
+        Відстані розмітка не дає: точка ставиться на сферу радіуса distance_m
+        навколо центру обертання -- для phi_ref важливий лише напрям, а для
+        оглядової сцени -- умовна відстань. Без розмітки -- (None, 1, "video"):
+        правди немає, видимість невідома (метрики похибки не рахуються).
+        """
+        if self.truth is None:
+            return None, True, "video"
+        lonlat = self.truth.at(video_t)
+        if lonlat is None:
+            return None, False, "hidden"
+        d = lonlat_to_vector(lonlat[0], lonlat[1], self.projector.vbasis)
+        pos = tuple(float(c) for c in np.asarray(settings.pivot_position()) + d * self.params.distance_m)
+        return pos, True, "video"
 
     def _on_screen(self, pos):
         """Проєкція точки на кадр трекера, px; None -- поза кадром або позаду камери."""

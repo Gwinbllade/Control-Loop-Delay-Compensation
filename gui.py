@@ -13,6 +13,7 @@ tracker/registry.py), параметри симуляції, Старт/Стоп
 """
 
 import inspect
+import os
 import random
 import sys
 import threading
@@ -22,7 +23,8 @@ import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
-                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QPushButton,
                                QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -758,6 +760,7 @@ class MainWindow(QMainWindow):
                   self.sp_distractors, self.sp_dist_seed):
             w.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
+        v.addWidget(self._build_video_group())
 
         row = QHBoxLayout()
         self.bt_start = QPushButton("▶  Старт")
@@ -802,6 +805,111 @@ class MainWindow(QMainWindow):
         hbar.valueChanged.connect(lambda v: v and hbar.setValue(0))
         self.panel_scroll = scroll
         return scroll
+
+    def _file_row(self, edit, title, filters):
+        """Рядок «поле шляху + …» для вибору файлу."""
+        row = QHBoxLayout()
+        edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        edit.setClearButtonEnabled(True)
+        bt = QToolButton()
+        bt.setText("…")
+        bt.setToolTip("Вибрати файл")
+
+        def pick():
+            start = os.path.dirname(edit.text()) if edit.text() else os.getcwd()
+            path, _ = QFileDialog.getOpenFileName(self, title, start, filters)
+            if path:
+                edit.setText(path)
+
+        bt.clicked.connect(pick)
+        edit.textChanged.connect(self._on_options_changed)
+        row.addWidget(edit, 1)
+        row.addWidget(bt)
+        return row, bt
+
+    def _build_video_group(self):
+        """Група «360-відео»: панорама як фон віртуальної камери (docs/VIDEO360.md)."""
+        g = QGroupBox("360-відео (замість 3D-сцени)")
+        self.video_group = g
+        f = QFormLayout(g)
+        f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.ed_video = QLineEdit()
+        self.ed_video.setPlaceholderText("порожньо — 3D-сцена")
+        self.ed_video.setToolTip("Відео 360° у форматі equirectangular (кадр 2:1), знято нерухомою камерою.\n"
+                                 "Кадр віртуальної камери — перспективна проєкція панорами на поточні кути "
+                                 "серво.\nEAC з YouTube спершу перетворити (docs/VIDEO360.md). "
+                                 "Тестове: python tools/make_test360.py")
+        row, self.bt_video = self._file_row(self.ed_video, "360-відео",
+                                            "Відео (*.mp4 *.mkv *.webm *.mov *.avi);;Усі файли (*)")
+        f.addRow("Файл", row)
+        self.cb_video_target = compact_combo(QComboBox())
+        self.cb_video_target.addItem("Віртуальний дрон", "drone")
+        self.cb_video_target.addItem("Об'єкт у відео", "video")
+        self.cb_video_target.setToolTip(
+            "Віртуальний дрон — летить за сценарієм поверх відео, правда точна (усі метрики).\n"
+            "Об'єкт у відео — ціль уже є у відео (людина, машина, птах…); сценарій і параметри дрона "
+            "не діють,\nдетектори людей і облич дозволені. Похибку наведення можна порахувати лише "
+            "з розміткою.")
+        self.cb_video_target.currentIndexChanged.connect(self._on_options_changed)
+        f.addRow("Ціль", self.cb_video_target)
+        self.sp_video_yaw = QDoubleSpinBox()
+        self.sp_video_yaw.setRange(-180.0, 180.0)
+        self.sp_video_yaw.setSingleStep(15.0)
+        self.sp_video_yaw.setDecimals(1)
+        self.sp_video_yaw.setSuffix("°")
+        self.sp_video_yaw.setWrapping(True)
+        self.sp_video_yaw.setToolTip("Куди дивиться «перед» відео (центр панорами): 0 — у домашній позиції "
+                                     "камера бачить центр відео;\nдодатний — «перед» відео ліворуч. "
+                                     "Нахил і завал горизонту — лише з командного рядка "
+                                     "(--sim-video-pitch/--sim-video-roll).")
+        f.addRow("Поворот відео", self.sp_video_yaw)
+        self.ed_video_truth = QLineEdit()
+        self.ed_video_truth.setPlaceholderText("необов'язково")
+        self.ed_video_truth.setToolTip("CSV розмітки цілі у відео (для «Об'єкт у відео»): стовпці t або frame, "
+                                       "lon_deg/lat_deg або u_px/v_px,\nнеобов'язково visible. З нею в прогоні "
+                                       "є phi_ref і рахуються похибки наведення (docs/VIDEO360.md).")
+        row, self.bt_video_truth = self._file_row(self.ed_video_truth, "Розмітка цілі",
+                                                  "CSV (*.csv);;Усі файли (*)")
+        f.addRow("Розмітка", row)
+        self.lb_video_info = QLabel()
+        self.lb_video_info.setObjectName("status")
+        self.lb_video_info.setWordWrap(True)
+        self.lb_video_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        f.addRow(self.lb_video_info)
+        return g
+
+    def video_path(self):
+        return self.ed_video.text().strip() or None
+
+    def video_is_target(self):
+        return self.video_path() is not None and self.cb_video_target.currentData() == "video"
+
+    def _video_info(self):
+        """Короткий опис файлу відео під полем (розмір, частота) або помилка; кешується за шляхом."""
+        path = self.video_path()
+        if path is None:
+            return ""
+        cache = getattr(self, "_video_info_cache", None)
+        if cache is not None and cache[0] == path:
+            return cache[1]
+        import cv2
+        if not os.path.isfile(path):
+            text = "⚠ Файл не знайдено"
+        else:
+            cap = cv2.VideoCapture(path)
+            if not cap.isOpened():
+                text = "⚠ OpenCV не відкриває цей файл"
+            else:
+                w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                fps = cap.get(cv2.CAP_PROP_FPS) or 0
+                n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+                text = f"{w}×{h}, {fps:.0f} кадр/с" + (f", {n / fps:.0f} с" if fps and n else "")
+                if h and abs(w / h - 2.0) > 0.05:
+                    text += " — ⚠ не 2:1, можливо не equirectangular"
+                cap.release()
+        self._video_info_cache = (path, text)
+        return text
 
     def _fit_panel_width(self):
         """Ширина лівої панелі -- не менше за мінімальну ширину вмісту.
@@ -925,7 +1033,9 @@ class MainWindow(QMainWindow):
             return (f"⚠ Затримка камери {self.sp_cam_delay.value()} мс замала: реальна — 120–220 мс "
                     f"(analyze.py camdelay). З меншою камера розгойдується і губить людину; "
                     f"рекомендовано {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс.")
-        if self.rb_sim.isChecked() and not meta.get("sim_ok", True):
+        if self.rb_sim.isChecked() and self.video_path() is not None and not os.path.isfile(self.video_path()):
+            return "⚠ Файл 360-відео не знайдено."
+        if self.rb_sim.isChecked() and not self.video_is_target() and not meta.get("sim_ok", True):
             return (f"⚠ «{meta['title']}» працює лише з реальною камерою: у віртуальній сцені "
                     "таких об'єктів немає, камера стоятиме.")
         return ""
@@ -971,6 +1081,17 @@ class MainWindow(QMainWindow):
         self.ch_calibrate.setEnabled(not running)
         self.ch_log.setEnabled(not running)
         self.sim_group.setEnabled(not running and sim)
+        self.video_group.setEnabled(not running and sim)
+        has_video = self.video_path() is not None
+        for w in (self.cb_video_target, self.sp_video_yaw):
+            w.setEnabled(has_video)
+        self.ed_video_truth.setEnabled(self.video_is_target())
+        self.bt_video_truth.setEnabled(self.video_is_target())
+        self.lb_video_info.setText(self._video_info())
+        self.lb_video_info.setVisible(has_video)
+        # Ціль з відео рухається сама: сценарій і параметри дрона не діють.
+        for w in (self.cb_scenario, self.sp_speed, self.sp_height, self.sp_size):
+            w.setEnabled(not self.video_is_target())
         self.pipe_group.setEnabled(not running)
         warn = self.pipeline_warning()
         self.lb_pipe_warn.setText(warn)
@@ -1013,13 +1134,22 @@ class MainWindow(QMainWindow):
         return SimParams(width=w, height=h, hfov_deg=self.sp_hfov.value(), distance_m=self.sp_distance.value(),
                          speed_m_s=self.sp_speed.value(), height_m=self.sp_height.value(),
                          target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0,
-                         distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed())
+                         distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed(),
+                         video_path=self.video_path(), video_target=self.cb_video_target.currentData(),
+                         video_yaw_deg=self.sp_video_yaw.value(),
+                         video_truth=(self.ed_video_truth.text().strip() or None) if self.video_is_target()
+                         else None)
 
     def mode_text(self):
         if self.worker is not None and getattr(self.worker, "current_text", None):
             return self.worker.current_text  # режим тесту: поточний прогін серії
         if self.rb_sim.isChecked():
-            src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
+            if self.video_is_target():
+                src = f"360-відео {os.path.basename(self.video_path())} · ціль у відео"
+            else:
+                src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
+                if self.video_path():
+                    src += f" · фон 360 {os.path.basename(self.video_path())}"
             n = self.sp_distractors.value()
             if n:
                 seed = self.distractor_seed()
@@ -1211,7 +1341,7 @@ class MainWindow(QMainWindow):
         w, h = self.cb_res.currentData()
         state = {"cmd": settings.SIM_HOME, "meas": settings.SIM_HOME, "hfov": self.sp_hfov.value(),
                  "aspect": h / w}
-        if self.rb_sim.isChecked():
+        if self.rb_sim.isChecked() and not self.video_is_target():
             p = self.sim_params()
             traj = make_trajectory(self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m)
             state["target_pos"] = np.array(traj.sample(0.0, 0).pos)
