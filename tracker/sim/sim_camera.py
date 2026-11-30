@@ -57,7 +57,9 @@ class SimParams:
     video_pitch_deg: float = 0.0
     video_roll_deg: float = 0.0
     video_start_s: float = 0.0  # з якої секунди відео починати
-    video_loop: bool = True
+    # Що в кінці відео: "restart" -- з початку, "pingpong" -- туди-назад (кожен другий повтор
+    # у зворотному напрямку), "off" -- лишається останній кадр (True/False -- як restart/off).
+    video_loop: str = "restart"
     video_truth: Optional[str] = None  # CSV розмітки цілі (panorama.VideoTruth), для video_target="video"
     video_max_width: Optional[int] = None  # зменшити панораму до цієї ширини, px
 
@@ -109,7 +111,8 @@ class SimCamera:
         if p.video_path:
             # Фон -- панорама: земля і декорації програмної сцени не малюються.
             self.renderer = Renderer(None)
-            self.video = EquirectVideo(p.video_path, p.video_start_s, p.video_loop, p.video_max_width)
+            self.video = EquirectVideo(p.video_path, p.video_start_s, p.video_loop, p.video_max_width,
+                                       cache_mb=settings.VIDEO_CACHE_MB)
             self.projector = EquirectProjector(p.width, p.height, p.hfov_deg, p.video_yaw_deg,
                                                p.video_pitch_deg, p.video_roll_deg)
             try:

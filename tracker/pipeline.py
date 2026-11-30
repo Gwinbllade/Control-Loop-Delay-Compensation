@@ -199,6 +199,14 @@ def _log_video(camera, params, log):
         + (f", розмітка {camera.truth.path}" if camera.truth is not None else "")
         + (" (без розмітки -- метрики похибки не рахуються)" if params.video_is_target
            and camera.truth is None else "") + ".")
+    if v.crop is not None:
+        log(f"360-відео: чорні смуги обрізано -- панорама {w}×{h} з кадру {v.file_size[0]}×{v.file_size[1]}.")
+    if v.loop == "pingpong":
+        need = v.cache_need_mb()
+        if need > v.cache_mb:
+            log(f"Увага: для повтору «туди-назад» потрібно ~{need / 1024:.1f} ГБ пам'яті під кадри, а кеш "
+                f"{v.cache_mb / 1024:.1f} ГБ -- частина зворотного ходу декодуватиметься з перемотуванням "
+                "і йтиме ривками. Зменште «Ширину панорами» (--sim-video-max-width) або вкоротіть відео.")
     pano_w = min(w, params.video_max_width) if params.video_max_width else w
     need = params.width / params.hfov_deg  # px/° кадру трекера
     have = pano_w / 360.0  # px/° панорами

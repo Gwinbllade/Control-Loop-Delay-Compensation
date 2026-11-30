@@ -35,7 +35,7 @@ from tracker.prediction import PREDICTORS
 from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
-from tracker.sim.panorama import EquirectProjector
+from tracker.sim.panorama import EquirectProjector, detect_letterbox
 from tracker.sim.scene import DISTRACTOR_COLORS
 from tracker.sim.trajectory import MAX_DISTRACTORS, distractor_specs, make_distractors
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
@@ -882,12 +882,18 @@ class MainWindow(QMainWindow):
         self.sp_video_start = self._dspin(0.0, 36000.0, 0.0, 1.0, " с",
                                           "З якої секунди відео починати (і показувати у вставці до старту).")
         f.addRow("Початок", self.sp_video_start)
-        self.ch_video_loop = QCheckBox("Повторювати відео")
-        self.ch_video_loop.setChecked(True)
-        self.ch_video_loop.setToolTip("Після кінця відео — знову з початку файлу. Вимкнено — лишається "
-                                      "останній кадр.")
-        self.ch_video_loop.toggled.connect(self._on_options_changed)
-        f.addRow(self.ch_video_loop)
+        self.cb_video_loop = compact_combo(QComboBox())
+        self.cb_video_loop.addItem("З початку", "restart")
+        self.cb_video_loop.addItem("Туди-назад", "pingpong")
+        self.cb_video_loop.addItem("Ні (стоп-кадр)", "off")
+        self.cb_video_loop.setToolTip(
+            "Що робити, коли відео скінчилося:\n"
+            "З початку — знову з кадру 0.\n"
+            "Туди-назад — кожен другий повтор у зворотному напрямку (0 → кінець → 0 → …), без стрибка\n"
+            "сцени на стику; кадри тримаються в пам'яті (до 2 ГБ), що не влізло — декодується назад повільніше.\n"
+            "Ні — лишається останній кадр.")
+        self.cb_video_loop.currentIndexChanged.connect(self._on_options_changed)
+        f.addRow("Повтор", self.cb_video_loop)
         self.cb_video_width = compact_combo(QComboBox())
         for text, value in (("Без зменшення", None), ("3840 px (4K)", 3840), ("2880 px", 2880),
                             ("1920 px", 1920)):
@@ -940,6 +946,9 @@ class MainWindow(QMainWindow):
                 cap.set(cv2.CAP_PROP_POS_MSEC, self.sp_video_start.value() * 1000.0)
             ok, pano = cap.read()
             cap.release()
+            crop = detect_letterbox(pano) if ok else None
+            if crop is not None:
+                pano = np.ascontiguousarray(pano[crop[1]:crop[3], crop[0]:crop[2]])
             self._pv_key, self._pv_pano = key, (pano if ok else None)
         if self._pv_pano is None:
             return None
@@ -980,7 +989,12 @@ class MainWindow(QMainWindow):
                 w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 fps = cap.get(cv2.CAP_PROP_FPS) or 0
                 n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-                text = f"{w}×{h}, {fps:.0f} кадр/с" + (f", {n / fps:.0f} с" if fps and n else "")
+                ok, first = cap.read()
+                crop = detect_letterbox(first) if ok else None
+                text = f"{w}×{h}, {fps:.0f} кадр/с" + (f", {n / fps:.1f} с" if fps and n else "")
+                if crop is not None:
+                    w, h = crop[2] - crop[0], crop[3] - crop[1]
+                    text += f" — чорні смуги обрізаються, панорама {w}×{h}"
                 if h and abs(w / h - 2.0) > 0.05:
                     text += " — ⚠ не 2:1, можливо не equirectangular"
                 cap.release()
@@ -1160,7 +1174,7 @@ class MainWindow(QMainWindow):
         self.video_group.setEnabled(not running and sim)
         has_video = self.video_path() is not None
         for w in (self.cb_video_target, self.sp_video_yaw, self.sp_video_pitch, self.sp_video_roll,
-                  self.sp_video_start, self.ch_video_loop, self.cb_video_width):
+                  self.sp_video_start, self.cb_video_loop, self.cb_video_width):
             w.setEnabled(has_video)
         self.ed_video_truth.setEnabled(self.video_is_target())
         self.bt_video_truth.setEnabled(self.video_is_target())
@@ -1215,7 +1229,7 @@ class MainWindow(QMainWindow):
                          video_path=self.video_path(), video_target=self.cb_video_target.currentData(),
                          video_yaw_deg=self.sp_video_yaw.value(), video_pitch_deg=self.sp_video_pitch.value(),
                          video_roll_deg=self.sp_video_roll.value(), video_start_s=self.sp_video_start.value(),
-                         video_loop=self.ch_video_loop.isChecked(),
+                         video_loop=self.cb_video_loop.currentData(),
                          video_max_width=self.cb_video_width.currentData(),
                          video_truth=(self.ed_video_truth.text().strip() or None) if self.video_is_target()
                          else None)

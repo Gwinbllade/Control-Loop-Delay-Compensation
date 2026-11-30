@@ -116,25 +116,80 @@ class EquirectProjector:
         return cv2.remap(pano, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
 
 
+LOOP_MODES = ("restart", "pingpong", "off")
+
+
+def loop_mode(value):
+    """Режим повтору з bool (старі config) або рядка: restart | pingpong | off."""
+    if value is True or value is None:
+        return "restart"
+    if value is False:
+        return "off"
+    value = str(value).lower()
+    if value not in LOOP_MODES:
+        raise ValueError(f"Невідомий режим повтору 360-відео: {value} (є: {', '.join(LOOP_MODES)})")
+    return value
+
+
+def detect_letterbox(frame, thresh=16, aspect_tol=0.03):
+    """Чорні смуги навколо панорами 2:1 (напр. 1920×960 у кадрі 1920×1080): (x0, y0, x1, y1) або None.
+
+    Обрізається, лише якщо кадр сам не 2:1, а вміст без суцільно чорних рядків/стовпців
+    (максимум яскравості < thresh) -- 2:1; інакше темне небо вночі прийняли б за смугу.
+    """
+    h, w = frame.shape[:2]
+    if abs(w / h - 2.0) <= aspect_tol * 2.0:
+        return None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    rows = np.nonzero(gray.max(axis=1) >= thresh)[0]
+    cols = np.nonzero(gray.max(axis=0) >= thresh)[0]
+    if not len(rows) or not len(cols):
+        return None
+    x0, x1, y0, y1 = int(cols[0]), int(cols[-1]) + 1, int(rows[0]), int(rows[-1]) + 1
+    cw, ch = x1 - x0, y1 - y0
+    if (cw, ch) == (w, h) or abs(cw / ch - 2.0) > aspect_tol * 2.0:
+        return None
+    # Рівно 2:1 (кодування дає ±1–2 px нерівних країв): висота -- з ширини, по центру смуги.
+    ch2 = min(h, cw // 2)
+    yc = (y0 + y1) // 2
+    y0 = max(0, min(h - ch2, yc - ch2 // 2))
+    return x0, y0, x1, y0 + ch2
+
+
 class EquirectVideo:
     """Програвач 360-відео для симуляції.
 
     frame_at(t) -> (video_t, панорама): кадр, що відповідає моменту t від старту
     (t = 0 -- перший кадр, з урахуванням start_s). Декодування -- у фоновому
     потоці на кілька кадрів уперед. Якщо декодер не встигає за реальним часом,
-    зайві кадри пропускаються (grab без перетворення кольору), а frame_at віддає
-    найновіший готовий кадр -- як жива камера. video_t -- справжній час
-    показаного кадру у відео (с від його початку), за ним береться розмітка.
+    зайві кадри пропускаються, а frame_at віддає найновіший готовий кадр -- як
+    жива камера. video_t -- справжній час показаного кадру у відео (с від його
+    початку), за ним береться розмітка (при відтворенні назад -- теж).
 
-    loop=True -- після кінця відео починається спочатку (з 0, а не з start_s).
+    loop -- що робити в кінці відео:
+        "restart"  -- знову з кадру 0 (True у старих config.json);
+        "pingpong" -- туди-назад: 0 → N−1, N−2 → 0, 1 → N−1, … (кожен другий повтор
+                      у зворотному напрямку, кадр на розвороті не дублюється);
+        "off"      -- лишається останній кадр (False).
+    Кодеки декодуються лише вперед, а перемотування в 4K-відео коштує 0.15–2 с,
+    тому для "pingpong" кадри кешуються в RAM (до cache_mb) і назад, а далі й
+    уперед, відео грає з пам'яті. Що в кеш не влізло -- декодується назад блоками:
+    перемотування на початок блоку і декодування його вперед (може не встигати за
+    реальним часом -- тоді кадри пропускаються, video_t лишається правильним).
+
+    Чорні смуги навколо панорами 2:1 (detect_letterbox) обрізаються автоматично;
+    src_size -- розмір панорами після обрізання (у ньому u_px/v_px розмітки),
+    file_size -- кадру у файлі.
+
     max_width -- зменшити панораму до цієї ширини (8K відео -- менше пам'яті й
     часу на кадр; для кадру 640 px з HFOV 60° вистачає ~3840).
     """
 
     LOOKAHEAD = 3  # скільки кадрів декодувати наперед
     START_TIMEOUT_S = 10.0  # скільки чекати перший кадр
+    CHUNK_MB = 512  # блок декодування назад, коли кадра немає в кеші
 
-    def __init__(self, path, start_s=0.0, loop=True, max_width=None):
+    def __init__(self, path, start_s=0.0, loop="restart", max_width=None, cache_mb=2048):
         self.path = str(path)
         self._cap = cv2.VideoCapture(self.path)
         if not self._cap.isOpened():
@@ -143,28 +198,46 @@ class EquirectVideo:
         if not 1.0 <= self.fps <= 240.0:
             self.fps = 30.0
         self.frame_count = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        self.src_size = (int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                         int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        self.file_size = (int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                          int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         self.duration_s = self.frame_count / self.fps if self.frame_count > 0 else None
-        self.loop = bool(loop)
+        self.loop = loop_mode(loop)
         self.max_width = int(max_width) if max_width else None
+        self.cache_mb = float(cache_mb)
         self._start_idx = max(0, int(round(float(start_s) * self.fps)))
         if self.frame_count and self._start_idx >= self.frame_count:
             raise ValueError(f"start {start_s} с за межами відео ({self.duration_s:.1f} с)")
-        if self._start_idx:
-            self._cap.set(cv2.CAP_PROP_POS_FRAMES, self._start_idx)
+
+        ok, first = self._cap.read()
+        if not ok:
+            raise RuntimeError(f"360-відео не віддало жодного кадру: {self.path}")
+        self.crop = detect_letterbox(first)
+        if self.crop is not None:
+            x0, y0, x1, y1 = self.crop
+            self.src_size = (x1 - x0, y1 - y0)
+        else:
+            self.src_size = self.file_size
+        self._cap.set(cv2.CAP_PROP_POS_FRAMES, self._start_idx)
         w, h = self.src_size
         if w and h and abs(w / h - 2.0) > 0.05:
             print(f"[360] Увага: кадр відео {w}×{h}, а equirectangular має пропорцію 2:1 -- "
                   "можливо, інша проєкція (EAC, cubemap, fisheye). Див. docs/VIDEO360.md.")
 
-        self.size = None  # розмір панорами після max_width
-        self.ended = False  # loop=False і відео скінчилося -- показується останній кадр
+        self.size = None  # розмір панорами після обрізання і max_width
+        self.ended = False  # loop="off" і відео скінчилося -- показується останній кадр
         self.skipped = 0  # скільки кадрів пропущено, бо декодер не встигав
         self.decode_s = 0.0  # тривалість декодування останнього кадру
+        self.reverse_seeks = 0  # скільки разів назад довелося перемотувати (кадрів не було в кеші)
         self._frames = deque()  # (n -- номер від старту, video_t, панорама)
-        self._n_next = 0  # номер наступного кадру від старту (неперервний і через цикли)
-        self._idx = self._start_idx  # номер наступного кадру у файлі
+        self._n_next = 0  # номер наступного кадру від старту (неперервний і через повтори)
+        self._idx = self._start_idx  # номер у файлі кадру, який іде наступним
+        self._dir = 1  # напрям відтворення: 1 -- вперед, −1 -- назад
+        self._pos = self._start_idx  # куди вказує декодер (наступний cap.read())
+        self._n_file = None  # справжня кількість кадрів, відома після першого кінця
+        self._cache = {} if self.loop == "pingpong" else None  # номер у файлі -> панорама
+        self._cache_bytes = 0
+        self._chunk = {}  # блок для декодування назад (поза кешем)
+        self._decoded = False  # останній _frame декодував кадр (а не взяв з кешу)
         self._wanted_n = 0
         self._last = None
         self._cond = threading.Condition()
@@ -172,6 +245,15 @@ class EquirectVideo:
         self._error = None
         self._thread = threading.Thread(target=self._loop, name="video360", daemon=True)
         self._thread.start()
+
+    @property
+    def cached_frames(self):
+        return 0 if self._cache is None else len(self._cache)
+
+    def cache_need_mb(self):
+        """Скільки пам'яті потрібно, щоб усе відео грало туди-назад з RAM (за frame_count), МБ."""
+        n = max(self.frame_count, 1)
+        return n * self._frame_mb()
 
     # ---- для SimCamera ----
     def frame_at(self, t):
@@ -201,6 +283,8 @@ class EquirectVideo:
             self._cond.notify_all()
         self._thread.join(timeout=2.0)
         self._cap.release()
+        self._cache = None
+        self._chunk = {}
 
     # ---- потік декодування ----
     def _loop(self):
@@ -212,46 +296,141 @@ class EquirectVideo:
                     if self._stop:
                         return
                     behind = self._n_next < self._wanted_n  # цей кадр уже запізно показувати
-                if behind:
-                    ok = self._cap.grab()
-                    if ok:
-                        self.skipped += 1
-                        self._advance()
-                        continue
-                else:
-                    start = time.perf_counter()
-                    ok, img = self._cap.read()
-                    if ok:
-                        img = self._prepare(img)
-                        self.decode_s = time.perf_counter() - start
-                        item = (self._n_next, self._idx / self.fps, img)
-                        self._advance()
-                        with self._cond:
-                            self._frames.append(item)
-                            self._cond.notify_all()
-                        continue
-                # Кінець файлу (або помилка читання).
-                if self.loop and self._idx > 0:
-                    self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    self._idx = 0
+                idx = self._idx
+                if self._n_file is not None and not 0 <= idx < self._n_file:
+                    if not self._turn():
+                        return
                     continue
+                if behind and self._dir < 0:
+                    # Назад кадр без кешу -- це перемотування і декодування блоку (до 2 с у 4K):
+                    # пропущені кадри не декодуємо, а одразу переходимо до потрібного.
+                    with self._cond:
+                        lag = self._wanted_n - self._n_next
+                    lag = min(lag, idx + 1)  # не далі за кадр 0 -- там розворот
+                    self._n_next += lag
+                    self._idx -= lag
+                    self.skipped += lag
+                    continue
+                start = time.perf_counter()
+                self._decoded = False
+                img = self._frame(idx, need=not behind)
+                if img is None and self._dir > 0 and self._pos == idx:
+                    # Кінець файлу на першому проході: тепер відома справжня довжина.
+                    self._n_file = idx
+                    if not self._turn():
+                        return
+                    continue
+                n = self._n_next
+                self._n_next += 1
+                self._idx += self._dir
+                # Пропускаємо лише те, що нічого не коштувало (кеш, grab); кадр, який довелося
+                # декодувати (перший прохід «туди-назад» заповнює кеш), показуємо навіть із
+                # запізненням -- інакше картинка застигає, поки декодер не наздожене.
+                if img is None or img is False or (behind and not self._decoded):
+                    self.skipped += 1
+                    continue
+                self.decode_s = time.perf_counter() - start
                 with self._cond:
-                    self.ended = True
+                    self._frames.append((n, idx / self.fps, img))
                     self._cond.notify_all()
-                return
         except Exception as exc:  # не вбиваємо симуляцію мовчки -- помилку побачить frame_at
             with self._cond:
                 self._error = f"{type(exc).__name__}: {exc}"
                 self._cond.notify_all()
 
-    def _advance(self):
-        self._n_next += 1
-        self._idx += 1
+    def _turn(self):
+        """Кінець проходу (idx вийшов за межі файлу): повтор за режимом; False -- відео скінчилося."""
+        last = self._n_file - 1
+        if self.loop == "off" or last < 0 or (self.loop == "restart" and last == 0):
+            with self._cond:
+                self.ended = True
+                self._cond.notify_all()
+            return False
+        if self.loop == "restart":
+            self._dir, self._idx = 1, 0
+        elif self._dir > 0:  # pingpong: розворот назад, без повтору останнього кадру
+            self._dir, self._idx = -1, max(0, last - 1)
+        else:  # pingpong: розворот уперед, без повтору кадру 0
+            self._dir, self._idx = 1, min(1, last)
+        return True
+
+    def _frame(self, idx, need=True):
+        """Панорама кадру idx файлу (з кешу або декодована); None -- кінець файлу.
+
+        need=False -- кадр пропускається (декодер відстає): уперед -- grab без
+        перетворення, якщо кадр не треба класти в кеш.
+        """
+        if self._cache is not None and idx in self._cache:
+            return self._cache[idx]
+        if idx in self._chunk:
+            return self._chunk[idx]
+        if self._dir < 0 or idx != self._pos:
+            if self._dir < 0:
+                return self._decode_chunk_back(idx)
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            self._pos = idx
+        if not need and not self._cache_has_room():
+            ok = self._cap.grab()
+            if ok:
+                self._pos += 1
+            return None if not ok else False  # False -- пропущено (не кінець)
+        ok, img = self._cap.read()
+        if not ok:
+            return None
+        self._pos += 1
+        img = self._prepare(img)
+        self._remember(idx, img)
+        self._decoded = True
+        return img
+
+    def _decode_chunk_back(self, idx):
+        """Кадр idx при відтворенні назад, якого немає в кеші: декодувати блок [lo, idx] уперед."""
+        frame_mb = max(self._frame_mb(), 1e-3)
+        n = int(max(4, min(256, self.CHUNK_MB // frame_mb)))
+        lo = max(0, idx - n + 1)
+        self._chunk = {}
+        self._cap.set(cv2.CAP_PROP_POS_FRAMES, lo)
+        self.reverse_seeks += 1
+        for i in range(lo, idx + 1):
+            ok, img = self._cap.read()
+            if not ok:
+                break
+            img = self._prepare(img)
+            if not self._remember(i, img):
+                self._chunk[i] = img
+        self._pos = -1  # декодер стоїть усередині блоку -- уперед знову через seek
+        if self._cache is not None and idx in self._cache:
+            return self._cache[idx]
+        return self._chunk.get(idx)
+
+    def _frame_mb(self):
+        if self.size is None:
+            w, h = self.src_size
+            if self.max_width and w > self.max_width:
+                w, h = self.max_width, h * self.max_width / w
+        else:
+            w, h = self.size
+        return w * h * 3 / 1e6
+
+    def _cache_has_room(self):
+        return self._cache is not None and self._cache_bytes / 1e6 + self._frame_mb() <= self.cache_mb
+
+    def _remember(self, idx, img):
+        """Покласти кадр у кеш "pingpong", якщо є місце; True -- покладено."""
+        if not self._cache_has_room():
+            return False
+        self._cache[idx] = img
+        self._cache_bytes += img.nbytes
+        return True
 
     def _prepare(self, img):
+        if self.crop is not None:
+            x0, y0, x1, y1 = self.crop
+            img = img[y0:y1, x0:x1]
         if self.max_width and img.shape[1] > self.max_width:
             h = int(round(img.shape[0] * self.max_width / img.shape[1]))
             img = cv2.resize(img, (self.max_width, h), interpolation=cv2.INTER_AREA)
+        img = np.ascontiguousarray(img)
         self.size = (img.shape[1], img.shape[0])
         return img
 

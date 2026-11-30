@@ -95,8 +95,9 @@ def parse_args(argv=None):
                      help="Поворот відео навколо його осі «вперед» (завалений горизонт)")
     sim.add_argument("--sim-video-start", type=float, default=0.0, metavar="С",
                      help="З якої секунди відео починати")
-    sim.add_argument("--sim-video-no-loop", action="store_true",
-                     help="Не повторювати відео: після кінця лишається останній кадр")
+    sim.add_argument("--sim-video-loop", choices=["restart", "pingpong", "off"], default="restart",
+                     help="Що в кінці відео: restart -- знову з початку (за замовч.); pingpong -- туди-назад "
+                          "(кожен другий повтор у зворотному напрямку); off -- лишається останній кадр")
     sim.add_argument("--sim-video-max-width", type=int, default=None, metavar="PX",
                      help="Зменшити панораму до цієї ширини (8K -- швидше і менше пам'яті)")
 
@@ -176,7 +177,7 @@ def main(argv=None):
                            video_target=args.sim_video_target, video_truth=args.sim_video_truth,
                            video_yaw_deg=args.sim_video_yaw, video_pitch_deg=args.sim_video_pitch,
                            video_roll_deg=args.sim_video_roll, video_start_s=args.sim_video_start,
-                           video_loop=not args.sim_video_no_loop, video_max_width=args.sim_video_max_width)
+                           video_loop=args.sim_video_loop, video_max_width=args.sim_video_max_width)
     opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
                            scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params,
