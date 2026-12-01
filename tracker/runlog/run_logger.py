@@ -82,7 +82,7 @@ class RunLogger:
                                     for key, fields in FILES.items()})
         self._lock = threading.Lock()
         self._pending_cmds = {}  # cmd_id -> рядок cmds.csv, що чекає echo
-        self._early_echo = {}  # cmd_id -> t_cmd_mcu (echo прийшло раніше за cmd())
+        self._early_echo = {}  # cmd_id -> (micros() echo, t_cmd_mcu) (echo прийшло раніше за cmd())
         self._t_start = clock.now()
         self._cpu_start = time.process_time()
         self.extra_runtime = {}  # main.py додає сюди підсумки (fps, синхронізація...)
@@ -103,9 +103,9 @@ class RunLogger:
     def cmd(self, row):
         """Надіслана команда; рядок пишеться, коли прийде echo або мине ECHO_WAIT_S."""
         with self._lock:
-            t_mcu = self._early_echo.pop(row["cmd_id"], None)
-            if t_mcu is not None:
-                self._csv.put("cmds", {**row, "t_cmd_mcu": t_mcu})
+            echo = self._early_echo.pop(row["cmd_id"], None)
+            if echo is not None:
+                self._csv.put("cmds", {**row, "t_cmd_mcu": echo[1], "t_cmd_mcu_us": echo[0]})
             else:
                 self._pending_cmds[row["cmd_id"]] = row
             self._expire(row["t_cmd_sent"])
@@ -115,9 +115,9 @@ class RunLogger:
         with self._lock:
             row = self._pending_cmds.pop(cmd_id, None)
             if row is not None:
-                self._csv.put("cmds", {**row, "t_cmd_mcu": t_cmd_mcu})
-            elif t_cmd_mcu is not None:
-                self._early_echo[cmd_id] = t_cmd_mcu
+                self._csv.put("cmds", {**row, "t_cmd_mcu": t_cmd_mcu, "t_cmd_mcu_us": t_mcu_us})
+            else:
+                self._early_echo[cmd_id] = (t_mcu_us, t_cmd_mcu)
                 if len(self._early_echo) > 100:  # echo команд, яких немає в лозі (park)
                     self._early_echo.pop(next(iter(self._early_echo)))
 

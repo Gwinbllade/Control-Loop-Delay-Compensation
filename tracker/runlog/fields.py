@@ -38,10 +38,15 @@ EVENT_TYPES = ("target_lost", "target_reacquired", "home", "serial_timeout", "fr
                # селектор memory (tracker/selection/memory.py, docs/MEMORY.md)
                "track_locked", "track_lost", "track_reidentified", "switch_rejected", "track_released",
                # зміна освітлення (FrameContext.luma, tracker/prediction/box.py)
-               "light_change")
+               "light_change",
+               # синхронізація годинника Arduino (tracker/control/driver.py)
+               "clock_sync", "mcu_reset")
 
 # cmds.csv -- кожна надіслана команда кутів і момент її прийому на МК (echo).
-CMD_FIELDS = ["cmd_id", "frame_idx", "t_cmd_ready", "t_cmd_sent", "t_cmd_mcu", "cmd_p", "cmd_t"]
+# t_cmd_mcu_us -- сирий micros() echo (з 02.12.2026): з ним t_cmd_mcu можна перерахувати
+# офлайн, якщо синхронізація годинника була поганою (tools/resync_servo_time.py).
+CMD_FIELDS = ["cmd_id", "frame_idx", "t_cmd_ready", "t_cmd_sent", "t_cmd_mcu", "cmd_p", "cmd_t",
+              "t_cmd_mcu_us"]
 
 FILES = {
     "frames": FRAME_FIELDS,

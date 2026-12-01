@@ -82,6 +82,14 @@ class SerialServoDriver(ServoDriver):
     def __init__(self, port, baud=config.SERIAL_BAUD, send_interval=config.SEND_INTERVAL_S,
                  feedback=config.FEEDBACK_ENABLED):
         self._ser = serial.Serial(port, baud, timeout=0.05)
+        # Відкриття порту перезавантажує Arduino, а все, що лежить у буфері, -- зі старої
+        # сесії (напр. потік "A" після іншого процесу). Скетч стартує через ~1 с, тож
+        # очищення одразу після відкриття нічого нового не викидає.
+        try:
+            self._ser.reset_input_buffer()
+        except (serial.SerialException, AttributeError):
+            pass
+        self._feedback = feedback
         self._send_interval = send_interval
         self._last_send = 0.0
         self._last_sent = None  # останні відправлені кути, щоб не слати дублікати
@@ -99,10 +107,17 @@ class SerialServoDriver(ServoDriver):
         # Фільтр глітчів потенціометрів (glitch.py): історія для angles_at -- з відфільтрованих кутів.
         self._gates = (AngleGate(), AngleGate()) if config.FEEDBACK_GLITCH_FILTER else None
 
-        self.sync = ClockSync(baud)
+        self.sync = ClockSync(baud, reset_s=config.CLOCK_SYNC_RESET_S)
         self._sync_seq = 0
         self._sync_pending = {}  # seq -> (час надсилання, довжина запиту, байт)
         self._last_sync = 0.0
+        # Періодичні запити часу: вмикаються наприкінці конструктора (після _initial_sync),
+        # а НЕ за рядком READY. Раніше вони залежали від READY, і коли READY на старті
+        # прийшов спотвореним, нахил лишався 0 на всю серію (дрейф ~2.5 мс/с у логах).
+        self._sync_active = False
+        self._sync_started = None  # clock.now(), коли ввімкнено періодичні запити
+        self._sync_stale = False  # попередження "немає відповідей T" вже видано
+        self._last_sync_log = 0.0
         self._last_sample = None  # час останнього рядка A (для події serial_timeout)
         self._timed_out = False
 
@@ -112,8 +127,11 @@ class SerialServoDriver(ServoDriver):
 
         # Відкриття порту перезавантажує Arduino -- чекаємо, поки скетч стартує.
         if not self._ready.wait(config.SERIAL_BOOT_TIMEOUT_S):
-            print("Arduino не надіслала READY: перевірте, що залито pan_tilt_control.ino.")
+            print("Arduino не надіслала READY: перевірте, що залито pan_tilt_control.ino. "
+                  "Синхронізація часу і зворотний зв'язок все одно вмикаються.")
         self._initial_sync()
+        self._sync_started = clock.now()
+        self._sync_active = True
         if feedback:
             self._send_line("F1")
 
@@ -182,6 +200,12 @@ class SerialServoDriver(ServoDriver):
         return None
 
     def close(self):
+        # F0: інакше Arduino і далі шле потік "A" в закритий порт, і наступний процес
+        # отримує на старті хвости старих рядків.
+        try:
+            self._send_line("F0")
+        except serial.SerialException:
+            pass
         self._running = False
         self._reader.join(timeout=1.0)
         self._ser.flush()
@@ -259,11 +283,13 @@ class SerialServoDriver(ServoDriver):
 
     def _periodic(self, now):
         """Періодична синхронізація часу і перевірка, чи йдуть вимірювання."""
-        if self._ready.is_set() and now - self._last_sync > config.CLOCK_SYNC_PERIOD_S:
-            try:
-                self._request_time()
-            except serial.SerialException:
-                pass
+        if self._sync_active:
+            if now - self._last_sync > config.CLOCK_SYNC_PERIOD_S:
+                try:
+                    self._request_time()
+                except serial.SerialException:
+                    pass
+            self._watch_sync(now)
         if self._last_sample is not None:
             stale = now - self._last_sample > config.FEEDBACK_TIMEOUT_S
             if stale and not self._timed_out:
@@ -273,6 +299,58 @@ class SerialServoDriver(ServoDriver):
             elif not stale and self._timed_out:
                 self._timed_out = False
                 _notify(self.event_listener, "serial_timeout", "вимірювання відновлено")
+
+    def _sync_details(self, now, prefix=""):
+        s = self.sync.stats(now)
+        text = " ".join(f"{k}={v}" for k, v in s.items())
+        return f"{prefix} {text}".strip()
+
+    def _watch_sync(self, now):
+        """Сторож синхронізації: попередження, якщо відповіді T не приходять; стан -- подією раз на CLOCK_SYNC_LOG_S."""
+        last = self.sync.last_update
+        age = now - (last if last is not None else self._sync_started)
+        stale = age > config.CLOCK_SYNC_STALE_S
+        if stale and not self._sync_stale:
+            self._sync_stale = True
+            print(f"Увага: Arduino не відповідає на запити часу (T) {age:.1f} с -- "
+                  "час МК у servo.csv/cmds.csv дрейфуватиме (виправлення: tools/resync_servo_time.py).")
+            _notify(self.event_listener, "clock_sync", self._sync_details(now, "немає відповідей T:"))
+        elif not stale and self._sync_stale:
+            self._sync_stale = False
+            _notify(self.event_listener, "clock_sync", self._sync_details(now, "відповіді T відновлено:"))
+        if now - self._last_sync_log >= config.CLOCK_SYNC_LOG_S:
+            self._last_sync_log = now
+            _notify(self.event_listener, "clock_sync", self._sync_details(now))
+
+    def _on_mcu_reset(self, now, reason):
+        """Arduino перезавантажилась посеред роботи: скетч стартує з вимкненим потоком A і їде додому."""
+        print(f"Увага: Arduino перезавантажилась ({reason}). Синхронізація часу заново.")
+        self.sync.reset()
+        self._sync_pending.clear()
+        self._last_sent = None  # наступну команду кутів треба надіслати, навіть якщо вона та сама
+        _notify(self.event_listener, "mcu_reset", reason)
+        if self._feedback:
+            try:
+                self._send_line("F1")
+            except serial.SerialException:
+                pass
+
+    @staticmethod
+    def _ready_part(line):
+        """Частина рядка, що є повідомленням READY, або None.
+
+        На старті рядок READY буває спотворений: Arduino перезапускається кілька разів
+        і обриває вітальний рядок, напр. "…controller rY CAL=1 PAN=0-180 TILT=15-180"
+        (серія GUI 01.12.2026). Тоді READY впізнається за полями CAL= і PAN=.
+        """
+        pos = line.find("READY")
+        if pos >= 0:
+            return line[pos:]
+        tokens = line.split()
+        for i, token in enumerate(tokens):
+            if token in ("CAL=0", "CAL=1") and any(t.startswith("PAN=") for t in tokens[i + 1:]):
+                return "READY " + " ".join(tokens[i:])
+        return None
 
     def _handle_line(self, line, now, n_bytes):
         if line.startswith("A "):
@@ -285,8 +363,16 @@ class SerialServoDriver(ServoDriver):
             except (IndexError, ValueError):
                 return
             pending = self._sync_pending.pop(seq, None)
-            if pending is not None:
-                self.sync.add(pending[0], now, t_mcu, pending[1], n_bytes)
+            if pending is not None and self.sync.add(pending[0], now, t_mcu, pending[1], n_bytes):
+                # Зсув стрибнув (ClockSync уже скинувся): micros() почався з нуля. Якщо READY
+                # загубився, це єдина ознака перезавантаження -- потік A треба ввімкнути знову.
+                print("Увага: стрибок часу Arduino -- синхронізація заново (перезавантаження?).")
+                _notify(self.event_listener, "clock_sync", self._sync_details(now, "скинуто, стрибок часу МК:"))
+                if self._sync_active and self._feedback:
+                    try:
+                        self._send_line("F1")
+                    except serial.SerialException:
+                        pass
             return
         if line.startswith("E "):
             parts = line.split()
@@ -299,10 +385,15 @@ class SerialServoDriver(ServoDriver):
 
         if line:
             print(f"[Arduino] {line}")
-        if line.startswith("READY"):
-            self.calibrated = "CAL=1" in line.split()
-            self._check_limits(line)
-            self.home = self._parse_home(line)
+        ready = self._ready_part(line)
+        if ready is not None:
+            if not line.startswith("READY"):
+                print("Рядок READY спотворений -- розпізнано за полями CAL=/PAN=.")
+            self.calibrated = "CAL=1" in ready.split()
+            self._check_limits(ready)
+            self.home = self._parse_home(ready)
+            if self._sync_active:  # конструктор уже завершився -- це перезавантаження
+                self._on_mcu_reset(now, "READY посеред роботи")
             self._ready.set()
         elif line in ("CAL OK", "CAL FAIL"):
             self.calibrated = line == "CAL OK"
@@ -326,6 +417,9 @@ class SerialServoDriver(ServoDriver):
             return
 
         self._last_sample = now
+        if pan is not None and tilt is not None and not self.calibrated:
+            # Без калібрування скетч шле nan; числа -- калібрування є (READY міг загубитися).
+            self.calibrated = True
         pan_f, tilt_f = pan, tilt
         if self._gates is not None and pan is not None and tilt is not None:
             pan_f = self._gates[0].update(pan, cmd_p, now)
