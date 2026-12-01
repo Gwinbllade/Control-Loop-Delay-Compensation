@@ -97,7 +97,7 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 Стан синхронізації — у `runtime.json` (`clock_sync`) і подіях `clock_sync` в `events.csv`
 (раз на `CLOCK_SYNC_LOG_S = 10` с; без відповідей `T` довше `CLOCK_SYNC_STALE_S = 5` с —
 попередження в консолі і подія). Вже записані прогони з поганою синхронізацією виправляє
-`tools/resync_servo_time.py` (розділ 3, «Офлайн-перерахунок часу МК»).
+`tools/resync_servo_time.py` (розділ 3, «Офлайн-перерахунок часу МК»). Історія помилки і виправлення — [CLOCK_SYNC.md](CLOCK_SYNC.md).
 
 ## 3. Файли прогону
 
