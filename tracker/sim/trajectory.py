@@ -400,6 +400,9 @@ class ComplexTrajectory(_ServoSpace):
     LOOP_DEG = 7.0
     NOMINAL_S = 120.0  # вікно оцінки довжини (шлях неперіодичний)
     SAMPLES = 12001
+    # Діапазон кутів серво разом із петлями (база -- вужча на LOOP_DEG з кожного боку).
+    PAN_RANGE = FULL_PAN
+    TILT_RANGE = FULL_TILT
 
     def __init__(self, distance, speed, height, speed_var=0.0):
         super().__init__(distance, speed, height, nominal_period=self.NOMINAL_S, speed_var=speed_var)
@@ -410,8 +413,8 @@ class ComplexTrajectory(_ServoSpace):
         # 1.3 рад: на старті tilt ≈ 168° і росте -- ціль спереду, у кадрі домашньої позиції.
         th_t = 1.3 + w * tau / 31.0 + 0.7 * math.sin(w * tau / 37.0)
         loop = self.LOOP_DEG
-        pan = _span((FULL_PAN[0] + loop, FULL_PAN[1] - loop), math.sin(th_p))
-        tilt = _span((FULL_TILT[0] + loop, FULL_TILT[1] - loop), math.sin(th_t))
+        pan = _span((self.PAN_RANGE[0] + loop, self.PAN_RANGE[1] - loop), math.sin(th_p))
+        tilt = _span((self.TILT_RANGE[0] + loop, self.TILT_RANGE[1] - loop), math.sin(th_t))
         return pan, tilt
 
     def angles(self, tau):
@@ -431,7 +434,29 @@ class ComplexTrajectory(_ServoSpace):
         return TrajSample(self.shape(tau), True, seg)
 
 
-_CLASSES = {"complex": ComplexTrajectory, "C1": ArcStepsTrajectory, "C2": HarmonicTrajectory,
+class ComplexFrontTrajectory(ComplexTrajectory):
+    """Та сама складна траєкторія (частотна модуляція, петлі, зміна відстані, зміна
+    швидкості), але лише в передній півсфері: без зеніту і без ділянки позаду.
+
+    pan -- на весь FULL_PAN (±85° від напрямку вперед), tilt -- від TILT_RANGE[0] = 110°
+    (70° над горизонтом) до 178° (2° над горизонтом) разом із петлями. Нижня межа --
+    межа ділянки «front» у complex; при 70° над горизонтом поправка регулятора
+    pan_scale = 1/cos 70° ≈ 2.9 ще не впирається в PAN_TILT_COS_MIN (0.25 ≈ 75.5°), а
+    φ_ref -- завжди пара кутів «спереду». Нижче горизонту ціль не опускається
+    (TILT_MAX = 180°). Середня лінійна швидкість -- та сама `speed`: шлях у кутах
+    коротший, тож τ іде швидше (_TimeScaled масштабує за довжиною дуги).
+    Старт -- pan 90°, tilt ≈ 170° (10° над горизонтом), у кадрі домашньої позиції.
+    """
+
+    name = "complex_front"
+    TILT_RANGE = (110.0, FULL_TILT[1])
+
+    def sample(self, t, frame=0):
+        return TrajSample(self.pos(t), True, "front")
+
+
+_CLASSES = {"complex": ComplexTrajectory, "complex_front": ComplexFrontTrajectory, "C1": ArcStepsTrajectory,
+            "C2": HarmonicTrajectory,
             "C3": ZigZagTrajectory, "C4": StopGoTrajectory, "C5": BlinkTrajectory,
             "sweep": SweepTrajectory, "overhead": OverheadTrajectory, "dome": DomeTrajectory,
             "random": RandomTrajectory}

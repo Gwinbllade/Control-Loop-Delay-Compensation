@@ -326,7 +326,7 @@ def _write_charts(wb, data):
         return None
     t0 = float(err["t"].iat[0])
     cols = {"t, с": err["t"] - t0}
-    names = [("e", "e, °"), ("e_p", "e_p, °"), ("e_t", "e_t, °"), ("e_img", "e_img, °"),
+    names = [("e", "e, °"), ("e_x", "e_x, °"), ("e_y", "e_y, °"), ("e_img", "e_img, °"),
              ("phi_ref_p", "φ_ref pan, °"), ("theta_p", "θ pan, °"),
              ("phi_ref_t", "φ_ref tilt, °"), ("theta_t", "θ tilt, °")]
     for src, dst in names:

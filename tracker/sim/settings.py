@@ -50,7 +50,7 @@ DEFAULT_HEIGHT_M = 3.0  # висота центру траєкторії над 
 DEFAULT_TARGET_SIZE_M = 0.6  # розмах "дрона" (від пропелера до пропелера)
 DEFAULT_LATENCY_S = config.CAMERA_DELAY_S  # імітована затримка камери
 DEFAULT_SCENARIO = "complex"
-SCENARIOS = ("complex", "C1", "C2", "C3", "C4", "C5", "sweep", "overhead", "dome", "random")
+SCENARIOS = ("complex", "complex_front", "C1", "C2", "C3", "C4", "C5", "sweep", "overhead", "dome", "random")
 
 # ---- Віртуальні серво (VirtualServoDriver) ----
 VSERVO_RATE_HZ = 100.0  # частота моделювання і вимірювань

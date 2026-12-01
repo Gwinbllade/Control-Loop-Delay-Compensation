@@ -13,31 +13,32 @@ import pandas as pd
 
 from .io import find_runs, load_run
 from .latency import fit_actuation, flash_samples, stats
-from .metrics import DEFAULT_CENTER_DEG, frame_errors, run_metrics
+from .metrics import DEFAULT_CENTER_DEG, METRICS_VERSION, frame_errors, run_metrics
 
 # ---------------------------------------------------------------- довідник метрик
 # ключ summary.json -> (назва, одиниці, пояснення). Порядок -- порядок показу.
 METRIC_INFO = {
-    "e_rms": ("Похибка утримання, СКЗ", "°", "√mean(e²), e = √(e_p² + e_t²), e = φ_ref − θ; головна метрика (2.1)"),
+    "e_rms": ("Похибка утримання, СКЗ", "°", "√mean(e²), e = ∠(напрям на ціль φ_ref, вісь камери θ) -- кутова відстань по сфері; головна метрика (2.1)"),
     "e_mean_abs": ("Середня похибка", "°", "mean(e)"),
     "e_p95": ("Похибка, 95-й перцентиль", "°", "95 % кадрів мають меншу похибку"),
     "e_max": ("Максимальна похибка", "°", "max(e)"),
-    "e_rms_p": ("СКЗ похибки по pan", "°", "√mean(e_p²)"),
-    "e_rms_t": ("СКЗ похибки по tilt", "°", "√mean(e_t²)"),
-    "e_mean_abs_p": ("Середня |e_p|", "°", "по осі pan"),
-    "e_mean_abs_t": ("Середня |e_t|", "°", "по осі tilt"),
-    "e_p95_p": ("p95 |e_p|", "°", "по осі pan"),
-    "e_p95_t": ("p95 |e_t|", "°", "по осі tilt"),
-    "e_max_p": ("max |e_p|", "°", "по осі pan"),
-    "e_max_t": ("max |e_t|", "°", "по осі tilt"),
+    "e_rms_x": ("СКЗ похибки по горизонталі кадру", "°", "√mean(e_x²), e_x = atan2(ціль·r, ціль·d)"),
+    "e_rms_y": ("СКЗ похибки по вертикалі кадру", "°", "√mean(e_y²), e_y = atan2(ціль·u, ціль·d)"),
+    "e_mean_abs_x": ("Середня |e_x|", "°", "по горизонталі кадру"),
+    "e_mean_abs_y": ("Середня |e_y|", "°", "по вертикалі кадру"),
+    "e_p95_x": ("p95 |e_x|", "°", "по горизонталі кадру"),
+    "e_p95_y": ("p95 |e_y|", "°", "по вертикалі кадру"),
+    "e_max_x": ("max |e_x|", "°", "по горизонталі кадру"),
+    "e_max_y": ("max |e_y|", "°", "по вертикалі кадру"),
     "center_deg": ("Поріг центральної зони", "°", "--center-deg (за замовч. 5°)"),
     "center_ratio": ("Частка кадрів у центрі", "0–1", "частка кадрів з e ≤ center_deg"),
-    "fov_ratio": ("Частка кадрів з ціллю в полі зору", "0–1", "|e_p| ≤ HFOV/2 і |e_t| ≤ VFOV/2, лише кадри з видимою ціллю"),
+    "fov_ratio": ("Частка кадрів з ціллю в кадрі", "0–1", "правда сцени: x_screen_px кадру є (truth.csv); без неї -- |e_x| ≤ HFOV/2 і |e_y| ≤ VFOV/2; лише кадри з видимою ціллю"),
+    "fov_ratio_geom": ("Частка кадрів у полі зору (геометрія)", "0–1", "|e_x| ≤ HFOV/2 і |e_y| ≤ VFOV/2 за θ(t_cap); довідка, відрізняється від fov_ratio на латентність камери і глітчі θ"),
     "n_losses": ("Втрати цілі", "шт.", "епізоди: ціль поза FOV або не детектується > MAX_MISSED_FRAMES кадрів"),
     "t_reacq_mean": ("Середня тривалість втрати", "с", "від початку втрати до повторного захоплення"),
     "n_not_reacquired": ("Втрати без захоплення", "шт.", "епізоди, що тривали до кінця прогону"),
     "t_reappear_detect_mean": ("Час виявлення після появи", "с", "С5: від visible 0 → 1 до першої детекції"),
-    "pred_err_rms": ("Похибка прогнозу, СКЗ", "°", "√mean(|φ_pred(t) − φ_ref(t + horizon)|²)"),
+    "pred_err_rms": ("Похибка прогнозу, СКЗ", "°", "√mean(∠(φ_pred(t), φ_ref(t + horizon))²), кут по сфері"),
     "n_stops": ("Зупинки цілі", "шт.", "С4: ділянки segment = stop ≥ 0.5 с"),
     "overshoot_deg": ("Перерегулювання, середнє", "°", "після зупинок цілі"),
     "overshoot_max_deg": ("Перерегулювання, максимум", "°", "після зупинок цілі"),
@@ -78,6 +79,7 @@ METRIC_INFO = {
     "act_tilt_dead_mean": ("Мертвий час tilt", "с", "t_start − t_cmd, середнє"),
     "n_steps": ("Кроків", "шт.", "identify step: рядків steps.csv"),
     "has_truth": ("Є еталон", "", "truth.csv (лише симуляція)"),
+    "metrics_version": ("Версія формул метрик", "", "2 -- похибка по сфері, ціль у кадрі з truth.csv (02.12.2026); без ключа -- стара (різниця кутів серво)"),
     "n_frames": ("Кадрів", "шт.", "рядків frames.csv"),
     "duration_s": ("Тривалість", "с", "runtime.json або t_cap"),
 }
@@ -224,15 +226,19 @@ def _newest_input(path):
 
 
 def cached_summary(path):
-    """summary.json, якщо він є і не старший за файли прогону; інакше None."""
+    """summary.json, якщо він є, не старший за файли прогону і тієї ж версії формул; інакше None."""
     p = os.path.join(path, "summary.json")
     if not os.path.exists(p) or os.path.getmtime(p) < _newest_input(path):
         return None
     try:
         with open(p, encoding="utf-8") as fh:
-            return json.load(fh)
+            data = json.load(fh)
     except (OSError, ValueError):
         return None
+    # Пораховано старими формулами (до METRICS_VERSION) -- перерахувати.
+    if data.get("has_truth") and data.get("metrics_version") != METRICS_VERSION:
+        return None
+    return data
 
 
 def identify_summary(run):

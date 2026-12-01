@@ -6,6 +6,8 @@
                                                       таблиці затримки для розділу 4
   python analyze.py export <прогін|серія> [--out файл.xlsx]
                                                       експорт в Excel (analysis/export.py)
+  python analyze.py summary runs/test_<час> [...]     перерахувати summary.csv серії тесту GUI
+                                                      (оригінал -> summary.orig.csv, якщо його ще немає)
 """
 
 import argparse
@@ -218,6 +220,39 @@ def cmd_camdelay(args):
         print("Оцінки немає: потрібні прогони з реальною камерою, де людину видно і камера рухалась.")
 
 
+# Колонки summary.csv серії тесту GUI, що описують прогін (решта -- метрики run_metrics).
+SERIES_PARAM_COLUMNS = ("run", "scenario", "predictor", "speed", "speed_var", "distance", "height", "repeat")
+
+
+def resummarize_series(series_dir, backup=True):
+    """Перераховує метрики в summary.csv серії тесту GUI поточними формулами.
+
+    Параметри прогонів і набір колонок беруться з наявного summary.csv; оригінал зберігається
+    як summary.orig.csv (якщо такого ще немає -- перший оригінал не перезаписується).
+    """
+    import shutil
+    path = os.path.join(series_dir, "summary.csv")
+    orig = os.path.join(series_dir, "summary.orig.csv")
+    df = pd.read_csv(orig if os.path.exists(orig) else path)
+    if backup and not os.path.exists(orig):
+        shutil.copy2(path, orig)
+    keys = [c for c in df.columns if c not in SERIES_PARAM_COLUMNS]
+    for i, name in enumerate(df["run"]):
+        s, _ = run_metrics(load_run(os.path.join(series_dir, name)))
+        for k in keys:
+            df.at[i, k] = s.get(k)
+        print(f"  {name}: e_mean_abs={s.get('e_mean_abs')}, fov_ratio={s.get('fov_ratio')}")
+    df.to_csv(path, index=False, encoding="utf-8-sig")
+    return df
+
+
+def cmd_summary(args):
+    for series in args.series:
+        print(series)
+        resummarize_series(series)
+        print(f"-> {os.path.join(series, 'summary.csv')}")
+
+
 def cmd_export(args):
     from analysis.export import export_path
     out = export_path(args.path, args.out, args.center_deg, progress=print)
@@ -265,6 +300,10 @@ def main(argv=None):
     p.add_argument("--out", default=None, help="Файл .xlsx (за замовчуванням у самій папці)")
     p.add_argument("--center-deg", type=center_arg, default=DEFAULT_CENTER_DEG)
     p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("summary", help="Перерахувати summary.csv серії тесту GUI (оригінал -> summary.orig.csv)")
+    p.add_argument("series", nargs="+", help="Папки серій runs/test_<час>")
+    p.set_defaults(func=cmd_summary)
 
     args = parser.parse_args(argv)
     args.func(args)

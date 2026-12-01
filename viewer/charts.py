@@ -184,7 +184,7 @@ def draw_angles(fig, data, theme, opts):
 
 
 def draw_errors(fig, data, theme, opts):
-    """e(t), e_p(t), e_t(t) (еталон) і e_img(t) (детекція); втрати цілі -- червона смуга."""
+    """e(t), e_x(t), e_y(t) (еталон) і e_img(t) (детекція); втрати цілі -- червона смуга."""
     err = data.err
     if err is None or len(err) == 0:
         return _message(fig, "Немає кадрів (frames.csv) -- похибку не пораховано.", theme)
@@ -194,9 +194,10 @@ def draw_errors(fig, data, theme, opts):
     axes = list(fig.subplots(2 if has_e else 1, 1, sharex=True, squeeze=False)[:, 0])
     if has_e:
         ax = axes[0]
-        ax.plot(t, err["e"], color=theme["e"], lw=1.1, label="e = √(e_p² + e_t²)")
-        ax.plot(t, err["e_p"], color=theme["e_p"], lw=0.7, alpha=0.8, label="e_p = φ_ref,p − θ_p")
-        ax.plot(t, err["e_t"], color=theme["e_t"], lw=0.7, alpha=0.8, label="e_t = φ_ref,t − θ_t")
+        ax.plot(t, err["e"], color=theme["e"], lw=1.1, label="e = ∠(ціль, вісь камери)")
+        if "e_x" in err:
+            ax.plot(t, err["e_x"], color=theme["e_p"], lw=0.7, alpha=0.8, label="e_x -- по горизонталі кадру")
+            ax.plot(t, err["e_y"], color=theme["e_t"], lw=0.7, alpha=0.8, label="e_y -- по вертикалі кадру")
         ax.axhline(0, color=theme["muted"], lw=0.6)
         ax.set_ylabel("похибка, °")
         rms = data.summary.get("e_rms")
@@ -343,15 +344,15 @@ def plots_for(data):
 
 # ---------------------------------------------------------------- порівняння
 def draw_compare(fig, datas, theme, opts):
-    """Кілька прогонів: e(t) і φ_ref − θ по осях (або e_img, якщо еталону немає)."""
+    """Кілька прогонів: e(t) і її компоненти в кадрі e_x, e_y (або e_img, якщо еталону немає)."""
     datas = [d for d in datas if d.err is not None and len(d.err)]
     if not datas:
         return _message(fig, "Оберіть у дереві прогони з кадрами (Ctrl/Shift + клік).", theme)
     has_truth = any("e" in d.err for d in datas)
     if has_truth:
         axes = fig.subplots(3, 1, sharex=True)
-        rows = (("e", "e, °", "Похибка утримання e(t)"), ("e_p", "φ_ref − θ, pan, °", "pan: φ_ref − θ"),
-                ("e_t", "φ_ref − θ, tilt, °", "tilt: φ_ref − θ"))
+        rows = (("e", "e, °", "Похибка утримання e(t), кут по сфері"),
+                ("e_x", "e_x, °", "по горизонталі кадру: e_x"), ("e_y", "e_y, °", "по вертикалі кадру: e_y"))
     else:
         axes = [fig.add_subplot(111)]
         rows = (("e_img", "e_img, °", "Похибка з детекції e_img(t)"),)
