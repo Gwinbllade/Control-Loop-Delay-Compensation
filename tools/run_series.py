@@ -1,0 +1,151 @@
+"""Серія тесту без GUI: той самий цикл, що «🧪 Тест…» (SeriesWorker у gui_testmode.py), зі справжніми серво.
+
+Кожен предиктор -- окрема серія (ітерація) у папці групи: <група>/<NN>_<предиктор>/ з plan.json, прогонами
+і summary.csv (run_metrics, як у GUI; вікно результатів і переглядач її відкривають). Предиктори
+проганяються по черзі; драйвер серво відкривається один раз на запуск.
+
+Прогони одного предиктора: швидкості × повтори без зміни швидкості (speed_var = 0), плюс
+--accel-var > 0 -- по --accel-repeats прогонів на кожну швидкість зі зміною швидкості ±accel-var %
+(ціль розганяється і гальмує, SpeedProfile). Порядок: повтор -> швидкість (як у GUI), потім розгін.
+
+  python tools/run_series.py --port COM3 --scenario complex_front --predictors ema taimm \\
+      --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/front60_20261202
+  python tools/run_series.py ... --predictors pred_ang_ab --index 6   # одна ітерація з номером 06
+
+Запускати з кореня проєкту. COM3 не має бути зайнятий GUI чи іншим процесом.
+"""
+
+import argparse
+import json
+import os
+import sys
+import threading
+import traceback
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from gui_testmode import run_name, summarize_series  # noqa: E402
+from tracker.pipeline import PipelineOptions, build_pipeline  # noqa: E402
+from tracker.prediction import PREDICTORS  # noqa: E402
+from tracker.runlog import finish_run_logging, run_config, start_run_logging  # noqa: E402
+from tracker.sim import SimParams, settings  # noqa: E402
+
+# Предиктори, які порівнюються в GUI (без box -- він для людей, gui.HIDDEN_PREDICTORS).
+DEFAULT_PREDICTORS = ["ema", "pred_img_ema", "pred_img_ab", "pred_img_kalman", "pred_ang_ema", "pred_ang_ab",
+                      "pred_ang_kalman", "taimm"]
+SUMMARY_COLUMNS = ["run", "speed", "speed_var", "repeat", "e_mean_abs", "e_p95", "fov_ratio", "center_ratio",
+                   "n_losses"]
+
+
+def plan_runs(args, predictor):
+    """Прогони одного предиктора: dict як у TestPlan.runs()."""
+    base = {"scenario": args.scenario, "predictor": predictor, "distance": args.distance, "height": args.height}
+    runs = [dict(base, speed=v, speed_var=0, repeat=rep)
+            for rep in range(1, args.repeats + 1) for v in args.speeds]
+    if args.accel_var > 0:
+        runs += [dict(base, speed=v, speed_var=args.accel_var, repeat=rep)
+                 for rep in range(1, args.accel_repeats + 1) for v in args.speeds]
+    return runs
+
+
+def run_predictor(args, series_dir, predictor, driver, stop):
+    """Одна ітерація: усі прогони предиктора в series_dir; повертає (driver, виконані прогони)."""
+    runs = plan_runs(args, predictor)
+    os.makedirs(series_dir, exist_ok=True)
+    with open(os.path.join(series_dir, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump({"scenarios": [args.scenario], "predictors": [predictor], "speeds": args.speeds,
+                   "speed_vars": [0] + ([args.accel_var] if args.accel_var > 0 else []),
+                   "distances": [args.distance], "heights": [args.height], "horizon_s": args.horizon,
+                   "duration_s": args.duration, "repeats": args.repeats, "accel_repeats": args.accel_repeats,
+                   "tool": "tools/run_series.py", "runs": runs}, fh, ensure_ascii=False, indent=2)
+    base_sim = SimParams(640, 480, 60.0, 30.0, args.distance, args.speeds[0], args.height,
+                         settings.DEFAULT_TARGET_SIZE_M, args.latency, 0.0)
+    meta = PREDICTORS.meta(predictor)
+    done, pipe, logger = [], None, None
+    try:
+        for i, r in enumerate(runs, 1):
+            if stop.is_set():
+                break
+            sim = base_sim.with_(speed_m_s=r["speed"], speed_var=r["speed_var"] / 100.0)
+            opts = PipelineOptions(source="sim", driver="serial", port=args.port, scenario=args.scenario,
+                                   sim_params=sim, detector="red_blob", selector="primary", predictor=predictor,
+                                   horizon_s=args.horizon, camera_delay_s=None)
+            pipe = build_pipeline(opts, log=lambda *a: None, driver=driver)
+            driver = pipe.driver
+            cfg = run_config(pipe, source="sim", driver="serial", mode=meta.get("mode", "reactive"),
+                             horizon_s=args.horizon, filter_name=meta.get("filter", "ema"), scenario=args.scenario,
+                             repeat=r["repeat"], sim_params=sim, port=args.port, duration_s=args.duration,
+                             note=f"test {os.path.basename(os.path.dirname(series_dir))}/{predictor}", opts=opts)
+            cfg["test"] = dict(r, index=i, series=os.path.relpath(series_dir, os.path.dirname(args.group)))
+            logger = start_run_logging(pipe, series_dir, cfg, run_name(i, r))
+            pipe.home(details="старт")
+            n = pipe.run(stop, duration=args.duration)
+            finish_run_logging(pipe, logger)
+            # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
+            driver.sample_listener = driver.echo_listener = driver.event_listener = None
+            done.append((logger.path, r))
+            logger = None
+            pipe.camera.close()
+            pipe = None
+            print(f"  {i}/{len(runs)} {run_name(i, r)}: {n} кадрів", flush=True)
+    finally:
+        if pipe is not None:
+            for action in (lambda: finish_run_logging(pipe, logger), pipe.camera.close):
+                try:
+                    action()
+                except Exception:
+                    traceback.print_exc()
+    if done:
+        df = summarize_series(series_dir, done)
+        print(df[[c for c in SUMMARY_COLUMNS if c in df]].round(3).to_string(index=False), flush=True)
+    return driver, done
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    p = argparse.ArgumentParser(description="Серія тесту без GUI: предиктор за предиктором, справжні серво")
+    p.add_argument("--port", required=True)
+    p.add_argument("--scenario", default="complex_front", choices=settings.SCENARIOS)
+    p.add_argument("--predictors", nargs="+", default=DEFAULT_PREDICTORS,
+                   help="Предиктори в порядку ітерацій (за замовч. 8 предикторів GUI)")
+    p.add_argument("--index", type=int, default=1, help="Номер першої ітерації (NN у назві підпапки)")
+    p.add_argument("--speeds", nargs="+", type=float, default=[2.0, 6.0], help="м/с")
+    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--duration", type=float, default=60.0, help="с на прогін")
+    p.add_argument("--accel-var", type=int, default=0,
+                   help="Зміна швидкості ±%% для додаткових прогонів з розгоном (0 -- без них)")
+    p.add_argument("--accel-repeats", type=int, default=1, help="Прогонів з розгоном на кожну швидкість")
+    p.add_argument("--distance", type=float, default=12.0, help="м")
+    p.add_argument("--height", type=float, default=3.0, help="м")
+    p.add_argument("--horizon", type=float, default=0.274, help="Горизонт прогнозу, с")
+    p.add_argument("--latency", type=float, default=0.05, help="Затримка віртуальної камери, с")
+    p.add_argument("--group", default=None, help="Папка групи (за замовч. runs/series_<час>)")
+    args = p.parse_args(argv)
+    args.group = args.group or os.path.join("runs", "series_" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    unknown = [x for x in args.predictors if x not in PREDICTORS.names()]
+    if unknown:
+        p.error(f"невідомі предиктори: {unknown}")
+
+    stop, driver = threading.Event(), None
+    try:
+        for k, pred in enumerate(args.predictors, args.index):
+            series_dir = os.path.join(args.group, f"{k:02d}_{pred}")
+            print(f"ітерація {k:02d}: {pred} -> {series_dir}", flush=True)
+            driver, done = run_predictor(args, series_dir, pred, driver, stop)
+            print(f"готово: {series_dir}, {len(done)} з {len(plan_runs(args, pred))} прогонів", flush=True)
+    except KeyboardInterrupt:
+        stop.set()
+    finally:
+        if driver is not None:
+            try:
+                driver.park(*settings.SIM_HOME)  # додому повільно, як pipeline.home(wait=False)
+                driver.close()
+            except Exception:
+                traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()
