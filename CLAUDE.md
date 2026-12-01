@@ -19,6 +19,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Змінено (01.12.2026, гілка `feature/sim-sphere-speed`, рішення користувача): **з симуляції прибрано відволікачі** (`--distractors`, `--distractor-seed`, `DistractorSpec`, `SimParams.distractors/distractor_seed`, колонки `d<i>_*` у `truth.csv`; останній коміт з ними — `63345be`); **з GUI і режиму тесту прибрано все про людей і пам'ять**: детектори `yolo_person`/`yolox_person`/`hog_person`/`yunet_face` (`gui.HIDDEN_DETECTORS`), предиктор `box` (`gui.HIDDEN_PREDICTORS`), параметри фронтенду (people/hold/r_rel) і вибір цілі (GUI завжди `primary`). Код цих компонентів лишився, вони доступні з `main.py`. **`complex` — нова складна траєкторія по всій сфері камери** (у кутах серво, pan 5–175°, tilt 22–175°: спереду, зеніт, позаду; стара «вісімка» — `FigureEightTrajectory`, основа C4/C5). **Зміна швидкості в процесі руху**: `SimParams.speed_var` (0–1), `--sim-speed-var`, GUI «Зміна швидкості ±, %», у вікні тесту — список `speed_vars` (%) як окремий фактор; `trajectory.SpeedProfile`. У `truth.csv` нова колонка `speed_m_s` — справжня швидкість цілі.
 - Змінено (02.12.2026, гілка `claude/sphere-metric-front-a7efec`, рішення користувача): **похибка наведення в метриках — кутова відстань по сфері** між віссю камери θ і напрямом на ціль φ_ref (`analysis/metrics.py`: `camera_basis`, `camera_errors`, `sphere_angle`), складові в кадрі `e_x`/`e_y` замість різниць кутів серво `e_p`/`e_t` (ті — `d_servo_p/t`, лише довідка), **«ціль у кадрі» — з `truth.csv: x_screen_px`** (`in_frame_truth` → `in_view`; без нього — геометрія `in_fov`), `pred_err_rms` — теж кут по сфері; `summary.json: metrics_version = 2`. Стара метрика біля зеніту й позаду була хибна (серія `test_20261202-002647`: `fov_ratio` 0.70 при правді 0.999, `e_p95` 194° при 37°). Перерахунок серії тесту GUI — `analyze.py summary` (`docs/METRICS.md`, розділ 5).
 - Реалізовано також (02.12.2026, та сама гілка, рішення користувача): **сценарій `complex_front`** — складна траєкторія лише в передній півсфері (`ComplexFrontTrajectory`, нащадок `ComplexTrajectory`: pan 5–175°, tilt 110–178° разом із петлями — без зеніту і позаду; segment `front`), для порівняння методів без перевернутої камери; `complex` по всій сфері без змін (лише межі винесено в атрибути `PAN_RANGE`/`TILT_RANGE`, позиції збігаються до 0.0).
+- Реалізовано також (02.12.2026): **`tools/run_series.py`** — серія тесту без GUI, той самий цикл, що «🧪 Тест…», але **ітераціями** (предиктор за предиктором, кожен — підпапка-серія `<група>/<NN>_<предиктор>/` з `plan.json`, прогонами і `summary.csv`), повтори і додаткові прогони зі зміною швидкості (`--accel-var`). Серії на справжніх серво з `complex_front`: 30 с — `runs/test_20261202-010048`, 60 с × 5 повторів + розгін ±50 % — `runs/front60_20261202`; опис, результати і стартовий перехідний процес (перші ~6 с похибка ≈ 15° у всіх предикторів) — `docs/FRONT_EXPERIMENTS.md`.
 - Не перевірено на обладнанні: усі методи прогнозу і пам'ять перевірені лише в симуляції з віртуальними серво; детектор людей — на фото і на темному кадрі живої камери (людини перед камерою не було). Людина в симуляції не моделюється (рішення користувача).
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
@@ -48,6 +49,7 @@ python viewer.py [runs/серія]             # переглядач прого
 # GUI «🧪 Тест…» -- серія прогонів на штучних сценах (сценарії × предиктори × швидкість × зміна швидкості × відстань × висота)
 python analyze.py export runs/<прогін|серія> [--out файл.xlsx]   # Excel для звіту
 python analyze.py summary runs/test_<час>   # перерахувати summary.csv серії тесту GUI (оригінал -> summary.orig.csv)
+python tools/run_series.py --port COM3 --scenario complex_front --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/<група>   # серія без GUI, предиктор за предиктором
 python tools/get_models.py [--list] [імена] [--onnx]   # ваги детекторів у models/
 python tools/bench_detectors.py           # швидкість детекторів на фото
 ```
@@ -76,6 +78,7 @@ viewer/     window.py                MainWindow: дерево, вкладки, �
             style.py                 тема Qt, кольори графіків DARK/LIGHT
 tools/      get_models.py            завантаження ваг детекторів у models/, експорт ONNX
             resync_servo_time.py     офлайн-перерахунок t_mcu_pc / t_cmd_mcu у прогонах з поганою синхронізацією годинника
+            run_series.py            серія тесту без GUI (цикл SeriesWorker), предиктор за предиктором; повтори, розгін
             bench_detectors.py       заміри детекторів на фото
 models/                              ваги нейромереж (у .gitignore)
 analysis/   io.py                    load_run(), find_runs(), Run
@@ -98,6 +101,7 @@ docs/BOX_PREDICTOR.md                предиктор box: причини «б
 docs/PEOPLE_MEASUREMENT.md           компенсація затримки на людині й обличчі: вимірювальний фронтенд, результати
 docs/REAL_CAMERA.md                  затримка реальної камери, глітчі потенціометрів, різка зміна світла: аналіз, виправлення, перевірка
 docs/CLOCK_SYNC.md                   синхронізація годинника Arduino: дрейф часу МК у серії тесту GUI 01.12.2026, причина, виправлення, офлайн-перерахунок, перевірка
+docs/FRONT_EXPERIMENTS.md            метрика по сфері, сценарій complex_front, tools/run_series.py, серії 30 с і 60 с × 5 на справжніх серво: параметри, результати, стартовий перехідний процес
 docs/SYSTEM_MODEL.md                 модель системи для діаграм: прецеденти, інтерфейси, потоки, контур, алгоритми предикторів, DFD, метрики
 docs/img/                            рисунки до документації
 tracker/

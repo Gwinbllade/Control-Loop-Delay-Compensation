@@ -444,6 +444,8 @@ u = r × d                                                вгору в кадр
 (як живе відео) — метрики без еталону; `truth.csv` без `x_screen_px` — `fov_ratio` за `in_fov`;
 з `latency_s = 0` `fov_ratio` і `fov_ratio_geom` збігаються.
 
+Серії на `complex_front` з новою метрикою і їхній аналіз — [FRONT_EXPERIMENTS.md](FRONT_EXPERIMENTS.md).
+
 **Перерахунок серій.** `python analyze.py summary runs/test_<час>` перераховує `summary.csv`
 серії тесту GUI поточними формулами (оригінал → `summary.orig.csv`, якщо його ще немає).
 Серія `test_20261202-002647` (`complex` по всій сфері, горизонт 274 мс, L = 12 м, H = 3 м),
