@@ -5,3 +5,4 @@ models/
 # ваги, які ultralytics міг завантажити в поточну теку
 /*.pt
 /*.onnx
+videos360/
