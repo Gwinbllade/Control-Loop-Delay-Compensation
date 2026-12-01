@@ -8,7 +8,7 @@
 from collections import deque
 from statistics import median
 
-from .. import config
+from .. import clock, config
 from ..geometry import pixel_to_angles
 
 
@@ -141,6 +141,7 @@ class TrackingRecorder:
             self.log.extra_runtime["frames"] = self.frame_idx
             self.log.extra_runtime["median_frame_period_s"] = median(self._periods)
         sync = getattr(self._driver, "sync", None)
-        if sync is not None and sync.ready:
-            self.log.extra_runtime["clock_sync"] = {"drift_ppm": sync.drift_ppm,
-                                                    "rtt_min_s": sync.rtt_min}
+        if sync is not None:
+            # drift_ppm, n_bins, span_s, rtt_min_s, n_updates, n_resets, last_update_age_s
+            # (last_update_age_s > кількох секунд -- синхронізація не оновлювалась, див. ClockSync)
+            self.log.extra_runtime["clock_sync"] = sync.stats(clock.now())

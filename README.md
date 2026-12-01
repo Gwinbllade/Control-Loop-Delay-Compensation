@@ -721,6 +721,7 @@ python main.py --port COM3 --mode pred_ang --filter taimm --predictor-param ff=f
 | `RED_HSV_RANGES`, `MIN_CONTOUR_AREA` | — | Діапазон кольору та мінімальний розмір плями для `RedBlobDetector` |
 | `SEND_INTERVAL_S` | 0.03 | Як часто надсилати кути на Arduino. **Не збільшуйте**: більша затримка спричиняє коливання |
 | `CLOCK_SYNC_INITIAL`, `CLOCK_SYNC_PERIOD_S` | 20, 0.25 | Синхронізація часу Arduino: кількість запитів на старті і період |
+| `CLOCK_SYNC_STALE_S`, `CLOCK_SYNC_LOG_S`, `CLOCK_SYNC_RESET_S` | 5, 10, 1 | Попередження, якщо Arduino не відповідає на запити часу; як часто писати стан синхронізації в `events.csv`; стрибок часу, після якого синхронізація починається заново |
 
 Межі кутів мають збігатися в `tracker/config.py` і в обох скетчах. Домашню позицію програма
 бере зі скетча `pan_tilt_control.ino` (рядок `READY … HOME=…`), тож досить змінити її там і
