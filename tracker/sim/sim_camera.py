@@ -11,15 +11,13 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import Optional
-
 import numpy as np
 
 from .. import clock
 from . import settings
 from .render import Mesh, PinholeCamera, Renderer
-from .scene import DISTRACTOR_COLORS, Scene, drone_mesh
-from .trajectory import make_distractors, make_trajectory, reference_angles
+from .scene import Scene, drone_mesh
+from .trajectory import make_trajectory, reference_angles
 
 
 @dataclass(frozen=True)
@@ -35,10 +33,9 @@ class SimParams:
     height_m: float = settings.DEFAULT_HEIGHT_M
     target_size_m: float = settings.DEFAULT_TARGET_SIZE_M
     latency_s: float = settings.DEFAULT_LATENCY_S
-    # Додаткові червоні дрони-відволікачі, 0..8 (trajectory.distractor_specs) -- для селектора memory.
-    distractors: int = 0
-    # None -- фіксований набір (перші 3 -- DISTRACTOR_SPECS); число -- випадкова генерація з цим seed.
-    distractor_seed: Optional[int] = None
+    # Зміна швидкості цілі в процесі руху, 0..1 (trajectory.SpeedProfile): швидкість гуляє
+    # в межах speed_m_s·(1 ± speed_var) з розгонами і гальмуваннями; 0 -- сталий темп.
+    speed_var: float = 0.0
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -63,11 +60,11 @@ class SimCamera:
         segment     мітка фази сценарію (див. trajectory.py);
         x_world, y_world, z_world  положення центру цілі, м;
         cam_pan, cam_tilt          кути серво, з якими відрендерено кадр;
-        d<i>_x_px, d<i>_y_px       проєкція центру i-го відволікача (i = 1..distractors),
-                                   None -- його не видно (ще не з'явився або поза кадром).
+        speed_m_s   справжня лінійна швидкість цілі, м/с (різниця положень за SPEED_DT_S).
     """
 
     TRAIL_S = 6.0  # скільки секунд траєкторії тримати для оглядової сцени
+    SPEED_DT_S = 0.05  # крок різниці для справжньої швидкості цілі
 
     def __init__(self, driver, scenario=settings.DEFAULT_SCENARIO, params=None, home=settings.SIM_HOME):
         self.params = params or SimParams()
@@ -75,16 +72,11 @@ class SimCamera:
         self._driver = driver
         self._home = home
         p = self.params
-        self.trajectory = make_trajectory(scenario, p.distance_m, p.speed_m_s, p.height_m)
+        self.trajectory = make_trajectory(scenario, p.distance_m, p.speed_m_s, p.height_m, p.speed_var)
         self.scene = Scene()
         self.renderer = Renderer(self.scene.ground)
         self.camera = PinholeCamera(p.width, p.height, p.hfov_deg, settings.pivot_position())
         self._drone = Mesh.merge(drone_mesh(p.target_size_m))
-        self.distractors = make_distractors(scenario, p.distractors, p.distance_m, p.speed_m_s, p.height_m,
-                                            seed=p.distractor_seed)
-        self._distractor_meshes = [
-            Mesh.merge(drone_mesh(p.target_size_m * d.spec.scale, DISTRACTOR_COLORS[d.spec.shade]))
-            for d in self.distractors]
         self._interval = 1.0 / p.fps
         self._next_due = None
         self._t0 = None
@@ -116,10 +108,6 @@ class SimCamera:
         meshes = [self.scene.static]
         if sample.visible:
             meshes.append(self._drone.transformed(offset=sample.pos))
-        others = [d.sample(t_scen, self.frame_index) for d in self.distractors]
-        for d, mesh in zip(others, self._distractor_meshes):
-            if d.visible:
-                meshes.append(mesh.transformed(offset=d.pos))
         start = clock.now()
         frame = self.renderer.render(self.camera, meshes)
         self.last_render_s = clock.now() - start
@@ -127,28 +115,23 @@ class SimCamera:
         pos = sample.pos
         xy = self._on_screen(pos)
         ref_p, ref_t = reference_angles(pos)
+        prev = self.trajectory.sample(max(0.0, t_scen - self.SPEED_DT_S), self.frame_index).pos
+        speed = (float(np.linalg.norm(np.subtract(pos, prev))) / min(t_scen, self.SPEED_DT_S)
+                 if t_scen > 0 else 0.0)
         self.last_truth = {
             "t_display": t_display, "t_cap": t_cap, "scen_frame": self.frame_index,
             "x_screen_px": None if xy is None else xy[0], "y_screen_px": None if xy is None else xy[1],
             "phi_ref_p": ref_p, "phi_ref_t": ref_t, "visible": int(sample.visible),
             "segment": sample.segment, "x_world": pos[0], "y_world": pos[1], "z_world": pos[2],
-            "cam_pan": pan, "cam_tilt": tilt,
+            "cam_pan": pan, "cam_tilt": tilt, "speed_m_s": speed,
         }
-        for i, d in enumerate(others, 1):
-            dxy = self._on_screen(d.pos) if d.visible else None
-            self.last_truth[f"d{i}_x_px"] = None if dxy is None else dxy[0]
-            self.last_truth[f"d{i}_y_px"] = None if dxy is None else dxy[1]
         with self._lock:
             self._trail.append((t_scen, *pos))
             while self._trail and t_scen - self._trail[0][0] > self.TRAIL_S:
                 self._trail.popleft()
             self._state = {"t_scen": t_scen, "target_pos": np.array(pos, float),
                            "visible": sample.visible, "segment": sample.segment,
-                           "cam_angles": (pan, tilt),
-                           # Для оглядової сцени: положення, розмір відносно цілі, колір, видимість.
-                           "distractors": [{"pos": np.array(d.pos, float), "scale": dt.spec.scale,
-                                            "color": DISTRACTOR_COLORS[dt.spec.shade], "visible": d.visible}
-                                           for d, dt in zip(others, self.distractors)]}
+                           "cam_angles": (pan, tilt), "speed_m_s": speed}
         self.frame_index += 1
         return frame, t_cap
 

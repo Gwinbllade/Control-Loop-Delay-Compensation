@@ -1,8 +1,8 @@
 """Режим тесту GUI: серія прогонів на штучних сценах з варіацією параметрів.
 
 Користувач задає план у модальному вікні (TestDialog): сценарії, предиктори (з горизонтом),
-кількість об'єктів-відволікачів і їх розстановку, селектор цілі, швидкості, відстані й
-висоти траєкторії, тривалість і кількість повторів. План -- декартів добуток усіх списків
+швидкості цілі, зміну швидкості в процесі руху (SimParams.speed_var), відстані й висоти
+траєкторії, тривалість і кількість повторів. План -- декартів добуток усіх списків
 (TestPlan.runs). SeriesWorker проганяє його у фоновому потоці: кожен прогін -- окремий
 build_pipeline з симуляцією і справжніми серво (порт з панелі; драйвер відкривається
 один раз на всю серію, бо відкриття порту перезавантажує Arduino), запис у
@@ -32,9 +32,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from tracker import config
 from tracker.prediction import PREDICTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
-from tracker.selection import SELECTORS
 from tracker.sim import settings
-from tracker.sim.trajectory import MAX_DISTRACTORS
+from tracker.sim.trajectory import MAX_SPEED_VAR
 
 # Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще»)
 METRICS = [
@@ -44,13 +43,10 @@ METRICS = [
     ("center_ratio", "У центрі", "{:.0%}", True),
     ("n_losses", "Втрат", "{:.1f}", False),
     ("detect_ratio", "Детекція", "{:.0%}", True),
-    ("main_selected_ratio", "Основна ціль", "{:.0%}", True),
-    ("id_switches", "Перескоків", "{:.1f}", False),
 ]
 # Параметри плану, за якими можна групувати: ключ рядка -> підпис
-FACTORS = [("predictor", "Предиктор"), ("scenario", "Сценарій"), ("distractors", "Відволікачів"),
-           ("speed", "Швидкість, м/с"), ("distance", "Відстань, м"), ("height", "Висота, м"),
-           ("selector", "Вибір цілі")]
+FACTORS = [("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
+           ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м")]
 SETUP_S = 4.0  # оцінка часу на збирання конвеєра і повернення додому між прогонами, с
 
 
@@ -60,12 +56,11 @@ class TestPlan:
 
     scenarios: List[str] = field(default_factory=lambda: ["complex"])
     predictors: List[str] = field(default_factory=lambda: ["ema", "pred_ang_kalman", "taimm"])
-    distractors: List[int] = field(default_factory=lambda: [0])
     speeds: List[float] = field(default_factory=lambda: [settings.DEFAULT_SPEED_M_S])
+    # Зміна швидкості в процесі руху, % (SimParams.speed_var = % / 100): 0 -- сталий темп.
+    speed_vars: List[int] = field(default_factory=lambda: [0])
     distances: List[float] = field(default_factory=lambda: [settings.DEFAULT_DISTANCE_M])
     heights: List[float] = field(default_factory=lambda: [settings.DEFAULT_HEIGHT_M])
-    selector: str = "primary"
-    distractor_seed: object = None  # None -- фіксована розстановка, число -- випадкова з seed
     horizon_s: float = 0.25
     duration_s: float = 30.0
     repeats: int = 1
@@ -73,11 +68,11 @@ class TestPlan:
     def runs(self):
         """Список прогонів: dict з параметрами кожного (у порядку виконання)."""
         out = []
-        for rep, sc, pr, n, v, d, h in itertools.product(range(1, self.repeats + 1), self.scenarios,
-                                                         self.predictors, self.distractors, self.speeds,
-                                                         self.distances, self.heights):
-            out.append({"scenario": sc, "predictor": pr, "distractors": n, "speed": v, "distance": d,
-                        "height": h, "repeat": rep, "selector": self.selector})
+        for rep, sc, pr, v, sv, d, h in itertools.product(range(1, self.repeats + 1), self.scenarios,
+                                                          self.predictors, self.speeds, self.speed_vars,
+                                                          self.distances, self.heights):
+            out.append({"scenario": sc, "predictor": pr, "speed": v, "speed_var": sv, "distance": d,
+                        "height": h, "repeat": rep})
         return out
 
     def estimate_s(self):
@@ -85,7 +80,7 @@ class TestPlan:
 
 
 def run_name(i, r):
-    return (f"{i:03d}_{r['scenario']}_{r['predictor']}_d{r['distractors']}_v{r['speed']:g}"
+    return (f"{i:03d}_{r['scenario']}_{r['predictor']}_v{r['speed']:g}_sv{r['speed_var']}"
             f"_L{r['distance']:g}_H{r['height']:g}_r{r['repeat']}")
 
 
@@ -108,10 +103,11 @@ def _parse_list(text, cast, lo, hi):
 class TestDialog(QDialog):
     """Налаштування серії тестів (модальне). result_plan() -- TestPlan після «Запустити»."""
 
-    def __init__(self, parent, plan: TestPlan, scenario_names, port_text):
+    def __init__(self, parent, plan: TestPlan, scenario_names, port_text, hidden_predictors=()):
         super().__init__(parent)
         self.setWindowTitle("Режим тесту: серія прогонів на штучних сценах")
         self.setModal(True)
+        self.setMinimumWidth(820)  # списки сценаріїв і предикторів -- без обрізання назв
         self._names = scenario_names
         self._port = port_text
         v = QVBoxLayout(self)
@@ -135,9 +131,10 @@ class TestDialog(QDialog):
         # Предиктори
         g = QGroupBox("Предиктори (методи компенсації затримки)")
         gl = QVBoxLayout(g)
-        self.ls_pred = self._check_list([(n, PREDICTORS.meta(n)["title"]) for n in PREDICTORS.names()],
+        names = [n for n in PREDICTORS.names() if n not in hidden_predictors]
+        self.ls_pred = self._check_list([(n, PREDICTORS.meta(n)["title"]) for n in names],
                                         plan.predictors, tips={n: PREDICTORS.meta(n).get("tip", "")
-                                                               for n in PREDICTORS.names()})
+                                                               for n in names})
         gl.addWidget(self.ls_pred)
         f = QFormLayout()
         self.sp_horizon = QSpinBox()
@@ -150,38 +147,21 @@ class TestDialog(QDialog):
         gl.addLayout(f)
         grid.addWidget(g, 0, 1)
 
-        # Об'єкти
-        g = QGroupBox("Об'єкти в сцені")
-        f = QFormLayout(g)
-        self.ed_distr = QLineEdit(", ".join(str(n) for n in plan.distractors))
-        self.ed_distr.setToolTip(f"Кількість червоних дронів-відволікачів, через кому (0–{MAX_DISTRACTORS}), "
-                                 "напр. «0, 2, 8». Разом з ціллю в сцені 1 + N об'єктів.")
-        f.addRow("Відволікачів (через кому)", self.ed_distr)
-        self.cb_place = QComboBox()
-        self.cb_place.addItem("Фіксована", None)
-        self.cb_place.addItem("Випадкова (seed)", "random")
-        self.cb_place.setCurrentIndex(0 if plan.distractor_seed is None else 1)
-        self.cb_place.setToolTip("Фіксована -- перші 3 як в експериментах docs/MEMORY.md; випадкова -- поведінки, "
-                                 "розміри, відтінки й блимання з seed (той самий seed -- та сама сцена).")
-        f.addRow("Розстановка", self.cb_place)
-        self.sp_seed = QSpinBox()
-        self.sp_seed.setRange(0, 99999)
-        self.sp_seed.setValue(plan.distractor_seed if isinstance(plan.distractor_seed, int) else 5)
-        f.addRow("Seed", self.sp_seed)
-        self.cb_sel = QComboBox()
-        for n in SELECTORS.names():
-            self.cb_sel.addItem(SELECTORS.meta(n)["title"], n)
-        self.cb_sel.setCurrentIndex(max(self.cb_sel.findData(plan.selector), 0))
-        self.cb_sel.setToolTip("Вибір цілі серед кількох об'єктів (з відволікачами -- «Пам'ять про об'єкт»).")
-        f.addRow("Вибір цілі", self.cb_sel)
-        grid.addWidget(g, 1, 0)
-
         # Траєкторія
         g = QGroupBox("Рух цілі і траєкторія")
         f = QFormLayout(g)
         self.ed_speed = QLineEdit(", ".join(f"{x:g}" for x in plan.speeds))
         self.ed_speed.setToolTip("Середня лінійна швидкість цілі, м/с, через кому (0.2–30). C1 її не використовує.")
         f.addRow("Швидкість, м/с", self.ed_speed)
+        max_var = int(round(MAX_SPEED_VAR * 100))
+        self.ed_speed_var = QLineEdit(", ".join(str(x) for x in plan.speed_vars))
+        self.ed_speed_var.setToolTip(
+            f"Зміна швидкості цілі в процесі руху, % через кому (0–{max_var}), напр. «0, 50, 90».\n"
+            "Кожні 1.5–4 с ціль плавно розганяється або гальмує до нової швидкості з діапазону "
+            "«швидкість × (1 ± N %)»; форма шляху та сама, середня швидкість ≈ задана.\n"
+            "Розклад однаковий у всіх прогонах -- предиктори порівнюються на одному русі. "
+            "0 -- сталий темп. C1 не використовує.")
+        f.addRow("Зміна швидкості ±, %", self.ed_speed_var)
         self.ed_dist = QLineEdit(", ".join(f"{x:g}" for x in plan.distances))
         self.ed_dist.setToolTip("Середня відстань від установки до цілі, м, через кому (1–100).")
         f.addRow("Відстань, м", self.ed_dist)
@@ -189,7 +169,7 @@ class TestDialog(QDialog):
         self.ed_height.setToolTip("Висота центру траєкторії над землею, м, через кому (2.5–50; камера на 1.2 м "
                                   "і нижче горизонту не опускається).")
         f.addRow("Висота, м", self.ed_height)
-        grid.addWidget(g, 1, 1)
+        grid.addWidget(g, 1, 0, 1, 2)
 
         # Прогін
         g = QGroupBox("Прогін")
@@ -216,12 +196,10 @@ class TestDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         v.addWidget(self.buttons)
 
-        for w in (self.ed_distr, self.ed_speed, self.ed_dist, self.ed_height):
+        for w in (self.ed_speed, self.ed_speed_var, self.ed_dist, self.ed_height):
             w.textChanged.connect(self._update)
-        for w in (self.sp_horizon, self.sp_seed, self.sp_dur, self.sp_rep):
+        for w in (self.sp_horizon, self.sp_dur, self.sp_rep):
             w.valueChanged.connect(self._update)
-        for w in (self.cb_place, self.cb_sel):
-            w.currentIndexChanged.connect(self._update)
         for w in (self.ls_scen, self.ls_pred):
             w.itemChanged.connect(self._update)
         self._plan = None
@@ -255,9 +233,9 @@ class TestDialog(QDialog):
         if not pred:
             raise ValueError("оберіть хоча б один предиктор")
         try:
-            distr = _parse_list(self.ed_distr.text(), int, 0, MAX_DISTRACTORS)
+            speed_vars = _parse_list(self.ed_speed_var.text(), int, 0, int(round(MAX_SPEED_VAR * 100)))
         except ValueError as exc:
-            raise ValueError(f"відволікачі: {exc}")
+            raise ValueError(f"зміна швидкості: {exc}")
         out = {}
         for key, name, ed, lo, hi in (("speeds", "швидкість", self.ed_speed, 0.2, 30.0),
                                       ("distances", "відстань", self.ed_dist, 1.0, 100.0),
@@ -266,13 +244,11 @@ class TestDialog(QDialog):
                 out[key] = _parse_list(ed.text(), float, lo, hi)
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}")
-        seed = self.sp_seed.value() if self.cb_place.currentData() == "random" else None
-        return TestPlan(scenarios=scen, predictors=pred, distractors=distr, selector=self.cb_sel.currentData(),
-                        distractor_seed=seed, horizon_s=self.sp_horizon.value() / 1000.0,
+        return TestPlan(scenarios=scen, predictors=pred, speed_vars=speed_vars,
+                        horizon_s=self.sp_horizon.value() / 1000.0,
                         duration_s=float(self.sp_dur.value()), repeats=self.sp_rep.value(), **out)
 
     def _update(self, *_):
-        self.sp_seed.setEnabled(self.cb_place.currentData() == "random")
         try:
             plan = self._build()
         except ValueError as exc:
@@ -282,13 +258,10 @@ class TestDialog(QDialog):
             return
         n = len(plan.runs())
         m = plan.estimate_s() / 60
-        warn = ""
-        if max(plan.distractors) > 0 and plan.selector == "primary":
-            warn = " · ⚠ з відволікачами варто обрати «Пам'ять про об'єкт»"
         self.lb_info.setText(f"Прогонів: <b>{n}</b> ({len(plan.scenarios)} сцен. × {len(plan.predictors)} предикт. × "
-                             f"{len(plan.distractors)} × {len(plan.speeds)} × {len(plan.distances)} × "
-                             f"{len(plan.heights)} × {plan.repeats} повт.) · орієнтовно <b>{m:.0f} хв</b> · "
-                             f"серво: справжні, порт {self._port or '—'}{warn}")
+                             f"{len(plan.speeds)} швидк. × {len(plan.speed_vars)} зміна швидк. × "
+                             f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × {plan.repeats} повт.) · "
+                             f"орієнтовно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}")
         self._plan = plan
         self.bt_run.setEnabled(n > 0 and bool(self._port))
 
@@ -326,18 +299,17 @@ def make_series_worker(base_cls):
                     if self._stop.is_set():
                         break
                     sim = base_sim.with_(speed_m_s=r["speed"], distance_m=r["distance"], height_m=r["height"],
-                                         distractors=r["distractors"], distractor_seed=self.plan.distractor_seed)
+                                         speed_var=r["speed_var"] / 100.0)
                     opts = replace(self.opts, source="sim", scenario=r["scenario"], predictor=r["predictor"],
-                                   selector=r["selector"], horizon_s=self.plan.horizon_s, sim_params=sim,
+                                   selector="primary", selector_params={}, horizon_s=self.plan.horizon_s,
+                                   sim_params=sim,
                                    calibrate=self.opts.calibrate and driver is None, detector="red_blob",
                                    detector_params={}, camera_delay_s=None)
+                    params = (f"{r['speed']:g} м/с ±{r['speed_var']} % · {r['distance']:g} м · "
+                              f"H {r['height']:g} м · повтор {r['repeat']}")
                     self.current_text = (f"Тест {i}/{self.total} · {r['scenario']} · "
-                                         f"{PREDICTORS.meta(r['predictor'])['title']} · відволікачів "
-                                         f"{r['distractors']} · {r['speed']:g} м/с · {r['distance']:g} м · "
-                                         f"H {r['height']:g} м · повтор {r['repeat']}")
-                    self.status.emit(f"Тест {i}/{self.total}: {r['scenario']} · {r['predictor']} · "
-                                     f"відволікачів {r['distractors']} · {r['speed']:g} м/с · "
-                                     f"{r['distance']:g} м · H {r['height']:g} м · повтор {r['repeat']}")
+                                         f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
+                    self.status.emit(f"Тест {i}/{self.total}: {r['scenario']} · {r['predictor']} · {params}")
                     self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
                     driver = self.pipeline.driver
                     meta = PREDICTORS.meta(r["predictor"])
