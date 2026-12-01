@@ -198,8 +198,9 @@ class PlotsTab(QWidget):
 _PLOT_NOTES = {
     "angles": "φ_ref -- truth.csv, інтерпольовано на t_cap; θ -- servo.csv (theta_*_meas за t_mcu_pc) на t_cap; "
               "φ, φ_pred -- frames.csv. Розрахунок -- analysis.metrics.frame_errors.",
-    "errors": "e = φ_ref − θ на t_cap (лише симуляція), e_img = √(α² + β²) з frames.csv; червона смуга -- "
-              "кадри у стані втрати (колонка lost, frame_errors).",
+    "errors": "e -- кут по сфері між напрямом на ціль φ_ref і віссю камери θ на t_cap (лише симуляція), "
+              "e_x / e_y -- його складові в кадрі; e_img = √(α² + β²) з frames.csv; червона смуга -- "
+              "кадри у стані втрати (колонка lost, frame_errors; ціль поза кадром -- за truth.csv).",
     "servo": "cmd -- завдання регулятора (frames.csv, дійсне), точки -- надіслані округлені команди (cmds.csv, "
              "t_cmd_sent), уставка на МК і виміряний кут -- servo.csv за часом МК.",
     "latency": "τ_det = t_det_end − t_det_start, τ_proc = t_cmd_ready − t_det_end (frames.csv); τ_tx -- cmds.csv "
@@ -277,7 +278,7 @@ class TablesTab(QWidget):
 
 # ---------------------------------------------------------------- Порівняння
 class CompareTab(QWidget):
-    """Кілька обраних прогонів: e(t) і φ_ref − θ на одному графіку + таблиця метрик."""
+    """Кілька обраних прогонів: e(t), e_x(t), e_y(t) на одному графіку + таблиця метрик."""
 
     def __init__(self, parent=None):
         super().__init__(parent)

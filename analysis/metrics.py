@@ -13,6 +13,13 @@ OSC_HYSTERESIS_DEG = 0.2  # перетин нуля рахується, лише
 STOP_SPEED_DEG_S = 0.5  # швидше -- ціль рухається
 STOP_MIN_S = 0.5  # коротші зупинки не аналізуються
 DRIFT_WINDOW_S = 60.0
+TRUTH_MATCH_S = 0.002  # рядок truth.csv належить кадру, якщо t_display + latency_s = t_cap з такою точністю
+# Версія формул: 2 -- похибка як кутова відстань по сфері, «ціль у кадрі» з truth.csv (02.12.2026).
+# Записується в summary.json; кеш переглядача з іншою версією вважається застарілим.
+METRICS_VERSION = 2
+# Відображення кутів серво на орієнтацію камери (tracker/sim/settings.py) -- значення за замовчуванням,
+# якщо в знімку config.json прогону їх немає.
+DEFAULT_GEOMETRY = {"PAN_DIR": -1, "TILT_DIR": 1, "PAN_FORWARD_DEG": 90.0, "TILT_LEVEL_DEG": 180.0}
 
 
 # ---------------------------------------------------------------- вирівнювання
@@ -48,6 +55,75 @@ def servo_time(servo):
     return servo["t_pc_recv"]
 
 
+# ---------------------------------------------------------------- геометрія сфери
+def run_geometry(run):
+    """Знаки й нулі відображення «кути серво -> камера» на момент прогону (знімок config.json)."""
+    return {k: float(run.cfg(k, v)) for k, v in DEFAULT_GEOMETRY.items()}
+
+
+def camera_basis(pan, tilt, geom=None):
+    """Кути серво -> орти камери у світі (d -- вісь, r -- праворуч, u -- вгору), масиви (N, 3).
+
+    Те саме, що settings.map_servo_to_camera + render.basis:
+        yaw = −PAN_DIR·(pan − PAN_FORWARD_DEG),  pitch = −TILT_DIR·(tilt − TILT_LEVEL_DEG),
+        d = (−sin yaw·cos pitch, cos yaw·cos pitch, sin pitch),  r = (cos yaw, sin yaw, 0),  u = r × d.
+    За зенітом (pitch > 90°) камера «догори ногами» -- u дивиться вниз, як і в рендері кадру.
+    """
+    g = geom or DEFAULT_GEOMETRY
+    pan = np.asarray(pan, float)
+    tilt = np.asarray(tilt, float)
+    yaw = np.radians(-g["PAN_DIR"] * (pan - g["PAN_FORWARD_DEG"]))
+    pitch = np.radians(-g["TILT_DIR"] * (tilt - g["TILT_LEVEL_DEG"]))
+    cp, sp, cy, sy = np.cos(pitch), np.sin(pitch), np.cos(yaw), np.sin(yaw)
+    d = np.stack([-sy * cp, cy * cp, sp], axis=-1)
+    r = np.stack([cy, sy, np.zeros_like(cy)], axis=-1)
+    u = np.cross(r, d)
+    return d, r, u
+
+
+def servo_direction(pan, tilt, geom=None):
+    """Кути серво -> одиничний напрям осі камери у світі, (N, 3)."""
+    return camera_basis(pan, tilt, geom)[0]
+
+
+def sphere_angle(a, b):
+    """Кут між напрямами a і b (рядки (N, 3)), градуси; atan2 -- точно і для малих кутів."""
+    a = np.asarray(a, float)
+    b = np.asarray(b, float)
+    cross = np.linalg.norm(np.cross(a, b), axis=-1)
+    dot = np.sum(a * b, axis=-1)
+    return np.degrees(np.arctan2(cross, dot))
+
+
+def camera_errors(target_dir, pan, tilt, geom=None):
+    """Похибка наведення: напрям на ціль відносно камери з кутами серво (pan, tilt).
+
+    Повертає (e, e_x, e_y), градуси:
+        e   = ∠(ціль, d) -- кутова відстань по сфері (не залежить від пари кутів серво);
+        e_x = atan2(ціль·r, ціль·d) -- горизонтально в кадрі, > 0 -- ціль праворуч від центру;
+        e_y = atan2(ціль·u, ціль·d) -- вертикально в кадрі, > 0 -- ціль вище центру.
+    Для пінхол-камери ціль у кадрі ⇔ |e_x| ≤ HFOV/2 і |e_y| ≤ VFOV/2 (піксель x = cx + f·tan e_x).
+    """
+    d, r, u = camera_basis(pan, tilt, geom)
+    a = np.asarray(target_dir, float)
+    ad = np.sum(a * d, axis=-1)
+    e = sphere_angle(a, d)
+    e_x = np.degrees(np.arctan2(np.sum(a * r, axis=-1), ad))
+    e_y = np.degrees(np.arctan2(np.sum(a * u, axis=-1), ad))
+    return e, e_x, e_y
+
+
+def _interp_dir(t_src, dirs, t_dst):
+    """Лінійна інтерполяція одиничних напрямів по компонентах з нормуванням; поза діапазоном -- NaN.
+
+    Інтерполюється напрям, а не кути серво: φ_ref перескакує між парами кутів «спереду» і «через
+    зеніт» (pan на ~180°), і лінійна інтерполяція кутів між такими кадрами дала б хибний напрям.
+    """
+    out = np.stack([_interp(t_src, dirs[:, k], t_dst) for k in range(3)], axis=-1)
+    n = np.linalg.norm(out, axis=-1, keepdims=True)
+    return out / np.where(n > 0, n, np.nan)
+
+
 def theta_at(run, t):
     """Виміряні кути приводів на моменти t: з servo.csv, інакше з frames.csv."""
     s = run.servo
@@ -58,8 +134,33 @@ def theta_at(run, t):
     return (_interp(f["t_cap"], f["theta_p_meas"], t), _interp(f["t_cap"], f["theta_t_meas"], t))
 
 
+def _truth_in_frame(run, tr, t):
+    """Чи була ціль у самому кадрі t: x_screen_px/y_screen_px рядка truth.csv цього кадру.
+
+    1.0 / 0.0, NaN -- невідомо (немає колонки або рядка). Рядок кадру -- той, у якого
+    t_display + latency_s = t_cap (SimCamera пише t_display = t_cap − latency_s).
+    """
+    if "x_screen_px" not in tr or "y_screen_px" not in tr or len(tr) < 2:
+        return np.full(len(t), np.nan)
+    latency = (run.config.get("sim") or {}).get("latency_s")
+    if latency is None:
+        latency = run.cfg("CAMERA_DELAY_S", 0.05)
+    t_frame = tr["t_display"].to_numpy(float) + float(latency)
+    inside = (tr["x_screen_px"].notna() & tr["y_screen_px"].notna()).to_numpy(float)
+    idx = np.clip(np.searchsorted(t_frame, t), 1, len(t_frame) - 1)
+    left, right = idx - 1, idx
+    near = np.where(np.abs(t - t_frame[left]) <= np.abs(t_frame[right] - t), left, right)
+    ok = np.abs(t_frame[near] - t) <= TRUTH_MATCH_S
+    return np.where(ok, inside[near], np.nan)
+
+
 def frame_errors(run):
-    """Таблиця по кадрах: еталон, виміряний кут, похибки e_p, e_t, e, e_img, ознаки втрати."""
+    """Таблиця по кадрах: еталон, виміряний кут, похибки e, e_x, e_y, e_img, ознаки втрати.
+
+    Похибка -- кутова відстань по сфері між віссю камери (кути серво θ на t_cap) і напрямом на ціль
+    (φ_ref на t_cap), а не різниця кутів серво по осях: та хибна біля зеніту (зсув pan дає
+    ×cos висоти) і позаду (φ_ref і θ -- різні пари кутів того самого напряму). docs/METRICS.md, розділ 3.
+    """
     f = run.frames
     t = f["t_cap"].to_numpy(float)
     out = pd.DataFrame({"t": t, "frame_idx": f["frame_idx"], "detected": f["detected"].astype(bool),
@@ -70,8 +171,11 @@ def frame_errors(run):
     tr = run.truth
     has_truth = len(tr) >= 2 and tr["phi_ref_p"].notna().sum() >= 2
     out.attrs["has_truth"] = has_truth
+    geom = run_geometry(run)
+    out.attrs["geom"] = geom
     if has_truth:
         tr = tr.sort_values("t_display")
+        # φ_ref у шкалі серво -- для графіків і довідки; похибка рахується через напрям.
         out["phi_ref_p"] = _interp(tr["t_display"], tr["phi_ref_p"], t)
         out["phi_ref_t"] = _interp(tr["t_display"], tr["phi_ref_t"], t)
         out["visible"] = _previous(tr["t_display"], tr["visible"].fillna(1), t) > 0.5
@@ -79,18 +183,23 @@ def frame_errors(run):
             idx = np.searchsorted(tr["t_display"].to_numpy(float), t, side="right") - 1
             seg = tr["segment"].to_numpy()
             out["segment"] = np.where(idx >= 0, seg[np.clip(idx, 0, len(seg) - 1)], None)
-        out["e_p"] = out["phi_ref_p"] - out["theta_p"]
-        out["e_t"] = out["phi_ref_t"] - out["theta_t"]
-        out["e"] = np.hypot(out["e_p"], out["e_t"])
+        ref_dir = _interp_dir(tr["t_display"], servo_direction(tr["phi_ref_p"], tr["phi_ref_t"], geom), t)
+        out["e"], out["e_x"], out["e_y"] = camera_errors(ref_dir, out["theta_p"], out["theta_t"], geom)
+        # Стара похибка (до 02.12.2026) -- різниця кутів серво по осях; лише довідка, метрики її не беруть.
+        out["d_servo_p"] = out["phi_ref_p"] - out["theta_p"]
+        out["d_servo_t"] = out["phi_ref_t"] - out["theta_t"]
         hfov, vfov = run.cfg("CAMERA_HFOV_DEG", 60.0), run.cfg("CAMERA_VFOV_DEG", 45.0)
         # Без еталону або θ на кадрі (краї прогону) -- невідомо, NaN, а не «поза FOV».
-        valid_e = out["e_p"].notna() & out["e_t"].notna()
-        in_fov = (out["e_p"].abs() <= hfov / 2) & (out["e_t"].abs() <= vfov / 2)
-        out["in_fov"] = in_fov.where(valid_e)
+        in_fov = (out["e_x"].abs() <= hfov / 2) & (out["e_y"].abs() <= vfov / 2)
+        out["in_fov"] = in_fov.where(out["e"].notna())
+        # Правда про кадр, який бачив детектор (відрендерено з кутом камери на t_display).
+        truth_in = pd.Series(_truth_in_frame(run, tr, t), index=out.index)
+        out["in_frame_truth"] = truth_in.map({1.0: True, 0.0: False})
+        out["in_view"] = out["in_frame_truth"].where(truth_in.notna(), out["in_fov"])
     else:
         out["visible"] = True
 
-    # Втрата цілі: ціль видима (за еталоном), але поза FOV або не детектується
+    # Втрата цілі: ціль видима (за еталоном), але не в кадрі (in_view) або не детектується
     # довше MAX_MISSED_FRAMES кадрів поспіль. Кадри, де ціль навмисно сховано (C5), не рахуються.
     max_missed = run.cfg("MAX_MISSED_FRAMES", 3)
     missed_vis = np.zeros(len(out), int)
@@ -103,7 +212,8 @@ def frame_errors(run):
         missed_vis[i] = count
     lost = (missed_vis > max_missed) & out["visible"].to_numpy(bool)
     if has_truth:
-        lost |= out["visible"].to_numpy(bool) & ~out["in_fov"].fillna(True).astype(bool).to_numpy()
+        in_view = np.array([True if pd.isna(v) else bool(v) for v in out["in_view"]], bool)
+        lost |= out["visible"].to_numpy(bool) & ~in_view
     out["lost"] = lost
     return out
 
@@ -147,13 +257,19 @@ def reappear_times(err):
 
 
 def stop_intervals(err, truth):
-    """Ділянки, де ціль стоїть: segment == 'stop' або кутова швидкість еталону < STOP_SPEED_DEG_S."""
+    """Ділянки, де ціль стоїть: segment == 'stop' або кутова швидкість еталону по сфері < STOP_SPEED_DEG_S."""
     if "segment" in err and (err["segment"] == "stop").any():
         still = (err["segment"] == "stop").to_numpy()
     else:
         t = err["t"].to_numpy(float)
-        dt = np.gradient(t)
-        speed = np.hypot(np.gradient(err["phi_ref_p"]), np.gradient(err["phi_ref_t"])) / np.where(dt > 0, dt, np.nan)
+        a = servo_direction(err["phi_ref_p"], err["phi_ref_t"], err.attrs.get("geom"))
+        # Кутова швидкість напряму на ціль: середнє двох сусідніх кроків (як np.gradient), °/с.
+        speed = np.full(len(t), np.inf)
+        if len(t) > 1:
+            dt = np.diff(t)
+            step = sphere_angle(a[1:], a[:-1]) / np.where(dt > 0, dt, np.nan)
+            speed[0], speed[-1] = step[0], step[-1]
+            speed[1:-1] = (step[:-1] + step[1:]) / 2
         still = np.nan_to_num(speed, nan=np.inf) < STOP_SPEED_DEG_S
     intervals = []
     i = 0
@@ -172,19 +288,26 @@ def stop_intervals(err, truth):
 
 
 def stop_response(err, intervals):
-    """Перерегулювання, час встановлення в ±1° і кількість коливань після зупинки цілі."""
+    """Перерегулювання, час встановлення в ±1° і кількість коливань після зупинки цілі.
+
+    По осях кадру (e_x, e_y). Рух цілі перед зупинкою -- зсув напряму на ціль за 5 кадрів,
+    спроєктований на r і u камери на початку зупинки (не різниця кутів серво).
+    """
     overs, settles, oscs = [], [], []
+    geom = err.attrs.get("geom")
+    ref = servo_direction(err["phi_ref_p"], err["phi_ref_t"], geom)
     for i, j in intervals:
         k0 = max(0, i - 5)
-        for axis in ("p", "t"):
-            ref = err[f"phi_ref_{axis}"].to_numpy(float)
+        _, r_i, u_i = camera_basis(err["theta_p"].iat[i], err["theta_t"].iat[i], geom)
+        delta = ref[i] - ref[k0]
+        for axis, basis in (("x", r_i), ("y", u_i)):
             e = err[f"e_{axis}"].to_numpy(float)[i:j + 1]
             t = err["t"].to_numpy(float)[i:j + 1]
-            move = ref[i] - ref[k0]
-            if abs(move) < 0.5 or not np.isfinite(e).any():
-                continue  # по цій осі ціль перед зупинкою не рухалась
+            move = float(np.degrees(np.dot(delta, basis)))
+            if not np.isfinite(move) or abs(move) < 0.5 or not np.isfinite(e).any():
+                continue  # по цій осі кадру ціль перед зупинкою не рухалась
             s = math.copysign(1.0, move)
-            # Камера відстає -- e того ж знака, що й рух; проскочила -- протилежного.
+            # Камера відстає -- ціль попереду за рухом, e того ж знака; проскочила -- протилежного.
             overs.append(float(max(0.0, np.nanmax(-s * e))))
             outside = np.where(np.abs(e) > SETTLE_BAND_DEG)[0]
             if len(outside) == 0:
@@ -249,15 +372,16 @@ def drift_table(err, window_s=DRIFT_WINDOW_S):
 
 
 def pred_error(run, err):
-    """Похибка самого прогнозу: phi_pred(t) − phi_ref(t + horizon)."""
+    """Похибка самого прогнозу: кут по сфері між φ_pred(t) і φ_ref(t + horizon)."""
     f = run.frames
     if "phi_pred_p" not in f or f["phi_pred_p"].notna().sum() == 0 or not err.attrs.get("has_truth"):
         return None
+    geom = err.attrs.get("geom")
     tr = run.truth.sort_values("t_display")
     t_future = f["t_cap"].to_numpy(float) + f["horizon_s"].fillna(0).to_numpy(float)
-    ep = f["phi_pred_p"] - _interp(tr["t_display"], tr["phi_ref_p"], t_future)
-    et = f["phi_pred_t"] - _interp(tr["t_display"], tr["phi_ref_t"], t_future)
-    return _stats_abs(np.hypot(ep, et))["rms"]
+    ref = _interp_dir(tr["t_display"], servo_direction(tr["phi_ref_p"], tr["phi_ref_t"], geom), t_future)
+    pred = servo_direction(f["phi_pred_p"], f["phi_pred_t"], geom)
+    return _stats_abs(sphere_angle(pred, ref))["rms"]
 
 
 def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
@@ -273,21 +397,24 @@ def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
     s = {"run_id": run.run_id, "scenario": cfg.get("scenario"), "mode": cfg.get("mode"),
          "horizon_s": cfg.get("horizon_s"), "filter": (cfg.get("filter") or {}).get("name"),
          "repeat": cfg.get("repeat"), "n_frames": int(len(f)), "duration_s": duration,
-         "has_truth": bool(err.attrs.get("has_truth"))}
+         "has_truth": bool(err.attrs.get("has_truth")), "metrics_version": METRICS_VERSION}
     tables = {"frame_errors": err}
 
     if s["has_truth"]:
         tot = _stats_abs(err["e"])
         s.update(e_rms=tot["rms"], e_mean_abs=tot["mean_abs"], e_p95=tot["p95"], e_max=tot["max"])
-        for axis in ("p", "t"):
+        for axis in ("x", "y"):
             a = _stats_abs(err[f"e_{axis}"])
             s.update({f"e_rms_{axis}": a["rms"], f"e_mean_abs_{axis}": a["mean_abs"],
                       f"e_p95_{axis}": a["p95"], f"e_max_{axis}": a["max"]})
         valid = err["e"].notna()
         s["center_deg"] = center_deg
         s["center_ratio"] = float((err.loc[valid, "e"] <= center_deg).mean()) if valid.any() else None
-        vis = err["visible"] & valid
-        s["fov_ratio"] = float(err.loc[vis, "in_fov"].astype(float).mean()) if vis.any() else None
+        # Ціль у кадрі: правда сцени (in_frame_truth), де її немає -- геометрія (in_fov); див. in_view.
+        vis = err["visible"] & err["in_view"].notna()
+        s["fov_ratio"] = float(err.loc[vis, "in_view"].astype(float).mean()) if vis.any() else None
+        vis_g = err["visible"] & err["in_fov"].notna()
+        s["fov_ratio_geom"] = float(err.loc[vis_g, "in_fov"].astype(float).mean()) if vis_g.any() else None
         s["pred_err_rms"] = pred_error(run, err)
 
         stops = stop_intervals(err, run.truth)
