@@ -10,7 +10,7 @@ from tracker.registry import parse_params
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.selection import SELECTORS
 from tracker.sim import settings as sim_settings
-from tracker.sim.trajectory import MAX_DISTRACTORS
+from tracker.sim.trajectory import MAX_SPEED_VAR
 
 # Режими наведення і фільтри з ТЗ експериментів плюс усе, що зареєстровано в
 # tracker.prediction.PREDICTORS (новий предиктор додає свій режим/фільтр сам).
@@ -71,12 +71,10 @@ def parse_args(argv=None):
                      help="Імітована затримка камери, с")
     sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
                      help="Розмах цілі-дрона, м")
-    sim.add_argument("--distractors", type=int, choices=range(0, MAX_DISTRACTORS + 1), default=0, metavar="N",
-                     help=f"Додаткові червоні дрони-відволікачі, 0..{MAX_DISTRACTORS} (перевірка --selector "
-                          "memory, docs/MEMORY.md)")
-    sim.add_argument("--distractor-seed", type=int, default=None, metavar="S",
-                     help="Випадкова генерація відволікачів з цим seed (різні поведінки, розміри, відтінки, "
-                          "блимання); без нього -- фіксований набір (перші 3 -- як у docs/MEMORY.md)")
+    sim.add_argument("--sim-speed-var", type=float, default=0.0, metavar="ЧАСТКА",
+                     help=f"Зміна швидкості цілі в процесі руху, 0..{MAX_SPEED_VAR:g}: швидкість гуляє в межах "
+                          "--sim-speed·(1 ± частка) з розгонами і гальмуваннями (за замовч. 0 -- сталий темп; "
+                          "C1 не використовує)")
 
     comp = parser.add_argument_group("компоненти конвеєра (реєстри tracker/registry.py)")
     comp.add_argument("--detector", choices=DETECTORS.names(), default="red_blob",
@@ -133,6 +131,8 @@ def parse_args(argv=None):
     for key, value in (("q", args.filter_q), ("r", args.filter_r)):
         if value is not None:
             args.predictor_params.setdefault(key, value)
+    if not 0.0 <= args.sim_speed_var <= MAX_SPEED_VAR:
+        parser.error(f"--sim-speed-var має бути в межах 0..{MAX_SPEED_VAR:g}")
     if args.source == "sim" and args.scenario is None:
         args.scenario = sim_settings.DEFAULT_SCENARIO
     return args
@@ -145,8 +145,7 @@ def main(argv=None):
     sim_params = SimParams(width=args.sim_res[0], height=args.sim_res[1], hfov_deg=args.sim_hfov,
                            distance_m=args.sim_distance, speed_m_s=args.sim_speed,
                            height_m=args.sim_height, target_size_m=args.target_size,
-                           latency_s=args.sim_latency, distractors=args.distractors,
-                           distractor_seed=args.distractor_seed)
+                           latency_s=args.sim_latency, speed_var=args.sim_speed_var)
     opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
                            scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params,

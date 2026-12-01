@@ -1,25 +1,28 @@
 """Траєкторії цілі: функція часу -> (позиція xyz, visible, segment).
 
-Осі світу -- tracker/sim/settings.py. Усі траєкторії задано відносно
+Осі світу -- tracker/sim/settings.py. Траєкторії C2–C5 задано відносно
 установки через азимут (yaw, той самий знак, що й у камери), горизонтальну
-відстань і висоту над землею, тому вони гарантовано лишаються перед
-установкою: |yaw| ≤ 60°, ціль вище землі. При розумних параметрах
-(відстань ≥ 3 м, висота ≤ 10 м) кути pan/tilt, потрібні для наведення,
-лежать усередині config.PAN/TILT_MIN..MAX (перевіряє reachable_range()).
+відстань і висоту над землею, тому вони лишаються перед установкою:
+|yaw| ≤ 60°, ціль вище землі. При розумних параметрах (відстань ≥ 3 м,
+висота ≤ 10 м) кути pan/tilt, потрібні для наведення, лежать усередині
+config.PAN/TILT_MIN..MAX (перевіряє reachable_range()).
 
 Параметри:
-    distance -- середня горизонтальна відстань від установки, м;
-    speed    -- середня лінійна швидкість цілі, м/с (C1 не використовує:
-                там швидкість задано кутовою, ступенями 10, 20, … °/с);
-    height   -- висота центру траєкторії над землею, м.
+    distance  -- середня горизонтальна відстань від установки, м;
+    speed     -- середня лінійна швидкість цілі, м/с (C1 не використовує:
+                 там швидкість задано кутовою, ступенями 10, 20, … °/с);
+    height    -- висота центру траєкторії над землею, м;
+    speed_var -- зміна швидкості в процесі руху, 0..1 (SpeedProfile): ціль
+                 розганяється і гальмує, швидкість гуляє в межах
+                 speed·(1 ± speed_var); 0 -- рух без зміни темпу. C1 не використовує.
 
 segment -- мітка фази сценарію (для журналу/аналізу):
-    complex -> "complex", C1 -> ω у °/с (число), C2 -> "harmonic",
-    C3 -> "leg<i>" (номер прямого відрізка), C4 -> "move"/"stop",
-    C5 -> "visible"/"hidden", sweep/overhead/dome -> назва, random -> "wp<i>".
-    Відволікачі (DistractorTrajectory, --distractors, --distractor-seed) -> "distractor".
+    complex -> "front"/"zenith"/"back" (ціль спереду, біля зеніту, позаду),
+    C1 -> ω у °/с (число), C2 -> "harmonic", C3 -> "leg<i>" (номер прямого
+    відрізка), C4 -> "move"/"stop", C5 -> "visible"/"hidden",
+    sweep/overhead/dome -> назва, random -> "wp<i>".
 
-Траєкторії sweep, overhead, dome, random задано прямо в кутах серво
+Траєкторії complex, sweep, overhead, dome, random задано прямо в кутах серво
 (_ServoSpace) і проходять майже весь допустимий діапазон: pan 5–175°,
 tilt 20–178° -- спереду, через зеніт і позаду установки. height вони не
 використовують (висоту задає tilt).
@@ -32,6 +35,8 @@ import numpy as np
 
 from .. import config
 from . import settings
+
+MAX_SPEED_VAR = 1.0  # найбільша зміна швидкості: 1 -- від зупинки до подвійної швидкості
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,59 @@ def polar(yaw_deg, dist, z):
     return (-dist * math.sin(a), dist * math.cos(a), z)
 
 
+class SpeedProfile:
+    """Зміна швидкості цілі в процесі руху: множник f(t) і «номінальний час» s(t) = ∫ f dt від 0 до t.
+
+    Через кожні STEP_S (випадково 1.5–4 с) ціль обирає новий множник швидкості
+    з [1 − var, 1 + var] і плавно (косинусом) переходить до нього: розгін,
+    гальмування, ділянки майже сталої швидкості. Середній множник ≈ 1, тож середня
+    швидкість та сама, що й без зміни. Траєкторія береться в момент s(t) замість t:
+    форма шляху не змінюється, змінюється лише темп руху по ньому.
+    Розклад детермінований (SEED) -- однаковий у всіх прогонах з тим самим var,
+    тож предиктори порівнюються на одному й тому самому русі.
+    """
+
+    SEED = 11
+    STEP_S = (1.5, 4.0)
+
+    def __init__(self, var=0.0, seed=SEED):
+        self.var = min(max(float(var), 0.0), MAX_SPEED_VAR)
+        self._rng = np.random.default_rng(seed)
+        self._t = [0.0]  # моменти вузлів, с
+        self._f = [1.0]  # множник у вузлі (старт -- номінальна швидкість)
+        self._s = [0.0]  # s(t) у вузлі
+
+    def _extend(self, t):
+        while self._t[-1] <= t:
+            dt = float(self._rng.uniform(*self.STEP_S))
+            f = 1.0 + self.var * float(self._rng.uniform(-1.0, 1.0))
+            self._s.append(self._s[-1] + dt * (self._f[-1] + f) / 2)
+            self._t.append(self._t[-1] + dt)
+            self._f.append(f)
+
+    def _segment(self, t):
+        self._extend(t)
+        i = int(np.searchsorted(self._t, t, side="right")) - 1
+        dt = self._t[i + 1] - self._t[i]
+        return i, dt, (t - self._t[i]) / dt
+
+    def factor(self, t):
+        """Множник швидкості в момент t (1 -- номінальна)."""
+        if self.var == 0.0 or t <= 0.0:
+            return 1.0
+        i, _, u = self._segment(t)
+        f0, f1 = self._f[i], self._f[i + 1]
+        return f0 + (f1 - f0) * (1.0 - math.cos(math.pi * u)) / 2
+
+    def warp(self, t):
+        """Номінальний час s(t) -- інтеграл множника від 0 до t, с (без зміни швидкості -- t)."""
+        if self.var == 0.0 or t <= 0.0:
+            return t
+        i, dt, u = self._segment(t)
+        f0, f1 = self._f[i], self._f[i + 1]
+        return self._s[i] + dt * (f0 * u + (f1 - f0) * (u - math.sin(math.pi * u) / math.pi) / 2)
+
+
 class Trajectory:
     """Базовий клас. sample(t, frame): t -- час сценарію, с; frame -- номер кадру."""
 
@@ -57,26 +115,36 @@ class Trajectory:
 
 
 class _TimeScaled(Trajectory):
-    """Гладка крива shape(τ) з номінальним часом τ, масштабована до середньої швидкості."""
+    """Гладка крива shape(τ) з номінальним часом τ, масштабована до середньої швидкості.
 
-    def __init__(self, distance, speed, height, nominal_period=20.0):
+    τ = k·s(t), де s(t) -- час з урахуванням зміни швидкості (SpeedProfile).
+    """
+
+    SAMPLES = 4001  # точок для оцінки довжини кривої на [0, nominal_period]
+
+    def __init__(self, distance, speed, height, nominal_period=20.0, speed_var=0.0):
         self.d, self.h = float(distance), float(height)
-        taus = np.linspace(0.0, nominal_period, 4001)
+        self.speed_profile = SpeedProfile(speed_var)
+        taus = np.linspace(0.0, nominal_period, self.SAMPLES)
         pts = np.array([self.shape(tau) for tau in taus])
         length = np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()
-        self._k = max(float(speed), 1e-6) * nominal_period / length  # τ = k·t
+        self._k = max(float(speed), 1e-6) * nominal_period / length  # τ = k·s(t)
 
     def shape(self, tau):
         raise NotImplementedError
 
+    def tau(self, t):
+        return self._k * self.speed_profile.warp(t)
+
     def pos(self, t):
-        return self.shape(self._k * t)
+        return self.shape(self.tau(t))
 
 
-class ComplexTrajectory(_TimeScaled):
-    """Плавна 3D-«вісімка» Ліссажу: азимут sin(θ), висота sin(2θ), відстань sin(3θ)."""
+class FigureEightTrajectory(_TimeScaled):
+    """Плавна 3D-«вісімка» Ліссажу перед установкою: азимут sin(θ), висота sin(2θ),
+    відстань sin(3θ). Основа C4 і C5 (окремим сценарієм не реєструється)."""
 
-    name = "complex"
+    name = "eight"
 
     def shape(self, tau):
         th = 2 * math.pi * tau / 20.0
@@ -86,7 +154,7 @@ class ComplexTrajectory(_TimeScaled):
         return polar(yaw, dist, z)
 
     def sample(self, t, frame=0):
-        return TrajSample(self.pos(t), True, "complex")
+        return TrajSample(self.pos(t), True, "eight")
 
 
 class ArcStepsTrajectory(Trajectory):
@@ -99,8 +167,8 @@ class ArcStepsTrajectory(Trajectory):
     OMEGAS = tuple(range(10, 100, 10))
     AMPL_DEG = 60.0
 
-    def __init__(self, distance, speed, height):
-        self.d, self.h = float(distance), float(height)
+    def __init__(self, distance, speed, height, speed_var=0.0):
+        self.d, self.h = float(distance), float(height)  # speed і speed_var не використовує
 
     def _angle_path(self, t):
         cycle = self.STAGE_S * len(self.OMEGAS)
@@ -140,15 +208,16 @@ class ZigZagTrajectory(Trajectory):
     WAYPOINTS = [(0, 0.0, 1.0), (35, 1.0, 1.0), (-25, 1.5, 0.9), (40, -0.8, 1.1),
                  (-45, 0.2, 1.0), (10, 1.8, 0.95), (-15, -1.0, 1.05)]
 
-    def __init__(self, distance, speed, height):
+    def __init__(self, distance, speed, height, speed_var=0.0):
         self.speed = max(float(speed), 1e-6)
+        self.speed_profile = SpeedProfile(speed_var)
         pts = [np.array(polar(a, distance * k, height + dz)) for a, dz, k in self.WAYPOINTS]
         self.pts = pts + [pts[0]]
         self.lengths = [float(np.linalg.norm(b - a)) for a, b in zip(self.pts[:-1], self.pts[1:])]
         self.total = sum(self.lengths)
 
     def sample(self, t, frame=0):
-        s = (self.speed * t) % self.total
+        s = (self.speed * self.speed_profile.warp(t)) % self.total
         for i, length in enumerate(self.lengths):
             if s <= length or i == len(self.lengths) - 1:
                 k = min(s / length, 1.0) if length > 0 else 0.0
@@ -157,7 +226,7 @@ class ZigZagTrajectory(Trajectory):
             s -= length
 
 
-class StopGoTrajectory(ComplexTrajectory):
+class StopGoTrajectory(FigureEightTrajectory):
     """C4: та сама «вісімка», але з зупинками: MOVE_S рух, STOP_S стоїть."""
 
     name = "C4"
@@ -172,7 +241,7 @@ class StopGoTrajectory(ComplexTrajectory):
         return TrajSample(self.pos(moved), True, "move" if moving else "stop")
 
 
-class BlinkTrajectory(ComplexTrajectory):
+class BlinkTrajectory(FigureEightTrajectory):
     """C5: «вісімка» з періодичним зникненням цілі на 3–10 кадрів.
 
     Розклад зникнень залежить від номера кадру (детермінований, seed),
@@ -181,8 +250,8 @@ class BlinkTrajectory(ComplexTrajectory):
 
     name = "C5"
 
-    def __init__(self, distance, speed, height, seed=1):
-        super().__init__(distance, speed, height)
+    def __init__(self, distance, speed, height, speed_var=0.0, seed=1):
+        super().__init__(distance, speed, height, speed_var=speed_var)
         self._rng = np.random.default_rng(seed)
         self._gaps = []  # (перший кадр, останній кадр) зникнення
         self._next = int(self._rng.integers(20, 46))
@@ -290,14 +359,14 @@ class RandomTrajectory(_ServoSpace):
     N_POINTS = 14
     SEED = 7
 
-    def __init__(self, distance, speed, height):
+    def __init__(self, distance, speed, height, speed_var=0.0):
         rng = np.random.default_rng(self.SEED)
         pts = [(90.0, 170.0, 1.0)]
         for _ in range(self.N_POINTS - 1):
             pts.append((rng.uniform(*FULL_PAN), rng.uniform(*FULL_TILT), rng.uniform(0.8, 1.2)))
         self.pts = pts + [pts[0]]
         self.period = 4.0 * self.N_POINTS
-        super().__init__(distance, speed, height, nominal_period=self.period)
+        super().__init__(distance, speed, height, nominal_period=self.period, speed_var=speed_var)
 
     def _index(self, tau):
         x = (tau % self.period) / self.period * self.N_POINTS
@@ -310,8 +379,56 @@ class RandomTrajectory(_ServoSpace):
         return tuple(a[j] + f * (b[j] - a[j]) for j in range(3))
 
     def sample(self, t, frame=0):
-        i, _ = self._index(self._k * t)
+        i, _ = self._index(self.tau(t))
         return TrajSample(self.pos(t), True, f"wp{i}")
+
+
+class ComplexTrajectory(_ServoSpace):
+    """Складна 3D-траєкторія по всій сфері, яку бачить камера: спереду від горизонту
+    до зеніту, через зеніт позаду установки, з краю до краю по pan.
+
+    Кожна вісь -- коливання на весь діапазон (FULL_PAN, FULL_TILT) з частотною
+    модуляцією: фаза θ(τ) = ωτ + a·sin(Ωτ) росте нерівномірно, тож розмахи мають
+    різну тривалість, а періоди pan (19), tilt (31) і модуляцій (47, 37) несумірні --
+    шлях не повторюється і з часом щільно покриває всю досяжну сферу. Поверх --
+    петлі-маневри радіусом LOOP_DEG (період 3.7), що то з'являються, то зникають
+    (обвідна sin² з періодом 23), і зміна відстані ±30 % (ближче-далі).
+    Старт -- біля домашньої позиції симуляції (pan 90°, tilt ≈ 170°).
+    """
+
+    name = "complex"
+    LOOP_DEG = 7.0
+    NOMINAL_S = 120.0  # вікно оцінки довжини (шлях неперіодичний)
+    SAMPLES = 12001
+
+    def __init__(self, distance, speed, height, speed_var=0.0):
+        super().__init__(distance, speed, height, nominal_period=self.NOMINAL_S, speed_var=speed_var)
+
+    def _base(self, tau):
+        w = 2 * math.pi
+        th_p = w * tau / 19.0 + 0.8 * (math.sin(w * tau / 47.0 + 0.3) - math.sin(0.3))
+        # 1.3 рад: на старті tilt ≈ 168° і росте -- ціль спереду, у кадрі домашньої позиції.
+        th_t = 1.3 + w * tau / 31.0 + 0.7 * math.sin(w * tau / 37.0)
+        loop = self.LOOP_DEG
+        pan = _span((FULL_PAN[0] + loop, FULL_PAN[1] - loop), math.sin(th_p))
+        tilt = _span((FULL_TILT[0] + loop, FULL_TILT[1] - loop), math.sin(th_t))
+        return pan, tilt
+
+    def angles(self, tau):
+        pan, tilt = self._base(tau)
+        w = 2 * math.pi
+        env = math.sin(math.pi * tau / 23.0) ** 2
+        lp = w * tau / 3.7
+        pan += self.LOOP_DEG * env * math.sin(lp)
+        tilt += self.LOOP_DEG * env * math.cos(lp)
+        k = 1.0 + 0.3 * math.sin(w * tau / 13.3 + 0.5) + 0.05 * math.sin(w * tau / 2.9)
+        return pan, tilt, k
+
+    def sample(self, t, frame=0):
+        tau = self.tau(t)
+        tilt = self._base(tau)[1]
+        seg = "front" if tilt >= 110.0 else ("zenith" if tilt > 70.0 else "back")
+        return TrajSample(self.shape(tau), True, seg)
 
 
 _CLASSES = {"complex": ComplexTrajectory, "C1": ArcStepsTrajectory, "C2": HarmonicTrajectory,
@@ -321,172 +438,11 @@ _CLASSES = {"complex": ComplexTrajectory, "C1": ArcStepsTrajectory, "C2": Harmon
 
 
 def make_trajectory(name, distance=settings.DEFAULT_DISTANCE_M, speed=settings.DEFAULT_SPEED_M_S,
-                    height=settings.DEFAULT_HEIGHT_M):
+                    height=settings.DEFAULT_HEIGHT_M, speed_var=0.0):
+    """Траєкторія сценарію name; speed_var -- зміна швидкості в процесі руху (SpeedProfile), 0..1."""
     if name not in _CLASSES:
         raise ValueError(f"Невідомий сценарій {name!r}; доступні: {', '.join(settings.SCENARIOS)}")
-    return _CLASSES[name](distance, speed, height)
-
-
-# ---------------------------------------------------------------- відволікачі
-@dataclass(frozen=True)
-class DistractorSpec:
-    """Як із траєкторії основної цілі (або іншого сценарію) отримати траєкторію відволікача.
-
-    mirror  -- дзеркально відносно площини x = 0 (азимут −yaw): відволікач
-               рухається назустріч цілі й перетинає її шлях у кадрі;
-    phase_s -- зсув у часі, с (від'ємний -- відстає, летить «слідом»);
-               для hover -- момент базової траєкторії, у точці якого він зависає;
-    dz      -- зсув висоти, м (щоб у 3D не зіткнулися);
-    k_dist  -- множник горизонтальної відстані від установки (< 1 -- ближче, більший у кадрі);
-    scale   -- розмір відносно цілі;
-    shade   -- колір корпусу (scene.DISTRACTOR_COLORS): "red" -- як у цілі, "crimson",
-               "scarlet", "maroon" -- інші відтінки червоного (детектор їх теж бачить);
-    appear_s -- з цього часу сценарію відволікач видно (до того -- у кадрі лише ціль,
-               її захоплення однозначне, як коли оператор вказує ціль першою);
-    base    -- сценарій базової траєкторії; None -- той самий, що в цілі;
-    hover   -- зависає (з легким погойдуванням) у точці базової траєкторії на момент
-               phase_s: ціль пролітає повз нерухомий схожий об'єкт;
-    on_s, off_s -- якщо on_s > 0, після появи on_s секунд його видно, off_s -- ні
-               (з'являється і зникає, як за перешкодою).
-    """
-
-    mirror: bool
-    phase_s: float
-    dz: float
-    k_dist: float
-    scale: float
-    shade: str
-    appear_s: float
-    base: str = None
-    hover: bool = False
-    on_s: float = 0.0
-    off_s: float = 0.0
-
-    def describe(self):
-        """Короткий опис поведінки українською (підказка GUI)."""
-        if self.hover:
-            what = "зависає біля шляху цілі"
-        elif self.base is not None:
-            what = f"власний шлях ({self.base})"
-        elif self.mirror:
-            what = "назустріч цілі"
-        else:
-            what = f"слідом за ціллю ({-self.phase_s:.1f} с)" if self.phase_s < 0 else \
-                f"попереду цілі ({self.phase_s:.1f} с)"
-        blink = f", блимає {self.on_s:.1f}/{self.off_s:.1f} с" if self.on_s > 0 else ""
-        return f"{what}, ×{self.scale:.2f}, {self.shade}, з {self.appear_s:.1f} с{blink}"
-
-
-# Фіксований набір (seed = None): --distractors N бере перші N. Порядок важливий --
-# на ньому зроблено експерименти docs/MEMORY.md, розділ 6.
-DISTRACTOR_SPECS = (
-    # 1: назустріч, перетинає шлях цілі в кадрі, на 0.5 м вище і на 10 % далі, на 15 % більший.
-    DistractorSpec(mirror=True, phase_s=0.0, dz=0.5, k_dist=1.1, scale=1.15, shade="red", appear_s=1.5),
-    # 2: «переслідувач» -- та сама траєкторія на 2 с позаду, нижче і ближче, інший відтінок.
-    DistractorSpec(mirror=False, phase_s=-2.0, dz=-0.4, k_dist=0.9, scale=0.85, shade="crimson", appear_s=2.5),
-    # 3: назустріч зі зсувом фази, ближче за ціль -- у кадрі помітно більший.
-    DistractorSpec(mirror=True, phase_s=4.0, dz=-0.25, k_dist=0.85, scale=1.2, shade="red", appear_s=3.5),
-)
-MAX_DISTRACTORS = 8  # межа GUI/CLI і колонок d<i>_* у truth.csv (runlog/fields.py)
-
-# Сценарії для відволікачів із власним шляхом -- з тієї самої «родини», що й ціль,
-# щоб відволікач літав у тій самій частині неба (спереду або по всьому куполу).
-_FRONT_FAMILY = ("complex", "C2", "C3", "C4")
-_DOME_FAMILY = ("sweep", "dome", "random")
-_KINDS = ("cross", "follow", "hover", "own")
-
-
-def random_distractor_specs(n, seed, scenario="complex"):
-    """n випадкових відволікачів (seed -- для відтворюваності).
-
-    Поведінки чергуються (порядок перемішано): cross -- назустріч цілі зі зсувом фази;
-    follow -- той самий шлях позаду або попереду на 1–3.5 с; hover -- зависає біля
-    точки шляху цілі, ціль пролітає поруч; own -- власний шлях іншого сценарію тієї
-    самої родини. Розмір ×0.8–1.25; колір -- половина точно як у цілі, решта інші
-    відтінки червоного; третина блимає. З'являються по черзі з 1.5 с, тож на першому
-    кадрі в полі зору лише ціль. Генерується завжди MAX_DISTRACTORS, повертаються перші
-    n: з тим самим seed більше відволікачів -- ті самі плюс нові.
-    """
-    rng = np.random.default_rng(seed)
-    family = _DOME_FAMILY if scenario in _DOME_FAMILY + ("overhead",) else _FRONT_FAMILY
-    own = [s for s in family if s != scenario] or list(family)
-    kinds = [_KINDS[i % len(_KINDS)] for i in range(MAX_DISTRACTORS)]
-    rng.shuffle(kinds)
-    specs = []
-    for i, kind in enumerate(kinds):
-        appear = 1.5 + 0.9 * i + float(rng.uniform(0.0, 0.6))
-        common = dict(dz=float(rng.uniform(-0.5, 0.6)), k_dist=float(rng.uniform(0.8, 1.2)),
-                      scale=float(rng.uniform(0.8, 1.25)),
-                      shade="red" if rng.random() < 0.5 else str(rng.choice(["crimson", "scarlet", "maroon"])))
-        if rng.random() < 1 / 3:
-            common.update(on_s=float(rng.uniform(2.0, 5.0)), off_s=float(rng.uniform(0.8, 2.5)))
-        if kind == "cross":
-            spec = DistractorSpec(mirror=True, phase_s=float(rng.uniform(-4.0, 4.0)), appear_s=appear, **common)
-        elif kind == "follow":
-            lag = float(rng.uniform(1.0, 3.5)) * (1 if rng.random() < 0.4 else -1)
-            # Слідом -- видно лише тоді, коли його точка шляху вже існує (t + phase ≥ 0).
-            spec = DistractorSpec(mirror=False, phase_s=lag, appear_s=max(appear, -lag + 0.5), **common)
-        elif kind == "hover":
-            # Близько до шляху цілі по висоті -- щоб вона пролітала впритул.
-            common["dz"] = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.25, 0.6))
-            spec = DistractorSpec(mirror=bool(rng.random() < 0.5), phase_s=float(rng.uniform(2.0, 15.0)),
-                                  hover=True, appear_s=appear, **common)
-        else:
-            spec = DistractorSpec(mirror=bool(rng.random() < 0.5), phase_s=float(rng.uniform(0.0, 10.0)),
-                                  base=str(rng.choice(own)), appear_s=appear, **common)
-        specs.append(spec)
-    return specs[:max(0, n)]
-
-
-def distractor_specs(n, seed=None, scenario="complex"):
-    """Специфікації n відволікачів (0..MAX_DISTRACTORS).
-
-    seed = None -- фіксований набір: перші 3 -- DISTRACTOR_SPECS, далі випадкові з
-    seed 0 (з індексом ≥ 3 вони з'являються з ≥ 4.2 с, тобто після фіксованих);
-    число -- усі випадкові з цим seed.
-    """
-    n = max(0, min(int(n), MAX_DISTRACTORS))
-    if seed is not None:
-        return random_distractor_specs(n, int(seed), scenario)
-    return list(DISTRACTOR_SPECS[:n]) + random_distractor_specs(n, 0, scenario)[len(DISTRACTOR_SPECS):]
-
-
-class DistractorTrajectory(Trajectory):
-    """Відволікач: траєкторія основного (або іншого) сценарію, перетворена за DistractorSpec.
-
-    Базова траєкторія -- окремий екземпляр сценарію (у C5 розклад зникнень належить
-    лише цілі: відволікач не зникає, якщо сам не блимає). segment = "distractor".
-    """
-
-    name = "distractor"
-    MIN_Z_M = 1.0  # не нижче: дзеркало і зсув висоти не заводять під землю
-
-    def __init__(self, base, spec):
-        self.base = base
-        self.spec = spec
-
-    def sample(self, t, frame=0):
-        sp = self.spec
-        if sp.hover:
-            x, y, z = self.base.sample(sp.phase_s, 0).pos
-            # Погойдування ~0.3 м: зависання, а не нерухома точка.
-            x += 0.3 * math.sin(0.9 * t + sp.phase_s)
-            z += 0.2 * math.sin(1.3 * t + 2.0 * sp.phase_s)
-        else:
-            x, y, z = self.base.sample(max(0.0, t + sp.phase_s), 0).pos
-        if sp.mirror:
-            x = -x
-        visible = t >= sp.appear_s
-        if visible and sp.on_s > 0:
-            visible = (t - sp.appear_s) % (sp.on_s + sp.off_s) < sp.on_s
-        return TrajSample((x * sp.k_dist, y * sp.k_dist, max(self.MIN_Z_M, z + sp.dz)), visible, "distractor")
-
-
-def make_distractors(name, n, distance=settings.DEFAULT_DISTANCE_M, speed=settings.DEFAULT_SPEED_M_S,
-                     height=settings.DEFAULT_HEIGHT_M, seed=None):
-    """n відволікачів (0..MAX_DISTRACTORS) для сценарію name; seed -- див. distractor_specs."""
-    return [DistractorTrajectory(make_trajectory(spec.base or name, distance, speed, height), spec)
-            for spec in distractor_specs(n, seed, name)]
+    return _CLASSES[name](distance, speed, height, speed_var=speed_var)
 
 
 def _limits_excess(pan, tilt):

@@ -3,8 +3,10 @@
 Запуск: python gui.py
 
 Ліва панель -- джерело кадрів (реальна камера / симуляція), серво (Arduino),
-компоненти конвеєра (детектор, вибір цілі, прогноз -- списки з реєстрів
-tracker/registry.py), параметри симуляції, Старт/Стоп.
+компоненти конвеєра (детектор, прогноз -- списки з реєстрів tracker/registry.py;
+детектори людей і облич, предиктор box і селектор memory в інтерфейс не виводяться,
+вони лишаються в main.py), параметри симуляції, Старт/Стоп, режим тесту.
+Ціль у GUI обирає селектор primary (найбільша/найвпевненіша детекція).
 Головне поле -- оглядова 3D-сцена з вільної камери (ЛКМ -- орбіта, колесо --
 зум, ПКМ -- зсув), вставка "Кадр камери" -- кадр трекера з накладками.
 
@@ -13,7 +15,6 @@ tracker/registry.py), параметри симуляції, Старт/Стоп
 """
 
 import inspect
-import random
 import sys
 import threading
 import traceback
@@ -30,18 +31,16 @@ from tracker import clock, config
 from tracker.detection import DETECTORS
 from tracker.pipeline import PipelineOptions, build_pipeline, draw_overlay
 from tracker.prediction import PREDICTORS
-from tracker.selection import SELECTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import Renderer, Scene, SimParams, make_trajectory, settings
-from tracker.sim.scene import DISTRACTOR_COLORS
-from tracker.sim.trajectory import MAX_DISTRACTORS, distractor_specs, make_distractors
+from tracker.sim.trajectory import MAX_SPEED_VAR
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
                                   OverviewRenderer, estimate_direction)
 
 TITLE = "Віртуальна сцена: супровід цілі поворотною камерою"
 
 SCENARIO_NAMES = {
-    "complex": "Складна 3D-траєкторія",
+    "complex": "Складна 3D-траєкторія по всій сфері",
     "C1": "C1 — дуга, ω ступенями",
     "C2": "C2 — гармонічний рух",
     "C3": "C3 — різка зміна напрямку",
@@ -54,13 +53,16 @@ SCENARIO_NAMES = {
 }
 # Підказки до сценаріїв (показуються в списку і на самому списку).
 SCENARIO_TIPS = {
-    "complex": "Плавна 3D-«вісімка» перед установкою: ліворуч-праворуч, вгору-вниз, ближче-далі.",
+    "complex": "Складна неперіодична 3D-траєкторія по всій сфері, яку бачить камера: спереду від горизонту "
+               "до зеніту, через зеніт позаду установки, з краю до краю по pan;\nрозмахи різної тривалості, "
+               "петлі-маневри, ціль то ближче, то далі. Чим довший прогін і більша швидкість, тим більше "
+               "сфери пройдено (2 м/с: ~45 % за 1 хв, ~90 % за 4 хв).",
     "C1": "Рух по дузі з кутовою швидкістю, що росте ступенями 10, 20, … 90 °/с по 6 с — для ω_max. "
           "Швидкість об'єкта не використовує.",
     "C2": "Гармонічні коливання по горизонталі і вертикалі з різними періодами.",
     "C3": "Рух по ламаній з постійною швидкістю: різка зміна напрямку у вершинах.",
-    "C4": "Та сама «вісімка», але 3 с рух, 2 с зупинка — перерегулювання і час встановлення.",
-    "C5": "«Вісімка», ціль періодично зникає на 3–10 кадрів — повторне захоплення.",
+    "C4": "3D-«вісімка» перед установкою: 3 с рух, 2 с зупинка — перерегулювання і час встановлення.",
+    "C5": "3D-«вісімка», ціль періодично зникає на 3–10 кадрів — повторне захоплення.",
     "sweep": "Проліт від лівого до правого краю (pan 5–175°) низько над горизонтом.",
     "overhead": "Проліт спереду через зеніт назад і знову вперед (tilt 178° → 90° → 20°): "
                 "камера переходить через зеніт і дивиться назад догори ногами.",
@@ -70,6 +72,15 @@ SCENARIO_TIPS = {
               "різкі зміни напрямку в будь-якій частині поля.",
 }
 MAX_SPEED_M_S = 30.0  # максимальна швидкість цілі в інтерфейсі, м/с
+# Не показуються в інтерфейсі (лишаються в main.py: --detector, --mode/--filter, --selector):
+# усе, що стосується людей і облич.
+HIDDEN_DETECTORS = ("yolo_person", "yolox_person", "hog_person", "yunet_face")
+HIDDEN_PREDICTORS = ("box",)
+SPEED_VAR_TIP = (
+    "Зміна швидкості цілі в процесі руху: кожні 1.5–4 с ціль плавно розганяється або гальмує до нової "
+    "швидкості з діапазону «швидкість × (1 ± N %)».\nФорма шляху та сама, змінюється темп руху по ньому; "
+    "середня швидкість ≈ задана. Розклад однаковий у всіх прогонах (порівняння предикторів на одному русі).\n"
+    "0 % — сталий темп; 100 % — від зупинки до подвійної швидкості. C1 не використовує.")
 RESOLUTIONS = [(640, 480), (800, 600), (1280, 720)]
 MAX_RENDER_WIDTH = 1400  # ширше -- рендеримо менше і масштабуємо
 PANEL_WIDTH = 350  # ширина лівої панелі (разом зі смугою прокрутки), px
@@ -117,7 +128,8 @@ QRadioButton:disabled, QCheckBox:disabled { color: #5d6573; }
 
 def segment_label(seg):
     """Мітка фази сценарію (trajectory.py) -> підпис у плашці."""
-    names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка"}
+    names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка",
+             "front": "спереду", "zenith": "біля зеніту", "back": "позаду"}
     if isinstance(seg, str) and seg.startswith("leg"):
         return f"відрізок {int(seg[3:]) + 1}"
     if isinstance(seg, str) and seg.startswith("wp"):
@@ -531,6 +543,7 @@ class MainWindow(QMainWindow):
         self._run_t0 = None
         self._test_plan = TestPlan()  # останній план режиму тесту (заповнює вікно наступного разу)
         self._series_dir = None  # папка завершеної серії -- показати результати після finished
+        self._preview_key = self._preview_path = None  # кеш траєкторії для попереднього перегляду
 
         self.scene = Scene()
         self.renderer = Renderer(self.scene.ground)
@@ -626,7 +639,7 @@ class MainWindow(QMainWindow):
         self.sp_cam_delay.setToolTip(
             "На скільки кадр реальної камери знято раніше, ніж отримано (CAMERA_DELAY_S, як --camera-delay).\n"
             f"За замовчуванням {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс — оцінка з живих прогонів. Замале "
-            "значення розгойдує камеру навколо людини, що стоїть;\nзавелике лише трохи сповільнює наведення. "
+            "значення розгойдує камеру навколо цілі, що стоїть;\nзавелике лише трохи сповільнює наведення. "
             "Перевірити за своїми прогонами: python analyze.py camdelay runs/<прогони> (docs/REAL_CAMERA.md).\n"
             "У симуляції не діє — там «Латентність камери».")
         f.addRow("Затримка камери", self.sp_cam_delay)
@@ -692,6 +705,13 @@ class MainWindow(QMainWindow):
                                     "Сценарій C1 її не використовує: там кутова швидкість росте "
                                     "ступенями 10, 20, … 90 °/с.")
         f.addRow("Швидкість об'єкта", self.sp_speed)
+        self.sp_speed_var = QSpinBox()
+        self.sp_speed_var.setRange(0, int(round(MAX_SPEED_VAR * 100)))
+        self.sp_speed_var.setSingleStep(10)
+        self.sp_speed_var.setSuffix(" %")
+        self.sp_speed_var.setValue(0)
+        self.sp_speed_var.setToolTip(SPEED_VAR_TIP)
+        f.addRow("Зміна швидкості ±", self.sp_speed_var)
         self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " м",
                                        "Середня відстань від установки до цілі. Ближче — та сама швидкість "
                                        "дає більшу кутову швидкість, а ціль у кадрі більша.")
@@ -701,7 +721,7 @@ class MainWindow(QMainWindow):
         self.sp_height = self._dspin(2.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
                                      "Висота центру траєкторії над землею (камера — на 1.2 м і нижче "
                                      "горизонту не дивиться, тому не менше 2.5 м).\n"
-                                     "Сценарії sweep, overhead, dome, random її не використовують: "
+                                     "Сценарії complex, sweep, overhead, dome, random її не використовують: "
                                      "висоту в них задає кут tilt.")
         f.addRow("Висота траєкторії", self.sp_height)
         self.sp_hfov = self._dspin(20.0, 100.0, settings.DEFAULT_HFOV_DEG, 1.0, "°",
@@ -726,36 +746,10 @@ class MainWindow(QMainWindow):
                                    "була стільки мілісекунд тому.\nРегулятор вважає її рівною CAMERA_DELAY_S "
                                    "(50 мс); інше значення перевіряє вплив помилки цієї оцінки.")
         f.addRow("Латентність камери", self.sp_latency)
-        self.sp_distractors = QSpinBox()
-        self.sp_distractors.setRange(0, MAX_DISTRACTORS)
-        f.addRow("Відволікачі", self.sp_distractors)
-        self.cb_dist_mode = compact_combo(QComboBox())
-        self.cb_dist_mode.addItem("Фіксована", None)
-        self.cb_dist_mode.addItem("Випадкова (seed)", "random")
-        self.cb_dist_mode.setToolTip(
-            "Фіксована — перші 3 відволікачі як в експериментах docs/MEMORY.md (назустріч, слідом, "
-            "назустріч ближче), решта — однакові щоразу.\nВипадкова — усі згенеровано з seed: різні "
-            "поведінки (назустріч, слідом/попереду, зависає біля шляху цілі, власний шлях), розміри, "
-            "відтінки червоного; частина блимає. Той самий seed — та сама сцена.")
-        f.addRow("Розстановка", self.cb_dist_mode)
-        row = QHBoxLayout()
-        self.sp_dist_seed = QSpinBox()
-        self.sp_dist_seed.setRange(0, 99999)
-        self.sp_dist_seed.setValue(1)
-        self.sp_dist_seed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.sp_dist_seed.setToolTip("Seed випадкової розстановки відволікачів (пишеться в config.json "
-                                     "прогону — сцену можна відтворити: --distractor-seed).")
-        self.bt_dist_seed = QToolButton()
-        self.bt_dist_seed.setText("🎲")
-        self.bt_dist_seed.setToolTip("Новий випадковий seed")
-        self.bt_dist_seed.clicked.connect(lambda: self.sp_dist_seed.setValue(random.randrange(100000)))
-        row.addWidget(self.sp_dist_seed)
-        row.addWidget(self.bt_dist_seed)
-        f.addRow("Seed", row)
-        for w in (self.cb_res, self.cb_scenario, self.cb_dist_mode):
+        for w in (self.cb_res, self.cb_scenario):
             w.currentIndexChanged.connect(self._on_options_changed)
-        for w in (self.sp_speed, self.sp_distance, self.sp_height, self.sp_hfov, self.sp_size,
-                  self.sp_distractors, self.sp_dist_seed):
+        for w in (self.sp_speed, self.sp_speed_var, self.sp_distance, self.sp_height, self.sp_hfov,
+                  self.sp_size):
             w.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
 
@@ -776,7 +770,7 @@ class MainWindow(QMainWindow):
         self.bt_test = QPushButton("🧪  Тест…")
         self.bt_test.clicked.connect(self.open_test)
         self.bt_test.setToolTip("Режим тесту: серія прогонів на штучних сценах -- кілька сценаріїв, "
-                                "предикторів, кількостей об'єктів, швидкостей і параметрів траєкторії.\n"
+                                "предикторів, швидкостей, зміни швидкості і параметрів траєкторії.\n"
                                 "Параметри -- у вікні, що відкриється; результати -- зведення метрик після серії.")
         v.addWidget(self.bt_test)
         self.lb_status = QLabel("Готово до запуску")
@@ -822,10 +816,13 @@ class MainWindow(QMainWindow):
         self._fit_panel_width()
 
     @staticmethod
-    def _registry_combo(registry, default, **where):
-        """Список компонентів з реєстру: текст -- meta title, дані -- ім'я, підказка -- meta tip."""
+    def _registry_combo(registry, default, exclude=(), **where):
+        """Список компонентів з реєстру: текст -- meta title, дані -- ім'я, підказка -- meta tip.
+        exclude -- імена, які не показувати."""
         cb = QComboBox()
         for name in registry.names(**where):
+            if name in exclude:
+                continue
             meta = registry.meta(name)
             cb.addItem(meta["title"], name)
             cb.setItemData(cb.count() - 1, meta.get("tip", ""), Qt.ItemDataRole.ToolTipRole)
@@ -841,18 +838,17 @@ class MainWindow(QMainWindow):
         return cb
 
     def _build_pipeline_group(self):
-        """Детектор, вибір цілі, прогноз руху і горизонт -- з реєстрів (нові з'являються самі)."""
+        """Детектор, прогноз руху і горизонт -- з реєстрів (нові з'являються самі)."""
         g = QGroupBox("Конвеєр")
         g.setToolTip("Компоненти обробки кадру. Списки заповнюються з реєстрів (tracker/registry.py): "
-                     "новий детектор, селектор чи предиктор з'являється тут без змін у GUI.")
+                     "новий детектор чи предиктор з'являється тут без змін у GUI.\n"
+                     "Ціль серед кількох детекцій -- найбільша/найвпевненіша (селектор primary).")
         self.pipe_group = g
         f = QFormLayout(g)
         f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.cb_detector = self._registry_combo(DETECTORS, "red_blob")
+        self.cb_detector = self._registry_combo(DETECTORS, "red_blob", exclude=HIDDEN_DETECTORS)
         f.addRow("Детектор", self.cb_detector)
-        self.cb_selector = self._registry_combo(SELECTORS, "primary")
-        f.addRow("Вибір цілі", self.cb_selector)
-        self.cb_predictor = self._registry_combo(PREDICTORS, "ema")
+        self.cb_predictor = self._registry_combo(PREDICTORS, "ema", exclude=HIDDEN_PREDICTORS)
         f.addRow("Прогноз руху", self.cb_predictor)
         self.sp_horizon = QSpinBox()
         self.sp_horizon.setRange(0, 1000)
@@ -864,57 +860,20 @@ class MainWindow(QMainWindow):
                                    "Для режиму без прогнозу не використовується.")
         f.addRow("Горизонт", self.sp_horizon)
 
-        # Вимірювальний фронтенд людини/обличчя для методів компенсації затримки
-        # (tracker/prediction/measure.py, docs/PEOPLE_MEASUREMENT.md) -- як --predictor-param.
-        self.cb_people = compact_combo(QComboBox())
-        for text, key, tip in (
-                ("Авто: люди й обличчя", "auto",
-                 "Для детекторів людей і облич (label person/face) -- точка наведення з урахуванням "
-                 "обрізаних краєм кадру країв і розміру цілі, шум ∝ розміру рамки; для дрона -- центр рамки."),
-                ("Для всіх цілей", "on", "Фронтенд і для об'єктів без класу (червоний дрон)."),
-                ("Вимкнено: центр рамки", "off",
-                 "Як до фронтенду: центр рамки зі сталим шумом (для порівняння «як було»).")):
-            self.cb_people.addItem(text, key)
-            self.cb_people.setItemData(self.cb_people.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
-        self.cb_people.setToolTip(
-            "Вимірювання цілі для методів компенсації затримки (people). Людина й обличчя зблизька -- "
-            "не точкова ціль: рамку обрізає край кадру, вона «дихає» на градуси.\n"
-            "Фронтенд перетворює рамку на точку наведення з дисперсією; прогноз (фільтр, TA-IMM-FF) той самий. "
-            "docs/PEOPLE_MEASUREMENT.md")
-        f.addRow("Вимірювання цілі", self.cb_people)
-        self.ch_hold = QCheckBox("Утримувати людину, що стоїть")
-        self.ch_hold.setChecked(bool(config.BOX_HOLD))
-        self.ch_hold.setToolTip(
-            "Вісь стоїть, поки точка наведення в межах частини рамки (≤ 0.2 пів кута огляду), і рушає, "
-            "коли вийде за неї або ціль справді рухається (> 15 °/с).\nКамера не смикається за тремтінням "
-            "рамки людини, що стоїть (hold). Лише для людей і облич.")
-        f.addRow(self.ch_hold)
-        self.sp_r_rel = QSpinBox()
-        self.sp_r_rel.setRange(1, 30)
-        self.sp_r_rel.setSuffix(" % розміру")
-        self.sp_r_rel.setValue(int(round(config.BOX_R_REL * 100)))
-        self.sp_r_rel.setToolTip(
-            "Шум краю рамки як частка її розміру (meas_r_rel, за замовч. 4 %). Більше -- камера спокійніша, "
-            "але трохи більше запізнюється.\nНа відтворенні живих прогонів 8 % зменшує рух камери з TA-IMM-FF "
-            "на ~20 %. Лише для людей і облич.")
-        f.addRow("Шум рамки", self.sp_r_rel)
         self.ch_imm = QCheckBox("IMM: модель маневру (TA-IMM-FF)")
         self.ch_imm.setChecked(bool(config.TAIMM_IMM))
         self.ch_imm.setToolTip(
             "TA-IMM-FF з двома моделями руху (стала швидкість + маневр Зінгера). Без неї -- лише стала "
-            "швидкість (imm=false):\nна справжніх рамках людини камера рухається приблизно в 1.5 раза менше, "
-            "але повільніше реагує на розвороти. Лише для TA-IMM-FF.")
+            "швидкість (imm=false):\nкамера рухається спокійніше, але повільніше реагує на розвороти. "
+            "Лише для TA-IMM-FF.")
         f.addRow(self.ch_imm)
-        self.cb_people.currentIndexChanged.connect(self._on_options_changed)
-        for w in (self.ch_hold, self.ch_imm):
-            w.toggled.connect(self._on_options_changed)
-        self.sp_r_rel.valueChanged.connect(self._on_options_changed)
+        self.ch_imm.toggled.connect(self._on_options_changed)
 
         self.lb_pipe_warn = QLabel()
         self.lb_pipe_warn.setObjectName("status")
         self.lb_pipe_warn.setWordWrap(True)
         f.addRow(self.lb_pipe_warn)
-        for w in (self.cb_detector, self.cb_selector, self.cb_predictor):
+        for w in (self.cb_detector, self.cb_predictor):
             w.currentIndexChanged.connect(self._on_options_changed)
         return g
 
@@ -923,7 +882,7 @@ class MainWindow(QMainWindow):
         meta = DETECTORS.meta(self.cb_detector.currentData())
         if not self.rb_sim.isChecked() and self.sp_cam_delay.value() < 100:
             return (f"⚠ Затримка камери {self.sp_cam_delay.value()} мс замала: реальна — 120–220 мс "
-                    f"(analyze.py camdelay). З меншою камера розгойдується і губить людину; "
+                    f"(analyze.py camdelay). З меншою камера розгойдується і губить ціль; "
                     f"рекомендовано {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс.")
         if self.rb_sim.isChecked() and not meta.get("sim_ok", True):
             return (f"⚠ «{meta['title']}» працює лише з реальною камерою: у віртуальній сцені "
@@ -977,56 +936,32 @@ class MainWindow(QMainWindow):
         self.lb_pipe_warn.setVisible(bool(warn))
         self.sp_horizon.setEnabled(not running and
                                    PREDICTORS.meta(self.cb_predictor.currentData()).get("mode") != "reactive")
-        accepted = self._predictor_accepts()
-        people_on = self.cb_people.currentData() != "off"
-        self.cb_people.setEnabled(not running and "people" in accepted)
-        self.ch_hold.setEnabled(not running and "hold" in accepted and people_on)
-        self.sp_r_rel.setEnabled(not running and "meas_r_rel" in accepted and people_on)
-        self.ch_imm.setEnabled(not running and "imm" in accepted)
+        self.ch_imm.setEnabled(not running and "imm" in self._predictor_accepts())
         self.bt_start.setEnabled(not running)
         self.bt_test.setEnabled(not running)
         self.bt_stop.setEnabled(running)
         w, h = self.cb_res.currentData()
         self.lb_vfov.setText(f"VFOV = {settings.vfov_from_hfov(self.sp_hfov.value(), w, h):.1f}° "
                              f"— з пропорції кадру {w}×{h}")
-        n = self.sp_distractors.value()
-        self.cb_dist_mode.setEnabled(n > 0)
-        self.sp_dist_seed.setEnabled(n > 0 and self.distractor_seed() is not None)
-        self.bt_dist_seed.setEnabled(self.sp_dist_seed.isEnabled())
-        self.sp_distractors.setToolTip(self._distractors_tip())
-
-    def distractor_seed(self):
-        """None -- фіксована розстановка відволікачів, інакше seed випадкової."""
-        return self.sp_dist_seed.value() if self.cb_dist_mode.currentData() == "random" else None
-
-    def _distractors_tip(self):
-        head = (f"Додаткові червоні дрони-відволікачі (0–{MAX_DISTRACTORS}). З'являються по черзі з 1.5 с — "
-                "після захоплення цілі.\nПеревірка вибору цілі «Пам'ять про об'єкт» (docs/MEMORY.md).")
-        specs = distractor_specs(self.sp_distractors.value(), self.distractor_seed(),
-                                 self.cb_scenario.currentData())
-        if not specs:
-            return head
-        return head + "\n\nПоточні:\n" + "\n".join(f"{i}. {s.describe()}" for i, s in enumerate(specs, 1))
+        self.sp_speed_var.setEnabled(self.cb_scenario.currentData() != "C1")
 
     def sim_params(self):
         w, h = self.cb_res.currentData()
         return SimParams(width=w, height=h, hfov_deg=self.sp_hfov.value(), distance_m=self.sp_distance.value(),
                          speed_m_s=self.sp_speed.value(), height_m=self.sp_height.value(),
                          target_size_m=self.sp_size.value(), latency_s=self.sp_latency.value() / 1000.0,
-                         distractors=self.sp_distractors.value(), distractor_seed=self.distractor_seed())
+                         speed_var=self.sp_speed_var.value() / 100.0)
 
     def mode_text(self):
         if self.worker is not None and getattr(self.worker, "current_text", None):
             return self.worker.current_text  # режим тесту: поточний прогін серії
         if self.rb_sim.isChecked():
             src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
-            n = self.sp_distractors.value()
-            if n:
-                seed = self.distractor_seed()
-                src += f" · відволікачів {n}" + (f" (seed {seed})" if seed is not None else "")
+            if self.sp_speed_var.value() and self.cb_scenario.currentData() != "C1":
+                src += f" · швидкість ±{self.sp_speed_var.value()} %"
         else:
             src = f"Реальна камера #{self.sp_camera.value()}"
-        return (f"{src} · {self.cb_detector.currentText()} · {self.cb_selector.currentText()} · "
+        return (f"{src} · {self.cb_detector.currentText()} · "
                 f"{self.cb_predictor.currentText()} · серво {self.cb_port.currentText().strip() or '—'}")
 
     # ---- старт / стоп ----
@@ -1039,11 +974,7 @@ class MainWindow(QMainWindow):
 
     def predictor_params(self):
         """Параметри предиктора з панелі (як --predictor-param), лише ті, які він приймає."""
-        people = self.cb_people.currentData()
-        params = {"people": people, "hold": self.ch_hold.isChecked(),
-                  "meas_r_rel": self.sp_r_rel.value() / 100.0, "imm": self.ch_imm.isChecked()}
-        if PREDICTORS.factory(self.cb_predictor.currentData()).__name__ == "BoxAwarePredictor":
-            params = {"hold": self.ch_hold.isChecked()}  # box має власну обробку рамки
+        params = {"imm": self.ch_imm.isChecked()}
         accepted = self._predictor_accepts()
         return {k: v for k, v in params.items() if k in accepted}
 
@@ -1056,7 +987,7 @@ class MainWindow(QMainWindow):
                                calibrate=self.ch_calibrate.isChecked(),
                                scenario=self.cb_scenario.currentData(), sim_params=self.sim_params(),
                                detector=self.cb_detector.currentData(),
-                               selector=self.cb_selector.currentData(),
+                               selector="primary",
                                predictor=self.cb_predictor.currentData(),
                                predictor_params=self.predictor_params(),
                                horizon_s=self.sp_horizon.value() / 1000.0,
@@ -1114,7 +1045,7 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             return
         port = self.cb_port.currentText().strip()
-        dlg = TestDialog(self, self._test_plan, SCENARIO_NAMES, port)
+        dlg = TestDialog(self, self._test_plan, SCENARIO_NAMES, port, hidden_predictors=HIDDEN_PREDICTORS)
         if dlg.exec() != TestDialog.DialogCode.Accepted or dlg.result_plan() is None:
             return
         self._test_plan = dlg.result_plan()
@@ -1185,15 +1116,16 @@ class MainWindow(QMainWindow):
             state["est_dir"] = estimate_direction((payload["target"].x, payload["target"].y),
                                                   payload["frame_angles"], w, h, payload["hfov"])
         if scene is not None:
-            state.update(target_pos=scene["target_pos"], visible=scene["visible"], trail=scene["trail"],
-                         distractors=scene.get("distractors"))
+            state.update(target_pos=scene["target_pos"], visible=scene["visible"], trail=scene["trail"])
             t = scene["t_scen"]
             seg = scene["segment"]
             if isinstance(seg, (int, float)):
                 extra = f"ω = {seg} °/с"
             else:
-                plain = ("complex", "harmonic", "sweep", "overhead", "dome")
-                extra = "" if seg in plain else f"фаза: {segment_label(seg)}"
+                plain = ("harmonic", "sweep", "overhead", "dome")
+                extra = f"v = {scene.get('speed_m_s', 0.0):.1f} м/с"
+                if seg not in plain:
+                    extra += f" · фаза: {segment_label(seg)}"
         else:
             if self._run_t0 is None:
                 self._run_t0 = payload["t_cap"]
@@ -1213,15 +1145,14 @@ class MainWindow(QMainWindow):
                  "aspect": h / w}
         if self.rb_sim.isChecked():
             p = self.sim_params()
-            traj = make_trajectory(self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m)
-            state["target_pos"] = np.array(traj.sample(0.0, 0).pos)
-            state["trail"] = np.array([traj.sample(t, 0).pos for t in np.arange(0.0, 4.0, 0.05)])
-            # Відволікачі -- у момент появи (на старті їх ще немає в кадрі).
-            state["distractors"] = [
-                {"pos": np.array(d.sample(d.spec.appear_s, 0).pos), "scale": d.spec.scale,
-                 "color": DISTRACTOR_COLORS[d.spec.shade], "visible": True}
-                for d in make_distractors(self.cb_scenario.currentData(), p.distractors, p.distance_m,
-                                          p.speed_m_s, p.height_m, seed=p.distractor_seed)]
+            key = (self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m, p.speed_var)
+            if self._preview_key != key:
+                # Траєкторія будується з оцінкою довжини (complex -- 12 тис. точок): лише коли змінились параметри.
+                traj = make_trajectory(*key)
+                self._preview_key = key
+                self._preview_path = (np.array(traj.sample(0.0, 0).pos),
+                                      np.array([traj.sample(t, 0).pos for t in np.arange(0.0, 4.0, 0.05)]))
+            state["target_pos"], state["trail"] = self._preview_path
             self.overview.set_target_size(p.target_size_m)
         return state
 

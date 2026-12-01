@@ -6,7 +6,6 @@
     синій        -- вісь камери (виміряний кут);
     фіолетовий   -- уставка, надіслана на MCU (задані кути);
     зелений      -- оцінка фільтра (Target предиктора, переведений у кути).
-Відволікачі (SimParams.distractors) -- такі самі дрони з тінню, без ліній напрямку.
 """
 
 import math
@@ -88,14 +87,12 @@ class OverviewRenderer:
         # В оглядовій сцені ціль трохи збільшено, щоб її було видно здалеку.
         self._size = size
         self._drone = Mesh.merge(drone_mesh(size * 1.5))
-        self._distractor_meshes = {}  # (scale, колір) -> сітка відволікача
         self._shadow = Mesh.merge([disc((0, 0, 0.02), size * 0.6, 16, SHADOW)])
 
     def render(self, orbit, width, height, state):
         """state: dict з ключами (усі необов'язкові):
         target_pos (xyz), visible, trail (N×3), meas (pan, tilt), cmd (pan, tilt),
-        est_dir (вектор), hfov, aspect -- кут огляду і пропорція камери трекера,
-        distractors -- список dict(pos, scale, color, visible) (SimCamera.scene_state).
+        est_dir (вектор), hfov, aspect -- кут огляду і пропорція камери трекера.
         """
         cam = orbit.camera(width, height)
         pivot = np.array(settings.pivot_position())
@@ -114,17 +111,6 @@ class OverviewRenderer:
                 meshes.append(self._drone.transformed(offset=target))
             meshes.append(self._shadow.transformed(offset=(target[0], target[1], 0.0)))
             lines.append((np.array([[target, (target[0], target[1], 0.0)]]), COLOR_DROP, 1))
-        for d in state.get("distractors") or ():
-            if not d.get("visible", True):
-                continue
-            key = (d.get("scale", 1.0), tuple(d["color"]) if d.get("color") is not None else None)
-            if key not in self._distractor_meshes:
-                body = drone_mesh(self._size * 1.5 * key[0], *(() if key[1] is None else (key[1],)))
-                self._distractor_meshes[key] = Mesh.merge(body)
-            pos = np.asarray(d["pos"], float)
-            meshes.append(self._distractor_meshes[key].transformed(offset=pos))
-            meshes.append(self._shadow.transformed(offset=(pos[0], pos[1], 0.0)))
-            lines.append((np.array([[pos, (pos[0], pos[1], 0.0)]]), COLOR_DROP, 1))
         trail = state.get("trail")
         if trail is not None and len(trail) > 1:
             lines.append((np.stack([trail[:-1], trail[1:]], axis=1), COLOR_TRAIL, 1))
