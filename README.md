@@ -259,8 +259,10 @@ docs/LATENCY_COMPENSATION.md    — огляд способів компенса
 docs/MEMORY.md                  — пам'ять про об'єкт (селектор memory)
 docs/VIEWER.md                  — переглядач прогонів і формат xlsx
 docs/DETECTION.md               — детектори, моделі детекції людей, ліцензії, швидкість
+docs/FRONT_EXPERIMENTS.md       — метрика по сфері, сценарій complex_front, серії без GUI і їхні результати
 tools/get_models.py             — завантаження ваг у models/ (у .gitignore) і експорт в ONNX
 tools/bench_detectors.py        — заміри швидкості детекторів на фото (без камери і серво)
+tools/run_series.py             — серія тесту без GUI, предиктор за предиктором (docs/FRONT_EXPERIMENTS.md)
 gui.py                          — графічний інтерфейс (PySide6) з оглядовою 3D-сценою
 tracker/
   clock.py                      — єдиний годинник clock.now() (perf_counter)
@@ -364,6 +366,15 @@ python main.py --port COM3 --source camera --detector yunet_face --mode pred_ang
 Після серії — вікно результатів: середні метрики (похибка, p95, ціль у кадрі, у центрі, втрати,
 детекція) з групуванням за будь-яким параметром і таблиця всіх прогонів; `summary.csv` у папці
 серії, повний аналіз — `python analyze.py all runs/test_<час>`, переглядач — кнопка у вікні.
+Серію, пораховану до 02.12.2026 (стара формула похибки), перераховує `python analyze.py summary runs/test_<час>`.
+
+**Серія без GUI, ітераціями.** `tools/run_series.py` робить те саме, що «🧪 Тест…», але предиктор за
+предиктором: кожен — окрема серія-підпапка з власним `summary.csv`, тож результати готові по черзі, а довгу
+серію можна переривати між ітераціями ([docs/FRONT_EXPERIMENTS.md](docs/FRONT_EXPERIMENTS.md)):
+
+```
+python tools/run_series.py --port COM3 --scenario complex_front --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/front60
+```
 
 **Компенсація затримки на людині й обличчі.** Усі методи компенсації затримки (`pred_img`/`pred_ang` ×
 EMA/α-β/Калман, TA-IMM-FF) і реактивний режим для детекторів людей і облич працюють через вимірювальний
