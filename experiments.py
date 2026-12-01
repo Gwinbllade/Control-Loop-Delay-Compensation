@@ -25,7 +25,8 @@ HORIZON_FACTORS = [0.0, 0.5, 1.0, 1.5]  # частки τ для pred_ang
 # (власні методи з tracker/prediction/ потрапляють у матрицю автоматично).
 FILTERS = list(dict.fromkeys(["ema", "ab", "kalman"] + implemented_filters("pred_ang")))
 # C1: ступені ω по 5 с -- тривалість задає, до якої ω дійде сценарій.
-DURATIONS = {"C1": 90.0, "C2": 60.0, "C3": 60.0, "C4": 60.0, "C5": 60.0}
+DURATIONS = {"C1": 90.0, "C2": 60.0, "C3": 60.0, "C4": 60.0, "C5": 60.0, "complex": 60.0,
+             "complex_front": 60.0}
 LONG_RUN = {"scenario": "C2", "mode": "pred_ang", "duration": 30 * 60.0}
 # Фільтр для pred_img, розгортки горизонту pred_ang і тривалого прогону (--pred-filter).
 PRED_FILTER = "kalman"
@@ -62,7 +63,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Матриця експериментів")
     parser.add_argument("--tau", type=float, required=True, help="Сумарна затримка τ_Σ, с (analyze.py latency)")
     parser.add_argument("--repeats", type=int, default=10)
-    parser.add_argument("--scenarios", nargs="+", default=SCENARIOS)
+    parser.add_argument("--scenarios", nargs="+", default=SCENARIOS,
+                        help="Сценарії симуляції (tracker/sim/settings.SCENARIOS: complex, complex_front, "
+                             "C1–C5, sweep, overhead, dome, random); за замовч. C1–C5")
     parser.add_argument("--series", default="matrix", help="Назва серії (підпапка runs/)")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--main-args", default="", help='Додаткові аргументи main.py, напр. "--port COM3"')

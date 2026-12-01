@@ -118,7 +118,7 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `python`, `platform` | середовище |
 | `mode` | режим наведення: `reactive` / `pred_img` / `pred_ang` |
 | `horizon_s` | горизонт прогнозу, с |
-| `scenario`, `repeat` | сценарій (C1…C5, complex; порожньо — живе відео) і номер повтору |
+| `scenario`, `repeat` | сценарій (C1…C5, complex, complex_front, …; порожньо — живе відео) і номер повтору |
 | `filter` | `name` (ema / ab / kalman), `q`, `R` (з `--filter-q/--filter-r`), `alpha`, `max_missed` |
 | `controller` | `K_no_feedback` (TRACK_GAIN), `K_feedback` (FB_TRACK_GAIN), `deadzone_px`, `max_speed_deg_s`, `camera_delay_s`, `send_interval_s` |
 | `detector` | `name` (клас), `input_size` — роздільність входу |
