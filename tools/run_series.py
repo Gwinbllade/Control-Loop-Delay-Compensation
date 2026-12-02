@@ -40,7 +40,8 @@ SUMMARY_COLUMNS = ["run", "speed", "speed_var", "repeat", "e_mean_abs", "e_p95",
 
 def plan_runs(args, predictor):
     """Прогони одного предиктора: dict як у TestPlan.runs()."""
-    base = {"scenario": args.scenario, "predictor": predictor, "distance": args.distance, "height": args.height}
+    base = {"scenario": args.scenario, "predictor": predictor, "distance": args.distance, "height": args.height,
+            "horizon_ms": int(round(args.horizon * 1000)), "latency_ms": int(round(args.latency * 1000))}
     runs = [dict(base, speed=v, speed_var=0, repeat=rep)
             for rep in range(1, args.repeats + 1) for v in args.speeds]
     if args.accel_var > 0:

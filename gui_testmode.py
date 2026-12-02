@@ -1,9 +1,10 @@
 """Режим тесту GUI: серія прогонів на штучних сценах з варіацією параметрів.
 
-Користувач задає план у модальному вікні (TestDialog): сценарії, предиктори (з горизонтом),
-швидкості цілі, зміну швидкості в процесі руху (SimParams.speed_var), відстані й висоти
-траєкторії, тривалість і кількість повторів. План -- декартів добуток усіх списків
-(TestPlan.runs). SeriesWorker проганяє його у фоновому потоці: кожен прогін -- окремий
+Користувач задає план у модальному вікні (TestDialog): сценарії, предиктори, горизонти
+прогнозу, швидкості цілі, зміну швидкості в процесі руху (SimParams.speed_var), відстані й
+висоти траєкторії, затримки віртуальної камери, тривалість і кількість повторів. План --
+декартів добуток усіх списків (TestPlan.runs; реактивні предиктори горизонту не мають і
+проганяються один раз на решту комбінацій). SeriesWorker проганяє його у фоновому потоці: кожен прогін -- окремий
 build_pipeline з симуляцією і справжніми серво (порт з панелі; драйвер відкривається
 один раз на всю серію, бо відкриття порту перезавантажує Arduino), запис у
 runs/test_<час>/<номер>_<параметри>/. Оглядова сцена і кадр камери в головному вікні
@@ -21,12 +22,13 @@ import sys
 import traceback
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from html import escape
 from typing import List
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout)
 
 from tracker import config
@@ -35,7 +37,8 @@ from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import settings
 from tracker.sim.trajectory import MAX_SPEED_VAR
 
-# Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще»)
+# Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще»). У вікні результатів
+# показуються лише колонки з даними (напр. ω_max -- лише C1, перерегулювання -- лише за зупинок цілі).
 METRICS = [
     ("e_mean_abs", "Похибка, °", "{:.2f}", False),
     ("e_p95", "p95, °", "{:.2f}", False),
@@ -43,10 +46,21 @@ METRICS = [
     ("center_ratio", "У центрі", "{:.0%}", True),
     ("n_losses", "Втрат", "{:.1f}", False),
     ("detect_ratio", "Детекція", "{:.0%}", True),
+    ("e_rms", "СКЗ похибки, °", "{:.2f}", False),
+    ("pred_err_rms", "Похибка прогнозу, °", "{:.2f}", False),
+    ("omega_max", "ω_max, °/с", "{:.0f}", True),
+    ("overshoot_deg", "Перерегулювання, °", "{:.2f}", False),
+    ("settle_s", "Встановлення ±1°, с", "{:.2f}", False),
+    ("t_reacq_mean", "Тривалість втрати, с", "{:.2f}", False),
+    ("t_reappear_detect_mean", "Виявлення після появи, с", "{:.2f}", False),
 ]
 # Параметри плану, за якими можна групувати: ключ рядка -> підпис
-FACTORS = [("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
-           ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м")]
+FACTORS = [("block", "Блок"), ("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
+           ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м"),
+           ("horizon_ms", "Горизонт, мс"), ("latency_ms", "Затримка камери, мс")]
+# Затримку камери регулятор і предиктори вважають рівною CAMERA_DELAY_S симуляції (config.py), хоч би
+# якою була справжня затримка віртуальної камери -- так перевіряється стійкість до її помилкової оцінки.
+ASSUMED_DELAY_MS = int(round(settings.DEFAULT_LATENCY_S * 1000))
 SETUP_S = 4.0  # оцінка часу на збирання конвеєра і повернення додому між прогонами, с
 
 
@@ -61,27 +75,129 @@ class TestPlan:
     speed_vars: List[int] = field(default_factory=lambda: [0])
     distances: List[float] = field(default_factory=lambda: [settings.DEFAULT_DISTANCE_M])
     heights: List[float] = field(default_factory=lambda: [settings.DEFAULT_HEIGHT_M])
-    horizon_s: float = 0.25
+    # Горизонти прогнозу, мс (FrameContext.horizon_s); реактивні предиктори їх не використовують.
+    horizons_ms: List[int] = field(default_factory=lambda: [250])
+    # Справжня затримка віртуальної камери, мс (SimParams.latency_s); регулятор вважає ASSUMED_DELAY_MS.
+    latencies_ms: List[int] = field(default_factory=lambda: [ASSUMED_DELAY_MS])
     duration_s: float = 30.0
     repeats: int = 1
 
     def runs(self):
-        """Список прогонів: dict з параметрами кожного (у порядку виконання)."""
+        """Список прогонів: dict з параметрами кожного (у порядку виконання).
+
+        Реактивний предиктор (mode == "reactive") не має горизонту: при кількох горизонтах він
+        проганяється один раз (horizon_ms = None, у таблицях «—») з першим горизонтом списку.
+        """
         out = []
-        for rep, sc, pr, v, sv, d, h in itertools.product(range(1, self.repeats + 1), self.scenarios,
-                                                          self.predictors, self.speeds, self.speed_vars,
-                                                          self.distances, self.heights):
+        for rep, sc, pr, v, sv, d, h, hz, lat in itertools.product(
+                range(1, self.repeats + 1), self.scenarios, self.predictors, self.speeds, self.speed_vars,
+                self.distances, self.heights, self.horizons_ms, self.latencies_ms):
+            if is_reactive(pr) and len(self.horizons_ms) > 1:
+                if hz != self.horizons_ms[0]:
+                    continue
+                hz = None
             out.append({"scenario": sc, "predictor": pr, "speed": v, "speed_var": sv, "distance": d,
-                        "height": h, "repeat": rep})
+                        "height": h, "horizon_ms": hz, "latency_ms": lat, "repeat": rep,
+                        # горизонт, з яким іде прогін (реактивному -- перший зі списку, на нього не впливає)
+                        "horizon_s": (self.horizons_ms[0] if hz is None else hz) / 1000.0,
+                        "duration_s": self.duration_s})
         return out
 
     def estimate_s(self):
         return len(self.runs()) * (self.duration_s + SETUP_S)
 
 
+@dataclass
+class PlanBlock:
+    """Блок пресета: окремий план (TestPlan) з метою; прогони блоку мають колонку block = key."""
+
+    key: str
+    title: str
+    goal: str
+    plan: TestPlan
+
+
+@dataclass
+class PresetPlan:
+    """Пресет: кілька блоків, що проганяються підряд в одній серії (runs/test_<час>/).
+
+    Кожен блок змінює відносно базової точки один чинник (швидкість, маневр, відстань, затримку,
+    горизонт…), тож його вплив можна приписати саме цьому чиннику. docs/FRONT_EXPERIMENTS.md, розділ 7.
+    """
+
+    name: str
+    blocks: List[PlanBlock]
+
+    def runs(self):
+        return [dict(r, block=b.key) for b in self.blocks for r in b.plan.runs()]
+
+    def estimate_s(self):
+        return sum(b.plan.estimate_s() for b in self.blocks)
+
+
+ALL_PREDICTORS = ["ema", "pred_img_ema", "pred_img_ab", "pred_img_kalman", "pred_ang_ema", "pred_ang_ab",
+                  "pred_ang_kalman", "taimm"]
+PREDICTIVE = [p for p in ALL_PREDICTORS if p not in ("ema", "taimm")]  # ті, для кого горизонт -- параметр
+
+
+def _block(key, title, goal, **kw):
+    """Блок відносно базової точки: complex_front, 4 м/с, 12 м, H 3 м, без зміни швидкості,
+    горизонт 250 мс, затримка камери = ASSUMED_DELAY_MS, 60 с, 3 повтори, усі 8 предикторів."""
+    base = dict(scenarios=["complex_front"], predictors=list(ALL_PREDICTORS), speeds=[4.0], speed_vars=[0],
+                distances=[12.0], heights=[3.0], horizons_ms=[250], latencies_ms=[ASSUMED_DELAY_MS],
+                duration_s=60.0, repeats=3)
+    base.update(kw)
+    return PlanBlock(key, title, goal, TestPlan(**base))
+
+
+def preset_blocks():
+    """Блоки A–I повної оцінки предикторів (docs/FRONT_EXPERIMENTS.md, розділ 7)."""
+    return [
+        _block("A", "A. Основний: швидкість", "основне порівняння зі статистикою (6 повторів -- парний Вілкоксон "
+               "може дати p < 0.05)", speeds=[2.0, 4.0, 6.0], repeats=6),
+        _block("B", "B. Уся сфера", "зеніт і камера «догори ногами» позаду", scenarios=["complex"],
+               speeds=[2.0, 6.0]),
+        _block("C", "C. Маневри", "C2 плавний рух, C3 різкі повороти, C4 зупинки (перерегулювання), "
+               "C5 зникнення цілі", scenarios=["C2", "C3", "C4", "C5"]),
+        _block("D", "D. Гранична ω (C1)", "ω_max -- до якої кутової швидкості ціль не губиться",
+               scenarios=["C1"], duration_s=90.0),
+        _block("E", "E. Розгін і гальмування", "маневр швидкістю", speed_vars=[0, 50, 90]),
+        _block("F", "F. Відстань", "кутова швидкість і розмір цілі", distances=[8.0, 12.0, 16.0]),
+        _block("G", "G. Помилка оцінки затримки", "справжня затримка камери більша за ту, яку знає регулятор",
+               latencies_ms=[ASSUMED_DELAY_MS, 100, 200]),
+        _block("H", "H. Горизонт прогнозу", "оптимальний горизонт кожного методу", predictors=list(PREDICTIVE),
+               horizons_ms=[0, 125, 250, 375]),
+        _block("I", "I. Тривала стабільність", "дрейф і накопичення помилок за 10 хв", speed_vars=[50],
+               duration_s=600.0, repeats=1),
+    ]
+
+
+def presets():
+    """Пресети кнопки «Пресет» вікна тесту: (назва, TestPlan або PresetPlan). Перший -- типовий."""
+    blocks = preset_blocks()
+    core = [b for b in blocks if b.key in ("A", "C", "D")]
+    return [
+        ("Повна оцінка предикторів (блоки A–I)", PresetPlan("Повна оцінка предикторів", blocks)),
+        ("Ядро: A + C + D", PresetPlan("Ядро оцінки предикторів", core)),
+        ("Smoke: перевірка установки (8 предикторів × 15 с)",
+         TestPlan(scenarios=["complex_front"], predictors=list(ALL_PREDICTORS), speeds=[4.0], distances=[12.0],
+                  duration_s=15.0, repeats=1)),
+    ] + [(f"Блок {b.title}", b.plan) for b in blocks]
+
+
+def is_reactive(predictor):
+    return PREDICTORS.meta(predictor).get("mode", "reactive") == "reactive"
+
+
 def run_name(i, r):
+    """Назва папки прогону; горизонт (_h, мс) і затримка камери (_lat, мс) -- якщо вони є в r."""
+    extra = ""
+    if "horizon_ms" in r:
+        extra += "_h" + ("na" if r["horizon_ms"] is None else f"{r['horizon_ms']}")
+    if "latency_ms" in r:
+        extra += f"_lat{r['latency_ms']}"
     return (f"{i:03d}_{r['scenario']}_{r['predictor']}_v{r['speed']:g}_sv{r['speed_var']}"
-            f"_L{r['distance']:g}_H{r['height']:g}_r{r['repeat']}")
+            f"_L{r['distance']:g}_H{r['height']:g}{extra}_r{r['repeat']}")
 
 
 def _parse_list(text, cast, lo, hi):
@@ -103,8 +219,11 @@ def _parse_list(text, cast, lo, hi):
 class TestDialog(QDialog):
     """Налаштування серії тестів (модальне). result_plan() -- TestPlan після «Запустити»."""
 
-    def __init__(self, parent, plan: TestPlan, scenario_names, port_text, hidden_predictors=()):
+    def __init__(self, parent, plan, scenario_names, port_text, hidden_predictors=()):
         super().__init__(parent)
+        preset = plan if isinstance(plan, PresetPlan) else None
+        if preset is not None:
+            plan = TestPlan()
         self.setWindowTitle("Режим тесту: серія прогонів на штучних сценах")
         self.setModal(True)
         self.setMinimumWidth(820)  # списки сценаріїв і предикторів -- без обрізання назв
@@ -117,7 +236,37 @@ class TestDialog(QDialog):
         intro.setWordWrap(True)
         v.addWidget(intro)
 
+        # Пресети: типовий -- «Повна оцінка предикторів» (блоки A–I підряд в одній серії)
+        row = QHBoxLayout()
+        self.bt_preset = QPushButton("Пресет ▾")
+        self.bt_preset.setToolTip("Готові плани. Типовий -- «Повна оцінка предикторів»: блоки A–I підряд в одній "
+                                  "серії (кожен змінює один чинник).\nОкремий блок або smoke-перевірка заповнюють "
+                                  "поля, які можна змінити. Опис -- docs/FRONT_EXPERIMENTS.md, розділ 7.")
+        menu = QMenu(self.bt_preset)
+        for k, (title, pl) in enumerate(presets()):
+            mins = pl.estimate_s() / 60
+            act = menu.addAction(f"{title} · {len(pl.runs())} прогонів · ≈ "
+                                 + (f"{mins / 60:.1f} год" if mins >= 90 else f"{mins:.0f} хв"))
+            if k == 0:
+                f = act.font()
+                f.setBold(True)
+                act.setFont(f)
+            act.triggered.connect(lambda _=False, pl=pl: self.apply_preset(pl))
+            if k == 2:
+                menu.addSeparator()
+        self.bt_preset.setMenu(menu)
+        row.addWidget(self.bt_preset)
+        self.lb_preset = QLabel()
+        self.lb_preset.setWordWrap(True)
+        row.addWidget(self.lb_preset, 1)
+        self.bt_manual = QPushButton("Редагувати вручну")
+        self.bt_manual.setToolTip("Вийти з пресета з блоків і задати план полями нижче.")
+        self.bt_manual.clicked.connect(lambda: self.apply_preset(None))
+        row.addWidget(self.bt_manual)
+        v.addLayout(row)
+
         grid = QGridLayout()
+        self._groups = []  # групи полів (вимикаються, поки обрано пресет з блоків)
         v.addLayout(grid)
 
         # Сценарії
@@ -127,6 +276,7 @@ class TestDialog(QDialog):
                                         plan.scenarios)
         gl.addWidget(self.ls_scen)
         grid.addWidget(g, 0, 0)
+        self._groups.append(g)
 
         # Предиктори
         g = QGroupBox("Предиктори (методи компенсації затримки)")
@@ -137,15 +287,15 @@ class TestDialog(QDialog):
                                                                for n in names})
         gl.addWidget(self.ls_pred)
         f = QFormLayout()
-        self.sp_horizon = QSpinBox()
-        self.sp_horizon.setRange(0, 1000)
-        self.sp_horizon.setSingleStep(10)
-        self.sp_horizon.setSuffix(" мс")
-        self.sp_horizon.setValue(int(round(plan.horizon_s * 1000)))
-        self.sp_horizon.setToolTip("Горизонт прогнозу для режимів з прогнозом (reactive його не використовує).")
-        f.addRow("Горизонт", self.sp_horizon)
+        self.ed_horizon = QLineEdit(", ".join(str(x) for x in plan.horizons_ms))
+        self.ed_horizon.setToolTip(
+            "Горизонти прогнозу, мс через кому (0–1000), напр. «0, 125, 250, 375» -- пошук оптимального горизонту.\n"
+            "Реактивний предиктор (без прогнозу) горизонту не має і проганяється один раз; TA-IMM-FF "
+            "випереджає на власний адаптивний горизонт, а цей впливає лише на похибку прогнозу.")
+        f.addRow("Горизонти, мс", self.ed_horizon)
         gl.addLayout(f)
         grid.addWidget(g, 0, 1)
+        self._groups.append(g)
 
         # Траєкторія
         g = QGroupBox("Рух цілі і траєкторія")
@@ -169,7 +319,16 @@ class TestDialog(QDialog):
         self.ed_height.setToolTip("Висота центру траєкторії над землею, м, через кому (2.5–50; камера на 1.2 м "
                                   "і нижче горизонту не опускається).")
         f.addRow("Висота, м", self.ed_height)
+        self.ed_latency = QLineEdit(", ".join(str(x) for x in plan.latencies_ms))
+        self.ed_latency.setToolTip(
+            "Справжня затримка віртуальної камери, мс через кому (0–500): кадр показує сцену такою, якою вона "
+            f"була стільки мс тому.\nРегулятор і предиктори вважають затримку рівною {ASSUMED_DELAY_MS} мс "
+            "(CAMERA_DELAY_S симуляції), тож інші значення перевіряють стійкість методів до помилкової оцінки "
+            "затримки\n(напр. «50, 100, 200»; TA-IMM-FF оцінює затримку сам). Поле «Латентність камери» "
+            "головної панелі в режимі тесту не діє.")
+        f.addRow(f"Затримка камери, мс (регулятор вважає {ASSUMED_DELAY_MS})", self.ed_latency)
         grid.addWidget(g, 1, 0, 1, 2)
+        self._groups.append(g)
 
         # Прогін
         g = QGroupBox("Прогін")
@@ -185,6 +344,7 @@ class TestDialog(QDialog):
         self.sp_rep.setToolTip("Скільки разів повторити кожну комбінацію (для статистики, парні порівняння за repeat).")
         f.addRow("Повторів", self.sp_rep)
         grid.addWidget(g, 2, 0, 1, 2)
+        self._groups.append(g)
 
         self.lb_info = QLabel()
         self.lb_info.setWordWrap(True)
@@ -196,14 +356,52 @@ class TestDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         v.addWidget(self.buttons)
 
-        for w in (self.ed_speed, self.ed_speed_var, self.ed_dist, self.ed_height):
+        for w in (self.ed_speed, self.ed_speed_var, self.ed_dist, self.ed_height, self.ed_horizon,
+                  self.ed_latency):
             w.textChanged.connect(self._update)
-        for w in (self.sp_horizon, self.sp_dur, self.sp_rep):
+        for w in (self.sp_dur, self.sp_rep):
             w.valueChanged.connect(self._update)
         for w in (self.ls_scen, self.ls_pred):
             w.itemChanged.connect(self._update)
         self._plan = None
+        self._preset = None
+        if preset is not None:
+            self.apply_preset(preset)
+        else:
+            self.apply_preset(None)
+
+    def apply_preset(self, pl):
+        """TestPlan -- заповнити поля; PresetPlan -- серія з блоків (поля вимкнено); None -- ручний план."""
+        if isinstance(pl, TestPlan):
+            self._fill_fields(pl)
+            pl = None
+        self._preset = pl
+        for g in self._groups:
+            g.setEnabled(pl is None)
+        self.bt_manual.setVisible(pl is not None)
+        if pl is None:
+            self.lb_preset.setText("План задається полями нижче (або оберіть пресет).")
+        else:
+            lines = [f"<b>{escape(pl.name)}</b> -- блоки підряд в одній серії (колонка «Блок» у результатах):"]
+            for b in pl.blocks:
+                lines.append(escape(f"{b.title}: {len(b.plan.runs())} прогонів по {b.plan.duration_s:g} с -- {b.goal}"))
+            self.lb_preset.setText("<br>".join(lines))
         self._update()
+
+    def _fill_fields(self, plan):
+        for lw, keys in ((self.ls_scen, plan.scenarios), (self.ls_pred, plan.predictors)):
+            for i in range(lw.count()):
+                it = lw.item(i)
+                it.setCheckState(Qt.CheckState.Checked if it.data(Qt.ItemDataRole.UserRole) in keys
+                                 else Qt.CheckState.Unchecked)
+        self.ed_speed.setText(", ".join(f"{x:g}" for x in plan.speeds))
+        self.ed_speed_var.setText(", ".join(str(x) for x in plan.speed_vars))
+        self.ed_dist.setText(", ".join(f"{x:g}" for x in plan.distances))
+        self.ed_height.setText(", ".join(f"{x:g}" for x in plan.heights))
+        self.ed_horizon.setText(", ".join(str(x) for x in plan.horizons_ms))
+        self.ed_latency.setText(", ".join(str(x) for x in plan.latencies_ms))
+        self.sp_dur.setValue(int(plan.duration_s))
+        self.sp_rep.setValue(plan.repeats)
 
     @staticmethod
     def _check_list(items, checked, tips=None):
@@ -232,11 +430,15 @@ class TestDialog(QDialog):
             raise ValueError("оберіть хоча б один сценарій")
         if not pred:
             raise ValueError("оберіть хоча б один предиктор")
-        try:
-            speed_vars = _parse_list(self.ed_speed_var.text(), int, 0, int(round(MAX_SPEED_VAR * 100)))
-        except ValueError as exc:
-            raise ValueError(f"зміна швидкості: {exc}")
         out = {}
+        for key, name, ed, lo, hi in (("speed_vars", "зміна швидкості", self.ed_speed_var, 0,
+                                       int(round(MAX_SPEED_VAR * 100))),
+                                      ("horizons_ms", "горизонти", self.ed_horizon, 0, 1000),
+                                      ("latencies_ms", "затримка камери", self.ed_latency, 0, 500)):
+            try:
+                out[key] = _parse_list(ed.text(), int, lo, hi)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}")
         for key, name, ed, lo, hi in (("speeds", "швидкість", self.ed_speed, 0.2, 30.0),
                                       ("distances", "відстань", self.ed_dist, 1.0, 100.0),
                                       ("heights", "висота", self.ed_height, 2.5, 50.0)):
@@ -244,11 +446,21 @@ class TestDialog(QDialog):
                 out[key] = _parse_list(ed.text(), float, lo, hi)
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}")
-        return TestPlan(scenarios=scen, predictors=pred, speed_vars=speed_vars,
-                        horizon_s=self.sp_horizon.value() / 1000.0,
-                        duration_s=float(self.sp_dur.value()), repeats=self.sp_rep.value(), **out)
+        return TestPlan(scenarios=scen, predictors=pred, duration_s=float(self.sp_dur.value()),
+                        repeats=self.sp_rep.value(), **out)
 
     def _update(self, *_):
+        if getattr(self, "_preset", None) is not None:
+            pl = self._preset
+            n, m = len(pl.runs()), pl.estimate_s() / 60
+            self.lb_info.setText(f"Пресет: <b>{n}</b> прогонів у {len(pl.blocks)} блоках · орієнтовно "
+                                 f"<b>{m / 60:.1f} год</b> · серво: справжні, порт {self._port or '—'}. "
+                                 "Перерваний пресет продовжується вручну: блоки -- окремими пресетами «Блок …».")
+            self._plan = pl
+            self.bt_run.setEnabled(n > 0 and bool(self._port))
+            return
+        if not hasattr(self, "_preset"):
+            return  # поля ще будуються
         try:
             plan = self._build()
         except ValueError as exc:
@@ -260,7 +472,9 @@ class TestDialog(QDialog):
         m = plan.estimate_s() / 60
         self.lb_info.setText(f"Прогонів: <b>{n}</b> ({len(plan.scenarios)} сцен. × {len(plan.predictors)} предикт. × "
                              f"{len(plan.speeds)} швидк. × {len(plan.speed_vars)} зміна швидк. × "
-                             f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × {plan.repeats} повт.) · "
+                             f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × "
+                             f"{len(plan.horizons_ms)} гориз. × {len(plan.latencies_ms)} затр. × {plan.repeats} повт.; "
+                             f"реактивні -- без варіації горизонту) · "
                              f"орієнтовно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}")
         self._plan = plan
         self.bt_run.setEnabled(n > 0 and bool(self._port))
@@ -278,7 +492,7 @@ def make_series_worker(base_cls):
 
         series_done = Signal(str)  # папка серії (після підрахунку метрик)
 
-        def __init__(self, base_opts, plan: TestPlan, runs_dir="runs"):
+        def __init__(self, base_opts, plan, runs_dir="runs"):
             super().__init__(base_opts, log_dir=runs_dir)
             self.plan = plan
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -299,17 +513,20 @@ def make_series_worker(base_cls):
                     if self._stop.is_set():
                         break
                     sim = base_sim.with_(speed_m_s=r["speed"], distance_m=r["distance"], height_m=r["height"],
-                                         speed_var=r["speed_var"] / 100.0)
+                                         speed_var=r["speed_var"] / 100.0, latency_s=r["latency_ms"] / 1000.0)
+                    # camera_delay_s=None -- регулятор вважає CAMERA_DELAY_S симуляції (ASSUMED_DELAY_MS).
                     opts = replace(self.opts, source="sim", scenario=r["scenario"], predictor=r["predictor"],
-                                   selector="primary", selector_params={}, horizon_s=self.plan.horizon_s,
+                                   selector="primary", selector_params={}, horizon_s=r["horizon_s"],
                                    sim_params=sim,
                                    calibrate=self.opts.calibrate and driver is None, detector="red_blob",
                                    detector_params={}, camera_delay_s=None)
+                    hz = "—" if r["horizon_ms"] is None else f"{r['horizon_ms']} мс"
                     params = (f"{r['speed']:g} м/с ±{r['speed_var']} % · {r['distance']:g} м · "
-                              f"H {r['height']:g} м · повтор {r['repeat']}")
-                    self.current_text = (f"Тест {i}/{self.total} · {r['scenario']} · "
+                              f"H {r['height']:g} м · гориз. {hz} · затр. {r['latency_ms']} мс · повтор {r['repeat']}")
+                    blk = f"блок {r['block']} · " if r.get("block") else ""
+                    self.current_text = (f"Тест {i}/{self.total} · {blk}{r['scenario']} · "
                                          f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
-                    self.status.emit(f"Тест {i}/{self.total}: {r['scenario']} · {r['predictor']} · {params}")
+                    self.status.emit(f"Тест {i}/{self.total}: {blk}{r['scenario']} · {r['predictor']} · {params}")
                     self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
                     driver = self.pipeline.driver
                     meta = PREDICTORS.meta(r["predictor"])
@@ -317,12 +534,12 @@ def make_series_worker(base_cls):
                                      mode=meta.get("mode", "reactive"), horizon_s=opts.horizon_s,
                                      filter_name=meta.get("filter", "ema"), scenario=r["scenario"],
                                      repeat=r["repeat"], sim_params=sim, port=opts.port,
-                                     duration_s=self.plan.duration_s, note=f"test {os.path.basename(self.series_dir)}",
+                                     duration_s=r["duration_s"], note=f"test {os.path.basename(self.series_dir)}",
                                      opts=opts)
                     cfg["test"] = dict(r, index=i, series=os.path.basename(self.series_dir))
                     self.logger = start_run_logging(self.pipeline, self.series_dir, cfg, run_name(i, r))
                     self.pipeline.home(details="старт")
-                    self.pipeline.run(self._stop, on_frame=self._on_frame, duration=self.plan.duration_s)
+                    self.pipeline.run(self._stop, on_frame=self._on_frame, duration=r["duration_s"])
                     finish_run_logging(self.pipeline, self.logger)
                     # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
                     driver.sample_listener = driver.echo_listener = driver.event_listener = None
@@ -406,6 +623,15 @@ class ResultsDialog(QDialog):
             self.cb_group.addItem("Предиктор", "predictor")
         self.cb_group.currentIndexChanged.connect(self._fill_group)
         top.addWidget(self.cb_group)
+        top.addWidget(QLabel("і за:"))
+        self.cb_group2 = QComboBox()
+        self.cb_group2.addItem("—", None)
+        for key, title in FACTORS:
+            if key in self.df and self.df[key].nunique() > 1:
+                self.cb_group2.addItem(title, key)
+        self.cb_group2.setToolTip("Друге групування, напр. «Предиктор» і «Горизонт, мс» -- таблиця для кожної пари.")
+        self.cb_group2.currentIndexChanged.connect(self._fill_group)
+        top.addWidget(self.cb_group2)
         v.addLayout(top)
 
         tabs = QTabWidget()
@@ -466,18 +692,28 @@ class ResultsDialog(QDialog):
             return None
         return s.max() if higher else s.min()
 
+    @staticmethod
+    def _title(key, val):
+        if val is None or val != val:
+            return "—"  # напр. горизонт реактивного предиктора
+        if key == "predictor" and val in PREDICTORS:
+            return PREDICTORS.meta(val)["title"]
+        return f"{val:g}" if isinstance(val, float) else str(val)
+
     def _fill_group(self, *_):
         key = self.cb_group.currentData()
+        key2 = self.cb_group2.currentData() if hasattr(self, "cb_group2") else None
+        keys = [key] + ([key2] if key2 and key2 != key else [])
         cols = self._metric_cols()
-        g = self.df.groupby(key, sort=False)
+        g = self.df.groupby(keys if len(keys) > 1 else key, sort=False, dropna=False)
         agg = g[[k for k, *_ in cols]].mean(numeric_only=True)
         counts = g.size()
-        head = [dict(FACTORS).get(key, key), "Прогонів"] + [t for _, t, _, _ in cols]
+        head = [dict(FACTORS).get(k, k) for k in keys] + ["Прогонів"] + [t for _, t, _, _ in cols]
         best = {k: self._best(agg[k], hi) for k, _, _, hi in cols}
         rows = []
         for val, r in agg.iterrows():
-            title = PREDICTORS.meta(val)["title"] if key == "predictor" and val in PREDICTORS else str(val)
-            row = [(title, False), (str(int(counts[val])), False)]
+            vals = val if isinstance(val, tuple) else (val,)
+            row = [(self._title(k, x), False) for k, x in zip(keys, vals)] + [(str(int(counts[val])), False)]
             for k, _, fmt, _ in cols:
                 x = r[k]
                 row.append((self._fmt(fmt, x), best[k] is not None and x == best[k] and agg[k].nunique() > 1))
@@ -490,7 +726,7 @@ class ResultsDialog(QDialog):
         head = ["№"] + [dict(FACTORS).get(k, "Повтор") for k in params] + [t for _, t, _, _ in cols]
         rows = []
         for i, r in self.df.iterrows():
-            row = [(str(i + 1), False)] + [(str(r[k]), False) for k in params]
+            row = [(str(i + 1), False)] + [(self._title(k, r[k]), False) for k in params]
             row += [(self._fmt(fmt, r[k]), False) for k, _, fmt, _ in cols]
             rows.append(row)
         self._fill(self.tb_runs, head, rows, {})
@@ -503,4 +739,5 @@ class ResultsDialog(QDialog):
             QMessageBox.warning(self, "Переглядач", f"Не вдалося запустити переглядач: {exc}")
 
 
-__all__ = ["TestPlan", "TestDialog", "ResultsDialog", "make_series_worker", "summarize_series", "run_name"]
+__all__ = ["TestPlan", "PlanBlock", "PresetPlan", "presets", "preset_blocks", "TestDialog", "ResultsDialog",
+           "make_series_worker", "summarize_series", "run_name"]
