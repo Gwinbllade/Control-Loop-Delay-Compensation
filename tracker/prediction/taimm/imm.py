@@ -48,10 +48,11 @@ class AxisImm:
     def ready(self):
         return self.x is not None
 
-    def init(self, z, r=None):
+    def init(self, z, r=None, v=0.0):
+        """Новий трек у куті z (°) зі швидкістю v (°/с; 0 -- невідома, дисперсія p0 та сама)."""
         p0 = self.p0.copy()
         p0[0, 0] = self.r if r is None else r
-        self.x = [np.array([z, 0.0, 0.0]) for _ in range(self.n)]
+        self.x = [np.array([z, float(v), 0.0]) for _ in range(self.n)]
         self.P = [p0.copy() for _ in range(self.n)]
         self.mu = self.mu0.copy()
 

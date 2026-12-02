@@ -113,7 +113,10 @@ class TaimmPredictor(Predictor):
         self.lead_fov = float(lead_fov)
         self.coast_clamp = bool(coast_clamp)
         self._phi_seen = None  # φ останнього вимірювання (межа ведення наосліп)
+        self._t_seen = None  # момент, якому належить _phi_seen
+        self._seen_v = (0.0, 0.0)  # швидкість, з якою рухається межа наосліп (лише після перезапуску трека)
         self._outliers = 0
+        self._skipped = None  # (t_s, zs) пропущеного викиду -- для швидкості нового трека
         self.max_omega = float(max_omega)
         self._params = dict(q_cv=q_cv, sigma_m=sigma_m, tau_m=tau_m,
                             rates=(rate_cv_to_m, rate_m_to_cv))
@@ -162,9 +165,34 @@ class TaimmPredictor(Predictor):
         self._last_meas = None
         self._last_det = None
         self._phi_seen = None
+        self._t_seen = None
+        self._seen_v = (0.0, 0.0)
+        self._outliers = 0
+        self._skipped = None
         self.cam_est.reset_chain()
         self.omega = None
         self.phi_pred = None
+
+    def _reinit_velocity(self, t_s, zs):
+        """Швидкість нового трека (°/с) за пропущеним викидом і поточним вимірюванням.
+
+        0 по осі, якщо виміру немає, інтервал не 1–3 кадри або швидкість > max_omega
+        (тоді два викиди не узгоджені між собою -- напр. збій детекції, а за ним нова ціль).
+        """
+        v = [0.0, 0.0]
+        if self._skipped is None:
+            return v
+        t1, z1s = self._skipped
+        dt = t_s - t1
+        if not 0.5 * self._frame_period <= dt <= 3.5 * self._frame_period:
+            return v
+        for i, (z1, z2) in enumerate(zip(z1s, zs)):
+            if z1 is None or z2 is None:
+                continue
+            vi = (float(z2) - float(z1)) / dt
+            if abs(vi) <= self.max_omega:
+                v[i] = vi
+        return v
 
     # ---- допоміжне ----
     @property
@@ -263,6 +291,8 @@ class TaimmPredictor(Predictor):
                 self.cam_est.add(t_cap, u, v, frame_size, self.buf, self._frame_period)
             zs, t_s, rs = self._measure(detection, t_cap, ctx)
             self._phi_seen = tuple(None if z is None else float(z) for z in zs)
+            self._t_seen = t_s
+            self._seen_v = (0.0, 0.0)
             if self._t_filt is None:
                 for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
                     ax.init(self._theta_meas[i] if z is None else z, r)  # вісь без інформації -- напрям камери
@@ -278,21 +308,31 @@ class TaimmPredictor(Predictor):
                         details = f"нев'язка {nu:+.1f}° (СКВ {sd:.1f}°, dt={dt * 1000:.0f} мс)"
                 if details is None:
                     self._outliers = 0
+                    self._skipped = None
                     for ax, z, r in zip(self._axes, zs, rs):
                         ax.step(dt, z, r)
                 elif self._outliers < 1:
-                    # Поодинокий викид (збій детекції) -- пропускаємо вимірювання.
+                    # Поодинокий викид (збій детекції) -- пропускаємо вимірювання, але запам'ятовуємо.
                     self._outliers += 1
+                    self._skipped = (t_s, zs)
                     for ax in self._axes:
                         ax.step(dt)
                 else:
-                    # Два викиди поспіль -- це інша ціль або ціль після довгої втрати.
-                    self._event("track_reinit", details)
+                    # Два викиди поспіль -- інша ціль, ціль після довгої втрати або різкий розворот,
+                    # якого фільтр не чекав (C1 на 90 °/с, 02.12.2026). Новий трек бере швидкість з
+                    # цих двох вимірювань: з нульовою камера після розвороту зупинялась, ціль виходила
+                    # з кадру, і ведення наосліп тримало камеру на місці до пошуку (1.8 с без цілі).
+                    v0 = self._reinit_velocity(t_s, zs)
+                    self._event("track_reinit", details + f", v0=({v0[0]:+.0f}, {v0[1]:+.0f}) °/с")
                     self._outliers = 0
+                    self._skipped = None
                     self._new_axes()
                     for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
-                        ax.init(self._theta_meas[i] if z is None else z, r)
+                        ax.init(self._theta_meas[i] if z is None else z, r, v0[i])
                     self._t_filt = t_s
+                    # Швидкість нового трека щойно виміряна (після розвороту), тож межа ведення
+                    # наосліп рухається з нею: інакше камера лишалась би біля місця, де ціль бачили.
+                    self._seen_v = tuple(v0)
                 self._t_filt = max(self._t_filt, t_s)
             self._last_det = t_cap
         else:
@@ -334,10 +374,12 @@ class TaimmPredictor(Predictor):
             # зв'язку по обмеженій осі. Інакше на розвороті (C1, 80–90 °/с), коли ціль вилетіла з кадру
             # проти руху камери, камера ще coast_s летіла за старою ω̂ із прямим зв'язком -- на
             # справжніх серво до межі pan 0°/180° (серія test_20261202-160258, прогони 256, 264).
+            # Після перезапуску трека межа рухається зі швидкістю, виміряною двома останніми кадрами.
             for i in range(2):
                 seen = self._phi_seen[i]
                 if seen is None:
                     continue
+                seen += self._seen_v[i] * min(max(0.0, t_target - self._t_seen), self.coast_s + 0.3)
                 off = phi[i] - seen
                 if abs(off) > limits[i]:
                     phi[i] = seen + (limits[i] if off > 0 else -limits[i])
