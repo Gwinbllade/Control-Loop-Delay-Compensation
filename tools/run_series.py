@@ -11,6 +11,7 @@
   python tools/run_series.py --port COM3 --scenario complex_front --predictors ema taimm \\
       --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/front60_20261202
   python tools/run_series.py ... --predictors pred_ang_ab --index 6   # одна ітерація з номером 06
+  python tools/run_series.py ... --predictors taimm --predictor-param sigma_tau=0.05 --tag old   # -> NN_taimm_old
 
 Зіпсований прогін (зависання серво -- прогін зупиняється одразу, втрата кадрів, mcu_reset,
 feedback_fault; analysis/validity.py) повторюється до config.SERIES_MAX_RETRIES разів, спроби лишаються
@@ -35,6 +36,7 @@ from gui_testmode import run_name  # noqa: E402
 from tracker import config  # noqa: E402
 from tracker.pipeline import PipelineOptions, build_pipeline  # noqa: E402
 from tracker.prediction import PREDICTORS  # noqa: E402
+from tracker.registry import parse_params  # noqa: E402
 from tracker.runlog import finish_run_logging, run_config, start_run_logging  # noqa: E402
 from tracker.sim import SimParams, settings  # noqa: E402
 
@@ -66,6 +68,7 @@ def run_predictor(args, series_dir, predictor, driver, stop):
                    "speed_vars": [0] + ([args.accel_var] if args.accel_var > 0 else []),
                    "distances": [args.distance], "heights": [args.height], "horizon_s": args.horizon,
                    "duration_s": args.duration, "repeats": args.repeats, "accel_repeats": args.accel_repeats,
+                   "latency_s": args.latency, "predictor_params": args.params,
                    "tool": "tools/run_series.py", "runs": runs}, fh, ensure_ascii=False, indent=2)
     base_sim = SimParams(640, 480, 60.0, 30.0, args.distance, args.speeds[0], args.height,
                          settings.DEFAULT_TARGET_SIZE_M, args.latency, 0.0)
@@ -78,7 +81,7 @@ def run_predictor(args, series_dir, predictor, driver, stop):
             sim = base_sim.with_(speed_m_s=r["speed"], speed_var=r["speed_var"] / 100.0)
             opts = PipelineOptions(source="sim", driver="serial", port=args.port, scenario=args.scenario,
                                    sim_params=sim, detector="red_blob", selector="primary", predictor=predictor,
-                                   horizon_s=args.horizon, camera_delay_s=None)
+                                   predictor_params=dict(args.params), horizon_s=args.horizon, camera_delay_s=None)
             # Зіпсований прогін (зависання серво, втрата кадрів, mcu_reset, feedback_fault) -- повтор,
             # як у серії тесту GUI (analysis/series.py).
             for attempt in range(1, config.SERIES_MAX_RETRIES + 2):
@@ -151,7 +154,11 @@ def main(argv=None):
     p.add_argument("--horizon", type=float, default=0.274, help="Горизонт прогнозу, с")
     p.add_argument("--latency", type=float, default=0.05, help="Затримка віртуальної камери, с")
     p.add_argument("--group", default=None, help="Папка групи (за замовч. runs/series_<час>)")
+    p.add_argument("--predictor-param", nargs="*", default=[], metavar="K=V",
+                   help="Параметри конструктора предиктора, напр. sigma_tau=0.05 sigma_m=150 (як у main.py)")
+    p.add_argument("--tag", default="", help="Суфікс назви ітерації: <NN>_<предиктор>_<tag>")
     args = p.parse_args(argv)
+    args.params = parse_params(args.predictor_param)
     args.group = args.group or os.path.join("runs", "series_" + datetime.now().strftime("%Y%m%d-%H%M%S"))
     unknown = [x for x in args.predictors if x not in PREDICTORS.names()]
     if unknown:
@@ -160,7 +167,7 @@ def main(argv=None):
     stop, driver = threading.Event(), None
     try:
         for k, pred in enumerate(args.predictors, args.index):
-            series_dir = os.path.join(args.group, f"{k:02d}_{pred}")
+            series_dir = os.path.join(args.group, f"{k:02d}_{pred}" + (f"_{args.tag}" if args.tag else ""))
             print(f"ітерація {k:02d}: {pred} -> {series_dir}", flush=True)
             driver, done = run_predictor(args, series_dir, pred, driver, stop)
             print(f"готово: {series_dir}, {len(done)} з {len(plan_runs(args, pred))} прогонів", flush=True)

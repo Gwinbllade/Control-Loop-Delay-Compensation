@@ -70,6 +70,7 @@ class TaimmPredictor(Predictor):
     lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
     coast_clamp -- під час ведення наосліп прогноз не далі lead-межі від останнього виміряного φ,
                  прямого зв'язку по обмеженій осі немає (зриви на розворотах C1, 02.12.2026);
+    cam_min_frames -- зважених кадрів до першого оновлення онлайн-оцінки τ_cam (TAIMM_CAM_MIN_FRAMES);
     q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r;
     people    -- вимірювальний фронтенд для людини/обличчя (tracker/prediction/measure.py):
                  "auto" (label person/face), "on", "off"; точка наведення з урахуванням
@@ -90,7 +91,8 @@ class TaimmPredictor(Predictor):
                  rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
                  sigma_tau=config.TAIMM_SIGMA_TAU_S,
                  sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV,
-                 coast_clamp=config.TAIMM_COAST_CLAMP, q=None, people="auto", hold=None, meas_r_rel=None):
+                 coast_clamp=config.TAIMM_COAST_CLAMP, cam_min_frames=config.TAIMM_CAM_MIN_FRAMES,
+                 q=None, people="auto", hold=None, meas_r_rel=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
         if align is None:  # parse_params перетворює рядок «none» на None
@@ -123,7 +125,7 @@ class TaimmPredictor(Predictor):
         self._last_meas = None
         self._theta_meas = None  # кут камери, з яким пораховано останнє вимірювання
         self.buf = ThetaBuffer()
-        self.cam_est = CameraDelayEstimator(self.cam_prior)
+        self.cam_est = CameraDelayEstimator(self.cam_prior, min_frames=float(cam_min_frames))
         self.lag_est = ActuatorLagEstimator(self.lag_prior)
         self._axes = None
         self._t_filt = None
