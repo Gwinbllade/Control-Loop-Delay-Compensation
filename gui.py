@@ -244,7 +244,8 @@ class PipelineWorker(QObject):
         payload = dict(state)
         payload["overlay"] = draw_overlay(state["frame"], state["detection"], state["target"],
                                           state["pan"], state["tilt"], state["measured"],
-                                          state["detections"], ctx=state["ctx"])
+                                          state["detections"], ctx=state["ctx"],
+                                          searching=state.get("searching", False))
         payload["scene"] = p.camera.scene_state() if hasattr(p.camera, "scene_state") else None
         # Кут камери для оглядової сцени: виміряний на момент, який показує кадр
         # (у симуляції -- t_display), інакше зараз.
@@ -669,7 +670,8 @@ class MainWindow(QMainWindow):
         self.ch_calibrate = QCheckBox("Калібрувати потенціометри при старті")
         self.ch_calibrate.setToolTip("Серво по черзі повільно пройдуть свої межі (~10–20 с), калібрування "
                                      "збережеться в EEPROM. Потрібно один раз і після зміни меж "
-                                     "або перестановки кронштейна.")
+                                     "або перестановки кронштейна.\nСерія «🧪 Тест…» калібрує на старті "
+                                     "завжди, незалежно від цього прапорця.")
         f.addRow(self.ch_calibrate)
         self.ch_log = QCheckBox("Записувати прогін у runs/")
         self.ch_log.setChecked(True)
@@ -874,6 +876,16 @@ class MainWindow(QMainWindow):
         f.addRow(self.ch_imm)
         self.ch_imm.toggled.connect(self._on_options_changed)
 
+        self.ch_search = QCheckBox("Шукати ціль після втрати (радар)")
+        self.ch_search.setChecked(bool(config.SEARCH_ENABLED))
+        self.ch_search.setToolTip(
+            f"Якщо ціль не видно довше {config.SEARCH_DELAY_S:g} с, камера оглядає передню півсферу змійкою: "
+            f"pan {config.SEARCH_PAN_MIN:g}–{config.SEARCH_PAN_MAX:g}° на кількох поясах tilt\n"
+            f"від горизонту до {180 - config.SEARCH_TILT_MIN:g}° над ним, {config.SEARCH_SPEED_DEG_S:g} °/с, "
+            "поки ціль знову не з'явиться в кадрі. Без прапорця камера стоїть на місці.\n"
+            "Діє і в серії «🧪 Тест…».")
+        f.addRow(self.ch_search)
+
         self.lb_pipe_warn = QLabel()
         self.lb_pipe_warn.setObjectName("status")
         self.lb_pipe_warn.setWordWrap(True)
@@ -997,7 +1009,8 @@ class MainWindow(QMainWindow):
                                predictor_params=self.predictor_params(),
                                horizon_s=self.sp_horizon.value() / 1000.0,
                                # Як --camera-delay: для симуляції None -- CAMERA_DELAY_S з config.py.
-                               camera_delay_s=None if sim else self.sp_cam_delay.value() / 1000.0)
+                               camera_delay_s=None if sim else self.sp_cam_delay.value() / 1000.0,
+                               search=self.ch_search.isChecked())
 
     def start(self):
         if self.worker is not None:

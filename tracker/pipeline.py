@@ -86,6 +86,7 @@ class TrackingPipeline:
                                  self.predictor, self.controller, ctx=ctx)
         return {"frame": frame, "detections": detections, "detection": detection, "target": target,
                 "pan": pan, "tilt": tilt, "measured": self.controller.measured, "t_cap": t_cap,
+                "searching": getattr(self.controller, "searching", False),
                 "truth": getattr(self.camera, "last_truth", None), "ctx": ctx}
 
     def home(self, wait=True, details=""):
@@ -108,14 +109,15 @@ class TrackingPipeline:
         return self.frames
 
 
-def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None, ctx=None):
+def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None, ctx=None, searching=False):
     """Повертає КОПІЮ кадру з накладками; сам кадр (вхід детектора) не змінюється.
 
     Тонкі жовті рамки -- інші детекції (detections), зелена товста --
     обрана ціль (з міткою класу і track_id, якщо є; помаранчева з міткою «слабка» --
     слабка детекція, прийнята як продовження цілі), червона точка -- ціль
     предиктора, блакитний хрестик -- центр кадру, текст -- задані і виміряні кути,
-    а після різкої зміни освітлення (ctx.light_recent()) -- «світло змінюється».
+    а після різкої зміни освітлення (ctx.light_recent()) -- «світло змінюється»;
+    searching -- камера шукає втрачену ціль (пошук «радаром»).
     """
     out = frame.copy()
     for d in detections or ():
@@ -143,6 +145,9 @@ def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None,
         # Латиницею: шрифти Hershey в OpenCV не мають кирилиці.
         cv2.putText(out, f"light change (luma {ctx.luma:.0f}) - holding target", (10, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 160, 255), 1)
+    if searching:
+        cv2.putText(out, "SEARCH: target lost, scanning", (10, out.shape[0] - 12),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
     return out
 
 
@@ -170,6 +175,8 @@ class PipelineOptions:
     # На скільки кадр знято раніше, ніж отримано (config.CAMERA_DELAY_S), с; None -- для реальної
     # камери REAL_CAMERA_DELAY_S, для симуляції CAMERA_DELAY_S з config.py (= --sim-latency за замовч.).
     camera_delay_s: Optional[float] = None
+    # Пошук втраченої цілі «радаром» (tracker/control/search.py); None -- config.SEARCH_ENABLED.
+    search: Optional[bool] = None
 
 
 def _warn_unreachable(scenario, params, log):
@@ -269,7 +276,7 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         selector = SELECTORS.create(opts.selector, **opts.selector_params)
         predictor = PREDICTORS.create(opts.predictor, **opts.predictor_params)
         controller = PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
-                                       home=home)
+                                       home=home, search=opts.search)
 
         if opts.calibrate and own_driver and hasattr(driver, "calibrate"):
             driver.calibrate()

@@ -50,6 +50,9 @@ def parse_args(argv=None):
                         help="На скільки кадр знято раніше, ніж отримано, с. За замовч. для реальної камери "
                              "REAL_CAMERA_DELAY_S (0.16, оцінка з прогонів: analyze.py camdelay), для симуляції "
                              "CAMERA_DELAY_S (0.05)")
+    parser.add_argument("--no-search", action="store_true",
+                        help="Не шукати втрачену ціль: камера стоїть, поки ціль не з'явиться "
+                             "(за замовч. після SEARCH_DELAY_S оглядає передню півсферу змійкою, як радар)")
     parser.add_argument("--calibrate", action="store_true",
                         help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
 
@@ -152,7 +155,8 @@ def main(argv=None):
                            detector=args.detector, detector_params=args.detector_params,
                            selector=args.selector, selector_params=args.selector_params,
                            predictor=args.predictor, predictor_params=args.predictor_params,
-                           horizon_s=args.horizon, camera_delay_s=args.camera_delay)
+                           horizon_s=args.horizon, camera_delay_s=args.camera_delay,
+                           search=not args.no_search)
 
     # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
     # створює build_pipeline -- кожен можна замінити іншою реалізацією
@@ -184,7 +188,7 @@ def main(argv=None):
         # Накладки -- на копії: кадр для детектора не змінюємо.
         frame = draw_overlay(state["frame"], state["detection"], state["target"],
                              state["pan"], state["tilt"], state["measured"], state["detections"],
-                             ctx=state["ctx"])
+                             ctx=state["ctx"], searching=state.get("searching", False))
         cv2.imshow("Pan-tilt tracking", frame)
         return (cv2.waitKey(1) & 0xFF) != ord("q")
 

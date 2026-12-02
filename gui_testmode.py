@@ -62,6 +62,7 @@ FACTORS = [("block", "Блок"), ("predictor", "Предиктор"), ("scenari
 # якою була справжня затримка віртуальної камери -- так перевіряється стійкість до її помилкової оцінки.
 ASSUMED_DELAY_MS = int(round(settings.DEFAULT_LATENCY_S * 1000))
 SETUP_S = 4.0  # оцінка часу на збирання конвеєра і повернення додому між прогонами, с
+CALIBRATION_S = 20.0  # калібрування потенціометрів на старті серії (K), с
 
 
 @dataclass
@@ -104,7 +105,7 @@ class TestPlan:
         return out
 
     def estimate_s(self):
-        return len(self.runs()) * (self.duration_s + SETUP_S)
+        return len(self.runs()) * (self.duration_s + SETUP_S) + CALIBRATION_S
 
 
 @dataclass
@@ -132,9 +133,37 @@ class PresetPlan:
         return [dict(r, block=b.key) for b in self.blocks for r in b.plan.runs()]
 
     def estimate_s(self):
-        return sum(b.plan.estimate_s() for b in self.blocks)
+        return sum(b.plan.estimate_s() - CALIBRATION_S for b in self.blocks) + CALIBRATION_S
+
+    def union_plan(self):
+        """TestPlan з усіма значеннями, що трапляються в блоках (для показу в полях вікна).
+
+        Це НЕ план серії: декартів добуток цих списків дав би набагато більше прогонів, ніж блоки,
+        у кожному з яких змінюється лише один чинник. Тривалість і повтори -- найчастіші серед блоків.
+        """
+        def merged(attr, ordered=None):
+            vals = []
+            for b in self.blocks:
+                for v in getattr(b.plan, attr):
+                    if v not in vals:
+                        vals.append(v)
+            if ordered is not None:
+                return [k for k in ordered if k in vals] + [v for v in vals if v not in ordered]
+            return sorted(vals)
+
+        def most_common(attr):
+            vals = [getattr(b.plan, attr) for b in self.blocks]
+            return max(vals, key=vals.count)
+
+        return TestPlan(scenarios=merged("scenarios", list(settings.SCENARIOS)),
+                        predictors=merged("predictors", ALL_PREDICTORS),
+                        speeds=merged("speeds"), speed_vars=merged("speed_vars"), distances=merged("distances"),
+                        heights=merged("heights"), horizons_ms=merged("horizons_ms"),
+                        latencies_ms=merged("latencies_ms"), duration_s=most_common("duration_s"),
+                        repeats=most_common("repeats"))
 
 
+DEFAULT_DURATION_S = 30.0  # тривалість одного прогону в пресетах за замовчуванням, с
 ALL_PREDICTORS = ["ema", "pred_img_ema", "pred_img_ab", "pred_img_kalman", "pred_ang_ema", "pred_ang_ab",
                   "pred_ang_kalman", "taimm"]
 PREDICTIVE = [p for p in ALL_PREDICTORS if p not in ("ema", "taimm")]  # ті, для кого горизонт -- параметр
@@ -142,10 +171,14 @@ PREDICTIVE = [p for p in ALL_PREDICTORS if p not in ("ema", "taimm")]  # ті, �
 
 def _block(key, title, goal, **kw):
     """Блок відносно базової точки: complex_front, 4 м/с, 12 м, H 3 м, без зміни швидкості,
-    горизонт 250 мс, затримка камери = ASSUMED_DELAY_MS, 60 с, 3 повтори, усі 8 предикторів."""
+    горизонт 250 мс, затримка камери = ASSUMED_DELAY_MS, 30 с, 3 повтори, усі 8 предикторів.
+
+    30 с за замовчуванням (рішення користувача 02.12.2026, було 60 с); перші ~6 с -- стартовий перехідний
+    процес (docs/FRONT_EXPERIMENTS.md). Окремі тривалості -- лише там, де без них блок не має сенсу:
+    D (C1 проходить усі ступені ω лише за 54 с) і I (тривала стабільність)."""
     base = dict(scenarios=["complex_front"], predictors=list(ALL_PREDICTORS), speeds=[4.0], speed_vars=[0],
                 distances=[12.0], heights=[3.0], horizons_ms=[250], latencies_ms=[ASSUMED_DELAY_MS],
-                duration_s=60.0, repeats=3)
+                duration_s=DEFAULT_DURATION_S, repeats=3)
     base.update(kw)
     return PlanBlock(key, title, goal, TestPlan(**base))
 
@@ -160,7 +193,7 @@ def preset_blocks():
         _block("C", "C. Маневри", "C2 плавний рух, C3 різкі повороти, C4 зупинки (перерегулювання), "
                "C5 зникнення цілі", scenarios=["C2", "C3", "C4", "C5"]),
         _block("D", "D. Гранична ω (C1)", "ω_max -- до якої кутової швидкості ціль не губиться",
-               scenarios=["C1"], duration_s=90.0),
+               scenarios=["C1"], duration_s=60.0),
         _block("E", "E. Розгін і гальмування", "маневр швидкістю", speed_vars=[0, 50, 90]),
         _block("F", "F. Відстань", "кутова швидкість і розмір цілі", distances=[8.0, 12.0, 16.0]),
         _block("G", "G. Помилка оцінки затримки", "справжня затримка камери більша за ту, яку знає регулятор",
@@ -260,7 +293,8 @@ class TestDialog(QDialog):
         self.lb_preset.setWordWrap(True)
         row.addWidget(self.lb_preset, 1)
         self.bt_manual = QPushButton("Редагувати вручну")
-        self.bt_manual.setToolTip("Вийти з пресета з блоків і задати план полями нижче.")
+        self.bt_manual.setToolTip("Вийти з пресета з блоків і задати план полями нижче "
+                                  "(поля заповняться базовим блоком A).")
         self.bt_manual.clicked.connect(lambda: self.apply_preset(None))
         row.addWidget(self.bt_manual)
         v.addLayout(row)
@@ -337,6 +371,8 @@ class TestDialog(QDialog):
         self.sp_dur.setRange(5, 600)
         self.sp_dur.setSuffix(" с")
         self.sp_dur.setValue(int(plan.duration_s))
+        self.sp_dur.setToolTip(f"За замовчуванням {DEFAULT_DURATION_S:g} с; перші ~6 с прогону -- стартовий "
+                               "перехідний процес.")
         f.addRow("Тривалість одного прогону", self.sp_dur)
         self.sp_rep = QSpinBox()
         self.sp_rep.setRange(1, 20)
@@ -371,10 +407,19 @@ class TestDialog(QDialog):
             self.apply_preset(None)
 
     def apply_preset(self, pl):
-        """TestPlan -- заповнити поля; PresetPlan -- серія з блоків (поля вимкнено); None -- ручний план."""
+        """TestPlan -- заповнити поля; PresetPlan -- серія з блоків: поля заповнюються всіма значеннями
+        блоків і вимикаються; None -- ручний план (після пресета з блоків -- з базового блоку A)."""
+        prev = self._preset
+        self._preset = None  # щоб _update під час заповнення не рахував старий пресет
         if isinstance(pl, TestPlan):
             self._fill_fields(pl)
             pl = None
+        elif isinstance(pl, PresetPlan):
+            self._fill_fields(pl.union_plan())
+        elif isinstance(prev, PresetPlan) and prev.blocks:
+            # «Редагувати вручну»: об'єднання блоків як план дало б декартів добуток на тисячі прогонів,
+            # тому поля стають базовим блоком (A), від якого всі блоки відхиляються на один чинник.
+            self._fill_fields(prev.blocks[0].plan)
         self._preset = pl
         for g in self._groups:
             g.setEnabled(pl is None)
@@ -382,7 +427,9 @@ class TestDialog(QDialog):
         if pl is None:
             self.lb_preset.setText("План задається полями нижче (або оберіть пресет).")
         else:
-            lines = [f"<b>{escape(pl.name)}</b> -- блоки підряд в одній серії (колонка «Блок» у результатах):"]
+            lines = [f"<b>{escape(pl.name)}</b> -- блоки підряд в одній серії (колонка «Блок» у результатах). "
+                     "Поля нижче показують усі значення, що трапляються в блоках; кожен блок змінює лише один "
+                     "чинник відносно базового (A):"]
             for b in pl.blocks:
                 lines.append(escape(f"{b.title}: {len(b.plan.runs())} прогонів по {b.plan.duration_s:g} с -- {b.goal}"))
             self.lb_preset.setText("<br>".join(lines))
@@ -454,7 +501,8 @@ class TestDialog(QDialog):
             pl = self._preset
             n, m = len(pl.runs()), pl.estimate_s() / 60
             self.lb_info.setText(f"Пресет: <b>{n}</b> прогонів у {len(pl.blocks)} блоках · орієнтовно "
-                                 f"<b>{m / 60:.1f} год</b> · серво: справжні, порт {self._port or '—'}. "
+                                 f"<b>{m / 60:.1f} год</b> · серво: справжні, порт {self._port or '—'}, "
+                                 "на старті -- калібрування (~10–20 с). "
                                  "Перерваний пресет продовжується вручну: блоки -- окремими пресетами «Блок …».")
             self._plan = pl
             self.bt_run.setEnabled(n > 0 and bool(self._port))
@@ -475,7 +523,8 @@ class TestDialog(QDialog):
                              f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × "
                              f"{len(plan.horizons_ms)} гориз. × {len(plan.latencies_ms)} затр. × {plan.repeats} повт.; "
                              f"реактивні -- без варіації горизонту) · "
-                             f"орієнтовно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}")
+                             f"орієнтовно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}, "
+                             "на старті -- калібрування (~10–20 с)")
         self._plan = plan
         self.bt_run.setEnabled(n > 0 and bool(self._port))
 
@@ -515,10 +564,12 @@ def make_series_worker(base_cls):
                     sim = base_sim.with_(speed_m_s=r["speed"], distance_m=r["distance"], height_m=r["height"],
                                          speed_var=r["speed_var"] / 100.0, latency_s=r["latency_ms"] / 1000.0)
                     # camera_delay_s=None -- регулятор вважає CAMERA_DELAY_S симуляції (ASSUMED_DELAY_MS).
+                    # Калібрування потенціометрів -- завжди на старті серії (рішення користувача 02.12.2026):
+                    # драйвер відкривається один раз, тож калібрує лише перший build_pipeline.
                     opts = replace(self.opts, source="sim", scenario=r["scenario"], predictor=r["predictor"],
                                    selector="primary", selector_params={}, horizon_s=r["horizon_s"],
                                    sim_params=sim,
-                                   calibrate=self.opts.calibrate and driver is None, detector="red_blob",
+                                   calibrate=driver is None, detector="red_blob",
                                    detector_params={}, camera_delay_s=None)
                     hz = "—" if r["horizon_ms"] is None else f"{r['horizon_ms']} мс"
                     params = (f"{r['speed']:g} м/с ±{r['speed_var']} % · {r['distance']:g} м · "
@@ -527,8 +578,17 @@ def make_series_worker(base_cls):
                     self.current_text = (f"Тест {i}/{self.total} · {blk}{r['scenario']} · "
                                          f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
                     self.status.emit(f"Тест {i}/{self.total}: {blk}{r['scenario']} · {r['predictor']} · {params}")
+                    first = driver is None
+                    if first:
+                        self.current_text = "Тест: калібрування серво (~10–20 с)"
+                        self.status.emit("Калібрування серво: обидві осі повільно пройдуть свої межі (~10–20 с)…")
                     self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
                     driver = self.pipeline.driver
+                    if first and not getattr(driver, "calibrated", False):
+                        # CAL FAIL вимикає зворотний зв'язок до перезавантаження Arduino -- серія без нього
+                        # не порівнянна з іншими.
+                        raise RuntimeError("калібрування серво не вдалося (CAL FAIL) -- серію не запущено. "
+                                           "Перевірте живлення серво і проводи A0/A1.")
                     meta = PREDICTORS.meta(r["predictor"])
                     cfg = run_config(self.pipeline, source="sim", driver=opts.driver,
                                      mode=meta.get("mode", "reactive"), horizon_s=opts.horizon_s,
