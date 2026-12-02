@@ -84,6 +84,7 @@ class TrackingRecorder:
             "detected": int(detection is not None), "n_det": len(detections),
             "missed_count": self._missed,
             "cmd_p": controller.pan, "cmd_t": controller.tilt,
+            "searching": int(bool(getattr(controller, "searching", False))),
         }
         if ctx is not None and ctx.luma is not None:
             row["luma"] = round(ctx.luma, 1)

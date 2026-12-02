@@ -56,7 +56,7 @@ def start_run_logging(pipeline, runs_dir, run_cfg, run_id=None):
     # Події від компонентів (напр. селектор з пам'яттю: track_locked, track_lost):
     # будь-який компонент з атрибутом event_listener отримує запис у events.csv.
     if logger.enabled:
-        for part in (pipeline.detector, pipeline.selector, pipeline.predictor):
+        for part in (pipeline.detector, pipeline.selector, pipeline.predictor, pipeline.controller):
             if hasattr(part, "event_listener"):
                 part.event_listener = lambda type_, details="": logger.event(type_, details)
     pipeline.recorder.start()
@@ -68,7 +68,7 @@ def finish_run_logging(pipeline, logger):
     if pipeline is not None and pipeline.recorder is not None:
         pipeline.recorder.close()
         pipeline.recorder = None
-        for part in (pipeline.detector, pipeline.selector, pipeline.predictor):
+        for part in (pipeline.detector, pipeline.selector, pipeline.predictor, pipeline.controller):
             if getattr(part, "event_listener", None) is not None:
                 part.event_listener = None
     if logger is not None:

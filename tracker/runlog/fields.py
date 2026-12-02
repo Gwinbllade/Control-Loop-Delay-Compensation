@@ -13,6 +13,7 @@ FRAME_FIELDS = [
     "cmd_id",  # номер надісланої команди (зв'язок з cmds.csv), порожньо -- не надсилали
     "luma",  # середня яскравість кадру 0–255 (FrameContext.luma) -- для діагностики зміни світла
     "weak",  # 1 -- обрана детекція слабка (conf_low ≤ conf < conf), прийнята лише як продовження треку
+    "searching",  # 1 -- камера шукає втрачену ціль (пошук «радаром», tracker/control/search.py)
 ]
 
 # servo.csv -- кожне вимірювання з МК (100 Гц).
@@ -40,7 +41,9 @@ EVENT_TYPES = ("target_lost", "target_reacquired", "home", "serial_timeout", "fr
                # зміна освітлення (FrameContext.luma, tracker/prediction/box.py)
                "light_change",
                # синхронізація годинника Arduino (tracker/control/driver.py)
-               "clock_sync", "mcu_reset")
+               "clock_sync", "mcu_reset",
+               # пошук втраченої цілі (tracker/control/controller.py, search.py)
+               "search_start", "search_found")
 
 # cmds.csv -- кожна надіслана команда кутів і момент її прийому на МК (echo).
 # t_cmd_mcu_us -- сирий micros() echo (з 02.12.2026): з ним t_cmd_mcu можна перерахувати

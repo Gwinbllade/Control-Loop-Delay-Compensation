@@ -154,6 +154,7 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `cmd_id` | номер команди, надісланої на цьому кадрі (зв'язок з `cmds.csv`) | driver |
 | `luma` | середня яскравість кадру 0–255 (`FrameContext.luma`, [lighting.py](../tracker/lighting.py)) — для діагностики зміни світла | pipeline |
 | `weak` | 1 — обрана детекція слабка (`conf_low ≤ conf <` поріг детектора), прийнята лише як продовження цілі | selector |
+| `searching` | 1 — камера шукає втрачену ціль (пошук «радаром», `PanTiltController.searching`); команда `cmd_p/cmd_t` на цьому кадрі — точка маршруту пошуку | controller |
 
 `EmaPredictor` (`reactive`) не має `omega` і `phi_pred`, тому в нього ці колонки порожні.
 Предиктори `pred_img_*`, `pred_ang_*` ([PREDICTION.md](PREDICTION.md)) заповнюють їх,
@@ -214,6 +215,8 @@ experiments.py     ──► серія main.py --duration ... у runs/<сері
 | `track_released` | `memory`: ціль забуто — тайм-аут з `after_timeout=reacquire` або `reset()` | `id`, причина |
 | `clock_sync` | стан синхронізації годинника МК раз на `CLOCK_SYNC_LOG_S`; відповідей `T` немає довше `CLOCK_SYNC_STALE_S` / відновились; скидання через стрибок часу МК | `drift_ppm n_bins span_s rtt_min_s n_updates n_resets last_update_age_s` (з префіксом причини) |
 | `mcu_reset` | рядок `READY` посеред роботи: Arduino перезавантажилась (драйвер скидає синхронізацію і знову надсилає `F1`) | причина |
+| `search_start` | регулятор почав пошук втраченої цілі: ціль не видно довше `SEARCH_DELAY_S` | скільки ціль не видно, кути старту, напрямок pan, пояси tilt |
+| `search_found` | перша Target після пошуку: пошук закінчено | тривалість пошуку, скільки ціль не було, кути |
 | `light_change` | яскравість кадру різко відійшла від повільного середнього (`LightMonitor`; на першому кадрі зміни, не частіше `LIGHT_EVENT_GAP_S`) | яскравість кадру |
 
 ### cmds.csv — надіслані команди

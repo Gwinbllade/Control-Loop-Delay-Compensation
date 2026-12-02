@@ -7,6 +7,7 @@ from .. import clock, config
 from ..geometry import pan_scale  # noqa: F401 -- реекспорт: раніше функція була тут
 from ..models import Target
 from .driver import ServoDriver
+from .search import RadarSearch
 
 
 def clamp(value, lo, hi):
@@ -68,11 +69,17 @@ class PanTiltController:
     Якщо драйвер повертає виміряні кути (angles_at), похибка рахується
     від реального положення камери в момент зйомки кадру. Інакше --
     від заданого кута, тобто вважається, що серво вже доїхало.
+
+    Пошук (search, config.SEARCH_*): якщо ціль, яку вже бачили, не повертається довше
+    SEARCH_DELAY_S, камера оглядає передню півсферу змійкою (search.RadarSearch), поки
+    предиктор знову не дасть Target. Події search_start / search_found -- через event_listener.
     """
+
+    event_listener = None  # (type, details) -> events.csv; виставляє start_run_logging
 
     def __init__(self, driver: ServoDriver,
                  frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
-                 home=(config.HOME_PAN, config.HOME_TILT)):
+                 home=(config.HOME_PAN, config.HOME_TILT), search=None):
         self._driver = driver
         self._center_x = frame_size[0] / 2
         self._center_y = frame_size[1] / 2
@@ -87,6 +94,13 @@ class PanTiltController:
         # Для логування: коли команду пораховано і що повернув драйвер (sent, t_sent, cmd_id).
         self.t_cmd_ready = None
         self.last_send = None
+        # Пошук втраченої цілі; search=None -- як config.SEARCH_ENABLED.
+        enabled = config.SEARCH_ENABLED if search is None else bool(search)
+        self._search = RadarSearch() if enabled else None
+        self.searching = False  # True -- камера зараз шукає ціль (frames.csv: searching)
+        self._lost_since = None  # коли ціль зникла (None -- видно або ще не бачили)
+        self._seen = False  # чи бачили ціль хоч раз (до першої появи пошуку немає)
+        self._last_dir = 0  # +1/−1: у який бік pan ціль рухалась / де була в кадрі востаннє
 
     def home(self, wait=True):
         """Повільно веде камеру в домашню позицію; wait -- дочекатися, поки доїде."""
@@ -95,6 +109,9 @@ class PanTiltController:
         if wait:
             self._wait_settled()
         self._last_time = None
+        self.searching = False
+        self._lost_since = None
+        self._seen = False
 
     def _wait_settled(self):
         """Чекає, поки серво доїдуть у задані кути, але не довше HOME_TIMEOUT_S.
@@ -152,7 +169,10 @@ class PanTiltController:
         self._last_time = now
         self.measured = None
 
-        if target is not None:
+        if target is None:
+            self._search_step(now, dt)
+        else:
+            self._target_seen(target, now)
             err_x = apply_deadzone(target.x - self._center_x, config.DEADZONE_PX)
             err_y = apply_deadzone(target.y - self._center_y, config.DEADZONE_PX)
             # Зміщення цілі від центру кадру в градусах повороту серво.
@@ -196,3 +216,49 @@ class PanTiltController:
         self.t_cmd_ready = clock.now()
         self.last_send = self._driver.move_to(self.pan, self.tilt)
         return self.pan, self.tilt
+
+    # ---- пошук втраченої цілі ----
+    def _event(self, type_, details=""):
+        if self.event_listener is not None:
+            try:
+                self.event_listener(type_, details)
+            except Exception as exc:  # noqa: BLE001 -- лог не важливіший за керування
+                print(f"Помилка слухача регулятора: {exc}")
+
+    def _target_seen(self, target, now):
+        """Ціль є: закінчити пошук і запам'ятати, куди вона рухалась (звідти почнеться наступний пошук)."""
+        if self.searching:
+            self.searching = False
+            started = self._search.started_at
+            lost = 0.0 if self._lost_since is None else now - self._lost_since
+            self._event("search_found", f"шукали {now - started:.2f} с, ціль не було {lost:.2f} с, "
+                                        f"pan={self.pan:.0f} tilt={self.tilt:.0f}")
+        self._lost_since = None
+        self._seen = True
+        # Бік: за швидкістю цілі в шкалі серво (TA-IMM-FF), інакше -- де вона в кадрі.
+        omega = getattr(target, "omega_p", None)
+        if omega is not None and abs(omega) > 5.0:
+            self._last_dir = 1 if omega > 0 else -1
+        else:
+            off = config.PAN_DIR * (target.x - self._center_x)
+            if abs(target.x - self._center_x) > config.DEADZONE_PX:
+                self._last_dir = 1 if off > 0 else -1
+
+    def _search_step(self, now, dt):
+        """Цілі немає: стояти SEARCH_DELAY_S, далі -- огляд передньої півсфери змійкою."""
+        if self._search is None or not self._seen:
+            return
+        if self._lost_since is None:
+            self._lost_since = now
+            return
+        if not self.searching:
+            if now - self._lost_since < config.SEARCH_DELAY_S:
+                return
+            self.searching = True
+            self._search.start(self.pan, self.tilt, self._last_dir, now)
+            rows = ", ".join(f"{r:.0f}" for r in self._search.rows)
+            self._event("search_start", f"ціль не видно {now - self._lost_since:.2f} с; pan={self.pan:.0f} "
+                                        f"tilt={self.tilt:.0f}, напрямок {self._last_dir:+d}, пояси tilt {rows}")
+        pan, tilt = self._search.step(dt)
+        self.pan = clamp(pan, config.PAN_MIN, config.PAN_MAX)
+        self.tilt = clamp(tilt, config.TILT_MIN, config.TILT_MAX)
