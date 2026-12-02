@@ -105,6 +105,10 @@ def cmd_all(args):
             continue
         run, s, tables = analyze_run(path, args.center_deg, args.plot_runs)
         rows.append(s)
+        if s.get("valid") is False:
+            # Зіпсований прогін (analysis/validity.py) -- у results.csv є, у групах і гіпотезах ні.
+            print(f"  пропущено, зіпсований: {s['run_id']} ({s.get('invalid_reason')})")
+            continue
         runs.append(run)
         errors[run.run_id] = (s, tables["frame_errors"])
         if "omega" in tables and len(tables["omega"]):
@@ -117,6 +121,11 @@ def cmd_all(args):
         return
     results = pd.DataFrame(rows)
     results.to_csv(os.path.join(out, "results.csv"), index=False)
+    if "valid" in results:
+        results = results[results["valid"] != False]  # noqa: E712 -- None (старі прогони) лишаються
+    if results.empty:
+        print("Усі прогони зіпсовані -- групувати нічого.")
+        return
     groups = group_table(results)
     groups.to_csv(os.path.join(out, "groups.csv"), index=False)
     comp = pd.concat([comparison_table(results, m) for m in ("e_rms", "pred_err_rms", "omega_max")
@@ -220,28 +229,34 @@ def cmd_camdelay(args):
         print("Оцінки немає: потрібні прогони з реальною камерою, де людину видно і камера рухалась.")
 
 
-# Колонки summary.csv серії тесту GUI, що описують прогін (решта -- метрики run_metrics).
-SERIES_PARAM_COLUMNS = ("run", "scenario", "predictor", "speed", "speed_var", "distance", "height", "repeat")
-
-
 def resummarize_series(series_dir, backup=True):
-    """Перераховує метрики в summary.csv серії тесту GUI поточними формулами.
+    """Перераховує метрики і справність у summary.csv серії тесту GUI поточними формулами.
 
-    Параметри прогонів і набір колонок беруться з наявного summary.csv; оригінал зберігається
-    як summary.orig.csv (якщо такого ще немає -- перший оригінал не перезаписується).
+    Перераховуються лише колонки метрик (analysis.series.SUMMARY_METRICS) і справності
+    (VALIDITY_COLUMNS) -- нові додаються; параметри прогонів (horizon_ms, latency_ms, block, …)
+    лишаються як були. (До 02.12.2026 перераховувалось усе, крім фіксованого списку параметрів,
+    і колонки, додані пізніше, -- horizon_ms, latency_ms, block -- затирались порожніми.)
+    Оригінал зберігається як summary.orig.csv (якщо такого ще немає -- перший оригінал не перезаписується).
     """
     import shutil
+    from analysis.series import SUMMARY_METRICS, VALIDITY_COLUMNS
     path = os.path.join(series_dir, "summary.csv")
     orig = os.path.join(series_dir, "summary.orig.csv")
     df = pd.read_csv(orig if os.path.exists(orig) else path)
     if backup and not os.path.exists(orig):
         shutil.copy2(path, orig)
-    keys = [c for c in df.columns if c not in SERIES_PARAM_COLUMNS]
+    keys = [k for k, *_ in SUMMARY_METRICS] + list(VALIDITY_COLUMNS)
+    for k in keys:
+        if k not in df:
+            df[k] = None
+        df[k] = df[k].astype(object)
     for i, name in enumerate(df["run"]):
-        s, _ = run_metrics(load_run(os.path.join(series_dir, name)))
+        run = load_run(os.path.join(series_dir, name))
+        s, _ = run_metrics(run)
         for k in keys:
             df.at[i, k] = s.get(k)
-        print(f"  {name}: e_mean_abs={s.get('e_mean_abs')}, fov_ratio={s.get('fov_ratio')}")
+        bad = "" if s.get("valid", True) else f"  ЗІПСОВАНИЙ: {s.get('invalid_reason')}"
+        print(f"  {name}: e_mean_abs={s.get('e_mean_abs')}, fov_ratio={s.get('fov_ratio')}{bad}")
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return df
 

@@ -15,8 +15,9 @@ STOP_MIN_S = 0.5  # коротші зупинки не аналізуються
 DRIFT_WINDOW_S = 60.0
 TRUTH_MATCH_S = 0.002  # рядок truth.csv належить кадру, якщо t_display + latency_s = t_cap з такою точністю
 # Версія формул: 2 -- похибка як кутова відстань по сфері, «ціль у кадрі» з truth.csv (02.12.2026).
+# 3 -- ω_max лише за першим циклом C1, omega_max_lf, lost_frac_fast, справність прогону (02.12.2026).
 # Записується в summary.json; кеш переглядача з іншою версією вважається застарілим.
-METRICS_VERSION = 2
+METRICS_VERSION = 3
 # Відображення кутів серво на орієнтацію камери (tracker/sim/settings.py) -- значення за замовчуванням,
 # якщо в знімку config.json прогону їх немає.
 DEFAULT_GEOMETRY = {"PAN_DIR": -1, "TILT_DIR": 1, "PAN_FORWARD_DEG": 90.0, "TILT_LEVEL_DEG": 180.0}
@@ -337,24 +338,60 @@ def stop_response(err, intervals):
 
 
 def omega_table(err):
-    """C1: для кожної ступені ω (segment) -- e_rms і кількість втрат."""
+    """C1: для кожної ступені ω (segment) -- e_rms, кількість втрат і частка кадрів без цілі.
+
+    Лише ПЕРША ділянка кожної ступені (перший цикл C1). C1 після 54 с починається знову
+    з 10 °/с, і втрата, що тягнеться з кінця ступені 90 °/с, раніше зараховувалась ступені
+    10 °/с -- ω_max реактивних методів виходила порожньою (серія test_20261202-160258).
+    lost_frac -- частка кадрів ступені з втратою цілі (lost), серед кадрів, де ціль видима.
+    """
+    cols = ["omega_step", "e_rms", "e_mean_abs", "n_losses", "lost_frac", "duration_s"]
     if "segment" not in err:
-        return pd.DataFrame(columns=["omega_step", "e_rms", "n_losses", "duration_s"])
+        return pd.DataFrame(columns=cols)
     seg = pd.to_numeric(err["segment"], errors="coerce")
+    block = (seg != seg.shift()).cumsum()  # номер безперервної ділянки
+    first = {}
+    for b, omega in zip(block[seg.notna()], seg[seg.notna()]):
+        first.setdefault(float(omega), b)
     rows = []
-    for omega in sorted(seg.dropna().unique()):
-        part = err[seg == omega]
-        rows.append({"omega_step": float(omega), "e_rms": _stats_abs(part["e"])["rms"],
+    for omega in sorted(first):
+        part = err[(block == first[omega]).to_numpy()]
+        if len(part) < 2:
+            continue
+        vis = part["visible"].to_numpy(bool) if "visible" in part else np.ones(len(part), bool)
+        st = _stats_abs(part["e"])
+        rows.append({"omega_step": omega, "e_rms": st["rms"], "e_mean_abs": st["mean_abs"],
                      "n_losses": len(loss_episodes(part)),
+                     "lost_frac": float(part["lost"].to_numpy(bool)[vis].mean()) if vis.any() else None,
                      "duration_s": float(part["t"].iat[-1] - part["t"].iat[0])})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=cols)
+
+
+OMEGA_LOST_FRAC_MAX = 0.05  # omega_max_lf: ступінь «утримано», якщо без цілі ≤ 5 % її кадрів
 
 
 def omega_max(table):
-    """Найбільша ступінь ω, до якої включно жодної втрати цілі."""
+    """Найбільша ступінь ω, до якої включно жодної втрати цілі (перший цикл C1)."""
     best = None
     for _, row in table.sort_values("omega_step").iterrows():
         if row["n_losses"] > 0:
+            break
+        best = row["omega_step"]
+    return best
+
+
+def omega_max_lost_frac(table, max_frac=OMEGA_LOST_FRAC_MAX):
+    """Найбільша ступінь ω, до якої включно ціль поза кадром не довше max_frac часу ступені.
+
+    Методи прогнозу на розвороті C1 ненадовго проскакують ціль (епізод втрати на 2–3 кадри),
+    а реактивний відстає, але тримає її в кадрі -- за omega_max (жодної втрати) реактивний
+    виглядає кращим, хоча на 90 °/с губить ціль на 17–37 % часу проти 5–7 % (серія
+    test_20261202-160258). Ця метрика порівнює саме частку часу без цілі.
+    """
+    best = None
+    for _, row in table.sort_values("omega_step").iterrows():
+        lf = row["lost_frac"]
+        if lf is None or not np.isfinite(lf) or lf > max_frac:
             break
         best = row["omega_step"]
     return best
@@ -424,6 +461,11 @@ def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
             table = omega_table(err)
             tables["omega"] = table
             s["omega_max"] = omega_max(table)
+            s["omega_max_lf"] = omega_max_lost_frac(table)
+            # Частка часу без цілі на двох найшвидших ступенях (80 і 90 °/с) -- де методи розходяться.
+            fast = table[table["omega_step"] >= 80]
+            s["lost_frac_fast"] = float(fast["lost_frac"].mean()) if len(fast) and fast["lost_frac"].notna().any() \
+                else None
         if duration and duration >= 2 * DRIFT_WINDOW_S:
             drift = drift_table(err)
             tables["drift"] = drift
@@ -459,6 +501,12 @@ def run_metrics(run, center_deg=DEFAULT_CENTER_DEG):
         ts = servo_time(run.servo).to_numpy(float)
         s["servo_rate_hz"] = float((len(ts) - 1) / (ts[-1] - ts[0])) if ts[-1] > ts[0] else None
     s["cpu_load"] = run.runtime.get("cpu_load")
+    # Справність прогону (зависання серво, втрачені кадри, перезавантаження Arduino) -- validity.py.
+    try:
+        from .validity import run_validity
+        s.update(run_validity(run))
+    except Exception as exc:  # noqa: BLE001 -- перевірка не має зривати метрики
+        s["validity_error"] = f"{type(exc).__name__}: {exc}"
 
     # Складові затримки, що видно з самого прогону.
     for name, st in run_latency(run).items():

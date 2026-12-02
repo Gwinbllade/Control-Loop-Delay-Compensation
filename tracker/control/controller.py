@@ -159,9 +159,11 @@ class PanTiltController:
         lagging = self._fault_since is not None and now - self._fault_since > config.FEEDBACK_FAULT_S
         if saturated or lagging:
             self._feedback_ok = False
-            print(f"Зворотний зв'язок вимкнено: виміряні кути {measured_now[0]:.0f}/{measured_now[1]:.0f}° "
-                  f"не відповідають заданим {self.pan:.0f}/{self.tilt:.0f}°. "
-                  "Перевірте проводи A0/A1 і перекалібруйте (--calibrate).")
+            msg = (f"виміряні кути {measured_now[0]:.0f}/{measured_now[1]:.0f}° не відповідають заданим "
+                   f"{self.pan:.0f}/{self.tilt:.0f}°" + (" (статичний зсув на межі)" if saturated else ""))
+            print(f"Зворотний зв'язок вимкнено: {msg}. Перевірте проводи A0/A1 і перекалібруйте (--calibrate).")
+            # У events.csv -- щоб прогін можна було визнати зіпсованим (analysis/validity.py).
+            self._event("feedback_fault", msg)
 
     def update(self, target: Optional[Target], now: float):
         """Один крок регулятора. target=None -- тримаємо поточну позицію."""

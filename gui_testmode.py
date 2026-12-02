@@ -9,8 +9,11 @@ build_pipeline з симуляцією і справжніми серво (по�
 один раз на всю серію, бо відкриття порту перезавантажує Arduino), запис у
 runs/test_<час>/<номер>_<параметри>/. Оглядова сцена і кадр камери в головному вікні
 показують поточний прогін, рядок стану -- поступ; «Стоп» перериває серію.
-Після серії -- метрики кожного прогону (analysis.metrics.run_metrics), зведення
-summary.csv і вікно результатів (ResultsDialog) з групуванням за будь-яким параметром.
+Після кожного прогону -- перевірка справності (analysis/validity.py): зависання серво зупиняє
+прогін одразу (StallGuard), зіпсований прогін повторюється до SERIES_MAX_RETRIES разів (спроби --
+<назва>__invalid<k>). Після серії -- метрики кожного прогону (analysis.metrics.run_metrics), зведення
+summary.csv (analysis/series.py) і вікно результатів (ResultsDialog) з групуванням за будь-яким
+параметром; середні -- лише зі справних прогонів.
 Серію можна відкрити і в переглядачі: python viewer.py runs/test_<час>.
 """
 
@@ -31,29 +34,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout)
 
+from analysis.series import (SUMMARY_METRICS, StallGuard, retire_invalid, run_verdict, summarize_series,
+                             valid_only, wait_servo_ready)
 from tracker import config
 from tracker.prediction import PREDICTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import settings
 from tracker.sim.trajectory import MAX_SPEED_VAR
 
-# Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще»). У вікні результатів
-# показуються лише колонки з даними (напр. ω_max -- лише C1, перерегулювання -- лише за зупинок цілі).
-METRICS = [
-    ("e_mean_abs", "Похибка, °", "{:.2f}", False),
-    ("e_p95", "p95, °", "{:.2f}", False),
-    ("fov_ratio", "Ціль у кадрі", "{:.0%}", True),
-    ("center_ratio", "У центрі", "{:.0%}", True),
-    ("n_losses", "Втрат", "{:.1f}", False),
-    ("detect_ratio", "Детекція", "{:.0%}", True),
-    ("e_rms", "СКЗ похибки, °", "{:.2f}", False),
-    ("pred_err_rms", "Похибка прогнозу, °", "{:.2f}", False),
-    ("omega_max", "ω_max, °/с", "{:.0f}", True),
-    ("overshoot_deg", "Перерегулювання, °", "{:.2f}", False),
-    ("settle_s", "Встановлення ±1°, с", "{:.2f}", False),
-    ("t_reacq_mean", "Тривалість втрати, с", "{:.2f}", False),
-    ("t_reappear_detect_mean", "Виявлення після появи, с", "{:.2f}", False),
-]
+# Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще») -- analysis/series.py.
+METRICS = SUMMARY_METRICS
 # Параметри плану, за якими можна групувати: ключ рядка -> підпис
 FACTORS = [("block", "Блок"), ("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
            ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м"),
@@ -578,35 +568,54 @@ def make_series_worker(base_cls):
                     self.current_text = (f"Тест {i}/{self.total} · {blk}{r['scenario']} · "
                                          f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
                     self.status.emit(f"Тест {i}/{self.total}: {blk}{r['scenario']} · {r['predictor']} · {params}")
-                    first = driver is None
-                    if first:
-                        self.current_text = "Тест: калібрування серво (~10–20 с)"
-                        self.status.emit("Калібрування серво: обидві осі повільно пройдуть свої межі (~10–20 с)…")
-                    self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
-                    driver = self.pipeline.driver
-                    if first and not getattr(driver, "calibrated", False):
-                        # CAL FAIL вимикає зворотний зв'язок до перезавантаження Arduino -- серія без нього
-                        # не порівнянна з іншими.
-                        raise RuntimeError("калібрування серво не вдалося (CAL FAIL) -- серію не запущено. "
-                                           "Перевірте живлення серво і проводи A0/A1.")
-                    meta = PREDICTORS.meta(r["predictor"])
-                    cfg = run_config(self.pipeline, source="sim", driver=opts.driver,
-                                     mode=meta.get("mode", "reactive"), horizon_s=opts.horizon_s,
-                                     filter_name=meta.get("filter", "ema"), scenario=r["scenario"],
-                                     repeat=r["repeat"], sim_params=sim, port=opts.port,
-                                     duration_s=r["duration_s"], note=f"test {os.path.basename(self.series_dir)}",
-                                     opts=opts)
-                    cfg["test"] = dict(r, index=i, series=os.path.basename(self.series_dir))
-                    self.logger = start_run_logging(self.pipeline, self.series_dir, cfg, run_name(i, r))
-                    self.pipeline.home(details="старт")
-                    self.pipeline.run(self._stop, on_frame=self._on_frame, duration=r["duration_s"])
-                    finish_run_logging(self.pipeline, self.logger)
-                    # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
-                    driver.sample_listener = driver.echo_listener = driver.event_listener = None
-                    if not self._stop.is_set():
-                        self.done_runs.append((self.logger.path, r))
-                    self.logger = None
-                    self.pipeline.camera.close()
+                    # Зіпсований прогін (зависання серво, втрата кадрів, mcu_reset, feedback_fault --
+                    # analysis/validity.py) повторюється до SERIES_MAX_RETRIES разів; зіпсовані спроби
+                    # лишаються на диску з суфіксом __invalid<k> і в зведення не йдуть.
+                    for attempt in range(1, config.SERIES_MAX_RETRIES + 2):
+                        first = driver is None
+                        if first:
+                            self.current_text = "Тест: калібрування серво (~10–20 с)"
+                            self.status.emit("Калібрування серво: обидві осі повільно пройдуть свої межі (~10–20 с)…")
+                        self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
+                        driver = self.pipeline.driver
+                        if first and not getattr(driver, "calibrated", False):
+                            # CAL FAIL вимикає зворотний зв'язок до перезавантаження Arduino -- серія без нього
+                            # не порівнянна з іншими.
+                            raise RuntimeError("калібрування серво не вдалося (CAL FAIL) -- серію не запущено. "
+                                               "Перевірте живлення серво і проводи A0/A1.")
+                        meta = PREDICTORS.meta(r["predictor"])
+                        cfg = run_config(self.pipeline, source="sim", driver=opts.driver,
+                                         mode=meta.get("mode", "reactive"), horizon_s=opts.horizon_s,
+                                         filter_name=meta.get("filter", "ema"), scenario=r["scenario"],
+                                         repeat=r["repeat"], sim_params=sim, port=opts.port,
+                                         duration_s=r["duration_s"],
+                                         note=f"test {os.path.basename(self.series_dir)}", opts=opts)
+                        cfg["test"] = dict(r, index=i, attempt=attempt, series=os.path.basename(self.series_dir))
+                        self.logger = start_run_logging(self.pipeline, self.series_dir, cfg, run_name(i, r))
+                        self.pipeline.home(details="старт")
+                        guard = StallGuard(driver, self._on_frame)
+                        self.pipeline.run(self._stop, on_frame=guard, duration=r["duration_s"])
+                        finish_run_logging(self.pipeline, self.logger)
+                        # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
+                        driver.sample_listener = driver.echo_listener = driver.event_listener = None
+                        path = self.logger.path
+                        self.logger = None
+                        self.pipeline.camera.close()
+                        if self._stop.is_set():
+                            break
+                        verdict = run_verdict(path, guard)
+                        if verdict["valid"] or attempt > config.SERIES_MAX_RETRIES:
+                            extra = {} if verdict["valid"] else {"_invalid_reason": verdict["invalid_reason"]}
+                            self.done_runs.append((path, dict(r, attempt=attempt, **extra)))
+                            break
+                        retired = retire_invalid(path, attempt)
+                        self.status.emit(f"Тест {i}/{self.total}: прогін зіпсований ({verdict['invalid_reason']}) -- "
+                                         f"повтор {attempt}/{config.SERIES_MAX_RETRIES}; спроба -> "
+                                         f"{os.path.basename(retired)}. Серво паркуються…")
+                        self.current_text = f"Тест {i}/{self.total}: повтор після {verdict['invalid_reason']}"
+                        if not wait_servo_ready(driver, settings.SIM_HOME, stop=self._stop):
+                            self.status.emit(f"Тест {i}/{self.total}: серво не доїхали додому за "
+                                             f"{config.SERIES_RETRY_PAUSE_S:.0f} с -- повтор однаково.")
             except Exception as exc:
                 traceback.print_exc()
                 error = f"{type(exc).__name__}: {exc}"
@@ -637,24 +646,7 @@ def make_series_worker(base_cls):
 
 
 # ------------------------------------------------------------------ метрики серії
-def summarize_series(series_dir, done_runs):
-    """Метрики кожного прогону -> summary.csv у папці серії; повертає DataFrame."""
-    import pandas as pd
-    from analysis.io import load_run
-    from analysis.metrics import run_metrics
-
-    rows = []
-    for path, r in done_runs:
-        res = run_metrics(load_run(path))
-        s = res[0] if isinstance(res, tuple) else res
-        row = {"run": os.path.basename(path), **r}
-        row.update({k: s.get(k) for k, *_ in METRICS})
-        rows.append(row)
-    df = pd.DataFrame(rows)
-    df.to_csv(os.path.join(series_dir, "summary.csv"), index=False, encoding="utf-8-sig")
-    return df
-
-
+# summarize_series (summary.csv) -- analysis/series.py, без Qt (його бере й tools/run_series.py).
 def load_summary(series_dir):
     import pandas as pd
     return pd.read_csv(os.path.join(series_dir, "summary.csv"))
@@ -668,11 +660,16 @@ class ResultsDialog(QDialog):
         super().__init__(parent)
         self.series_dir = series_dir
         self.df = load_summary(series_dir)
+        # Середні за групами -- лише зі справних прогонів (analysis/validity.py); зіпсовані видно
+        # у вкладці «Усі прогони» з причиною.
+        self.df_ok = valid_only(self.df)
+        n_bad = len(self.df) - len(self.df_ok)
         self.setWindowTitle(f"Результати тесту: {os.path.basename(series_dir)}")
         self.resize(1100, 560)
         v = QVBoxLayout(self)
         top = QHBoxLayout()
-        top.addWidget(QLabel(f"Прогонів: {len(self.df)} · папка: {series_dir}"))
+        bad = f" (зіпсованих {n_bad} -- без них у середніх)" if n_bad else ""
+        top.addWidget(QLabel(f"Прогонів: {len(self.df)}{bad} · папка: {series_dir}"))
         top.addStretch(1)
         top.addWidget(QLabel("Групувати за:"))
         self.cb_group = QComboBox()
@@ -765,7 +762,7 @@ class ResultsDialog(QDialog):
         key2 = self.cb_group2.currentData() if hasattr(self, "cb_group2") else None
         keys = [key] + ([key2] if key2 and key2 != key else [])
         cols = self._metric_cols()
-        g = self.df.groupby(keys if len(keys) > 1 else key, sort=False, dropna=False)
+        g = self.df_ok.groupby(keys if len(keys) > 1 else key, sort=False, dropna=False)
         agg = g[[k for k, *_ in cols]].mean(numeric_only=True)
         counts = g.size()
         head = [dict(FACTORS).get(k, k) for k in keys] + ["Прогонів"] + [t for _, t, _, _ in cols]
@@ -783,11 +780,18 @@ class ResultsDialog(QDialog):
     def _fill_runs(self):
         cols = self._metric_cols()
         params = [k for k, _ in FACTORS if k in self.df] + ["repeat"]
-        head = ["№"] + [dict(FACTORS).get(k, "Повтор") for k in params] + [t for _, t, _, _ in cols]
+        has_valid = "valid" in self.df
+        head = (["№"] + [dict(FACTORS).get(k, "Повтор") for k in params] + [t for _, t, _, _ in cols]
+                + (["Справний"] if has_valid else []))
+        ok_idx = set(self.df_ok.index)
         rows = []
         for i, r in self.df.iterrows():
             row = [(str(i + 1), False)] + [(self._title(k, r[k]), False) for k in params]
             row += [(self._fmt(fmt, r[k]), False) for k, _, fmt, _ in cols]
+            if has_valid:
+                reason = r.get("invalid_reason")
+                reason = "" if reason is None or reason != reason else str(reason)
+                row.append(("так", False) if i in ok_idx else (f"НІ: {reason}", True))
             rows.append(row)
         self._fill(self.tb_runs, head, rows, {})
 
@@ -800,4 +804,4 @@ class ResultsDialog(QDialog):
 
 
 __all__ = ["TestPlan", "PlanBlock", "PresetPlan", "presets", "preset_blocks", "TestDialog", "ResultsDialog",
-           "make_series_worker", "summarize_series", "run_name"]
+           "make_series_worker", "summarize_series", "run_name"]  # summarize_series -- реекспорт analysis.series

@@ -12,6 +12,10 @@
       --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/front60_20261202
   python tools/run_series.py ... --predictors pred_ang_ab --index 6   # одна ітерація з номером 06
 
+Зіпсований прогін (зависання серво -- прогін зупиняється одразу, втрата кадрів, mcu_reset,
+feedback_fault; analysis/validity.py) повторюється до config.SERIES_MAX_RETRIES разів, спроби лишаються
+з суфіксом __invalid<k>.
+
 Запускати з кореня проєкту. COM3 не має бути зайнятий GUI чи іншим процесом.
 """
 
@@ -25,7 +29,10 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from gui_testmode import run_name, summarize_series  # noqa: E402
+from analysis.series import (StallGuard, retire_invalid, run_verdict, summarize_series,  # noqa: E402
+                             wait_servo_ready)
+from gui_testmode import run_name  # noqa: E402
+from tracker import config  # noqa: E402
 from tracker.pipeline import PipelineOptions, build_pipeline  # noqa: E402
 from tracker.prediction import PREDICTORS  # noqa: E402
 from tracker.runlog import finish_run_logging, run_config, start_run_logging  # noqa: E402
@@ -35,7 +42,7 @@ from tracker.sim import SimParams, settings  # noqa: E402
 DEFAULT_PREDICTORS = ["ema", "pred_img_ema", "pred_img_ab", "pred_img_kalman", "pred_ang_ema", "pred_ang_ab",
                       "pred_ang_kalman", "taimm"]
 SUMMARY_COLUMNS = ["run", "speed", "speed_var", "repeat", "e_mean_abs", "e_p95", "fov_ratio", "center_ratio",
-                   "n_losses"]
+                   "n_losses", "valid", "invalid_reason"]
 
 
 def plan_runs(args, predictor):
@@ -72,24 +79,44 @@ def run_predictor(args, series_dir, predictor, driver, stop):
             opts = PipelineOptions(source="sim", driver="serial", port=args.port, scenario=args.scenario,
                                    sim_params=sim, detector="red_blob", selector="primary", predictor=predictor,
                                    horizon_s=args.horizon, camera_delay_s=None)
-            pipe = build_pipeline(opts, log=lambda *a: None, driver=driver)
-            driver = pipe.driver
-            cfg = run_config(pipe, source="sim", driver="serial", mode=meta.get("mode", "reactive"),
-                             horizon_s=args.horizon, filter_name=meta.get("filter", "ema"), scenario=args.scenario,
-                             repeat=r["repeat"], sim_params=sim, port=args.port, duration_s=args.duration,
-                             note=f"test {os.path.basename(os.path.dirname(series_dir))}/{predictor}", opts=opts)
-            cfg["test"] = dict(r, index=i, series=os.path.relpath(series_dir, os.path.dirname(args.group)))
-            logger = start_run_logging(pipe, series_dir, cfg, run_name(i, r))
-            pipe.home(details="старт")
-            n = pipe.run(stop, duration=args.duration)
-            finish_run_logging(pipe, logger)
-            # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
-            driver.sample_listener = driver.echo_listener = driver.event_listener = None
-            done.append((logger.path, r))
-            logger = None
-            pipe.camera.close()
-            pipe = None
-            print(f"  {i}/{len(runs)} {run_name(i, r)}: {n} кадрів", flush=True)
+            # Зіпсований прогін (зависання серво, втрата кадрів, mcu_reset, feedback_fault) -- повтор,
+            # як у серії тесту GUI (analysis/series.py).
+            for attempt in range(1, config.SERIES_MAX_RETRIES + 2):
+                pipe = build_pipeline(opts, log=lambda *a: None, driver=driver)
+                driver = pipe.driver
+                cfg = run_config(pipe, source="sim", driver="serial", mode=meta.get("mode", "reactive"),
+                                 horizon_s=args.horizon, filter_name=meta.get("filter", "ema"),
+                                 scenario=args.scenario, repeat=r["repeat"], sim_params=sim, port=args.port,
+                                 duration_s=args.duration,
+                                 note=f"test {os.path.basename(os.path.dirname(series_dir))}/{predictor}", opts=opts)
+                cfg["test"] = dict(r, index=i, attempt=attempt,
+                                   series=os.path.relpath(series_dir, os.path.dirname(args.group)))
+                logger = start_run_logging(pipe, series_dir, cfg, run_name(i, r))
+                pipe.home(details="старт")
+                guard = StallGuard(driver)
+                n = pipe.run(stop, on_frame=guard, duration=args.duration)
+                finish_run_logging(pipe, logger)
+                # Драйвер живе далі -- відв'язати від закритого запису до наступного прогону.
+                driver.sample_listener = driver.echo_listener = driver.event_listener = None
+                path = logger.path
+                logger = None
+                pipe.camera.close()
+                pipe = None
+                if stop.is_set():
+                    break
+                verdict = run_verdict(path, guard)
+                if verdict["valid"] or attempt > config.SERIES_MAX_RETRIES:
+                    extra = {} if verdict["valid"] else {"_invalid_reason": verdict["invalid_reason"]}
+                    done.append((path, dict(r, attempt=attempt, **extra)))
+                    bad = "" if verdict["valid"] else f" -- ЗІПСОВАНИЙ ({verdict['invalid_reason']})"
+                    print(f"  {i}/{len(runs)} {run_name(i, r)}: {n} кадрів{bad}", flush=True)
+                    break
+                retired = retire_invalid(path, attempt)
+                print(f"  {i}/{len(runs)} {run_name(i, r)}: зіпсований ({verdict['invalid_reason']}) -> "
+                      f"{os.path.basename(retired)}, повтор {attempt}/{config.SERIES_MAX_RETRIES}", flush=True)
+                if not wait_servo_ready(driver, settings.SIM_HOME, stop=stop):
+                    print(f"     серво не доїхали додому за {config.SERIES_RETRY_PAUSE_S:.0f} с -- повтор однаково",
+                          flush=True)
     finally:
         if pipe is not None:
             for action in (lambda: finish_run_logging(pipe, logger), pipe.camera.close):

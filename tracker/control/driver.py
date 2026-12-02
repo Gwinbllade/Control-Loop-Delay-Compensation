@@ -12,6 +12,7 @@ import serial
 from .. import clock, config
 from .clocksync import ClockSync
 from .glitch import AngleGate
+from .stall import StallDetector
 
 
 class ServoDriver(ABC):
@@ -106,6 +107,9 @@ class SerialServoDriver(ServoDriver):
         self.home = None
         # Фільтр глітчів потенціометрів (glitch.py): історія для angles_at -- з відфільтрованих кутів.
         self._gates = (AngleGate(), AngleGate()) if config.FEEDBACK_GLITCH_FILTER else None
+        # Зависання серво (stall.py): події servo_stall / servo_stall_end, лічильник для серії тесту.
+        self._stalls = (StallDetector("pan"), StallDetector("tilt"))
+        self.stall_count = 0  # скільки разів якась вісь зависала (з відкриття порту)
 
         self.sync = ClockSync(baud, reset_s=config.CLOCK_SYNC_RESET_S)
         self._sync_seq = 0
@@ -399,6 +403,25 @@ class SerialServoDriver(ServoDriver):
             self.calibrated = line == "CAL OK"
             self._cal_done.set()
 
+    @property
+    def stalled(self):
+        """Чи висить зараз якась вісь (зависання могло початися ще до поточного прогону)."""
+        return any(d.stalled for d in self._stalls)
+
+    def _check_stall(self, det, cmd, meas, now):
+        """Зависання осі: подія і попередження на початку, подія з тривалістю наприкінці."""
+        res = det.update(now, cmd, meas)
+        if res == "start":
+            self.stall_count += 1
+            msg = (f"{det.axis}: команда {cmd}°, виміряно {meas:.1f}°, вал стоїть "
+                   f"{now - det.t_start:.1f} с")
+            print(f"Увага: серво {det.axis} не рухається ({msg}). Перевірте механіку і живлення серво.")
+            _notify(self.event_listener, "servo_stall", msg)
+        elif res == "end":
+            t0, t1, c, m = det.last
+            _notify(self.event_listener, "servo_stall_end",
+                    f"{det.axis}: тривало {t1 - t0:.1f} с, команда {c}°, виміряно {m:.1f}°")
+
     def _handle_sample(self, body, now):
         """Рядок вимірювання: новий формат (7 полів) або старий "pan,tilt"."""
         fields = body.split(",")
@@ -429,6 +452,8 @@ class SerialServoDriver(ServoDriver):
                 self._history.append((now, pan_f, tilt_f))
                 while now - self._history[0][0] > config.FEEDBACK_HISTORY_S:
                     self._history.popleft()
+        for det, cmd, meas in ((self._stalls[0], cmd_p, pan_f), (self._stalls[1], cmd_t, tilt_f)):
+            self._check_stall(det, cmd, meas, now)
 
         if self.sample_listener is not None:
             _notify(self.sample_listener, {

@@ -21,7 +21,8 @@
    запізнення пропорційного регулятора ω/K зникає, і горизонт не мусить
    його покривати.
 7. Ведення наосліп: без детекції фільтр лише прогнозує, камера рухається
-   за прогнозом не довше coast_s; далі -- скидання.
+   за прогнозом не довше coast_s і не далі lead-межі від місця, де ціль бачили
+   востаннє (coast_clamp); далі -- скидання.
 
 Ціль повертається в пікселях ЦЬОГО кадру відносно ctx.theta: регулятор,
 додавши до виміряного кута зміщення в кадрі, отримує саме прогноз φ*.
@@ -67,6 +68,8 @@ class TaimmPredictor(Predictor):
     sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
     sigma_tau0 -- те саме до збіжності онлайн-оцінки τ_cam (align=online), с;
     lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
+    coast_clamp -- під час ведення наосліп прогноз не далі lead-межі від останнього виміряного φ,
+                 прямого зв'язку по обмеженій осі немає (зриви на розворотах C1, 02.12.2026);
     q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r;
     people    -- вимірювальний фронтенд для людини/обличчя (tracker/prediction/measure.py):
                  "auto" (label person/face), "on", "off"; точка наведення з урахуванням
@@ -86,7 +89,8 @@ class TaimmPredictor(Predictor):
                  gate_deg=config.TAIMM_GATE_DEG, max_omega=config.TAIMM_MAX_OMEGA,
                  rate_cv_to_m=config.TAIMM_RATE_CV_TO_M, rate_m_to_cv=config.TAIMM_RATE_M_TO_CV,
                  sigma_tau=config.TAIMM_SIGMA_TAU_S,
-                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV, q=None, people="auto", hold=None, meas_r_rel=None):
+                 sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV,
+                 coast_clamp=config.TAIMM_COAST_CLAMP, q=None, people="auto", hold=None, meas_r_rel=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
         if align is None:  # parse_params перетворює рядок «none» на None
@@ -105,6 +109,8 @@ class TaimmPredictor(Predictor):
         self.sigma_tau = float(sigma_tau)
         self.sigma_tau0 = float(sigma_tau0)
         self.lead_fov = float(lead_fov)
+        self.coast_clamp = bool(coast_clamp)
+        self._phi_seen = None  # φ останнього вимірювання (межа ведення наосліп)
         self._outliers = 0
         self.max_omega = float(max_omega)
         self._params = dict(q_cv=q_cv, sigma_m=sigma_m, tau_m=tau_m,
@@ -153,6 +159,7 @@ class TaimmPredictor(Predictor):
         self.hold.reset()
         self._last_meas = None
         self._last_det = None
+        self._phi_seen = None
         self.cam_est.reset_chain()
         self.omega = None
         self.phi_pred = None
@@ -253,6 +260,7 @@ class TaimmPredictor(Predictor):
                 u, v = detection.center
                 self.cam_est.add(t_cap, u, v, frame_size, self.buf, self._frame_period)
             zs, t_s, rs = self._measure(detection, t_cap, ctx)
+            self._phi_seen = tuple(None if z is None else float(z) for z in zs)
             if self._t_filt is None:
                 for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
                     ax.init(self._theta_meas[i] if z is None else z, r)  # вісь без інформації -- напрям камери
@@ -318,6 +326,20 @@ class TaimmPredictor(Predictor):
             lead = phi[i] - now_est[i]
             if abs(lead) > limits[i]:
                 phi[i] = now_est[i] + (limits[i] if lead > 0 else -limits[i])
+        omega_ff = list(omega)
+        if detection is None and self.coast_clamp and self._phi_seen is not None:
+            # Ведення наосліп: не далі lead-межі від місця, де ціль бачили востаннє, і без прямого
+            # зв'язку по обмеженій осі. Інакше на розвороті (C1, 80–90 °/с), коли ціль вилетіла з кадру
+            # проти руху камери, камера ще coast_s летіла за старою ω̂ із прямим зв'язком -- на
+            # справжніх серво до межі pan 0°/180° (серія test_20261202-160258, прогони 256, 264).
+            for i in range(2):
+                seen = self._phi_seen[i]
+                if seen is None:
+                    continue
+                off = phi[i] - seen
+                if abs(off) > limits[i]:
+                    phi[i] = seen + (limits[i] if off > 0 else -limits[i])
+                    omega_ff[i] = 0.0
         h_log = t_cap + (ctx.horizon_s if ctx is not None else 0.0) - self._t_filt
         self.phi_pred = tuple(float(ax.predict(h_log)[0]) for ax in self._axes)
         self.omega = tuple(omega)
@@ -334,7 +356,7 @@ class TaimmPredictor(Predictor):
         if not self.ff:
             target = Target(u, v, t_cap)
         else:
-            target = Target(u, v, t_cap, omega_p=omega[0], omega_t=omega[1], ff_gain=self.ff_gain)
+            target = Target(u, v, t_cap, omega_p=omega_ff[0], omega_t=omega_ff[1], ff_gain=self.ff_gain)
         m = self._last_meas
         if m is not None and m.people:
             # Людина, що стоїть: вісь стоїть, і прямого зв'язку за шумною ω по ній немає.
