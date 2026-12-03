@@ -148,7 +148,7 @@ class CameraDelayEstimator:
     """Оцінка τ_cam мінімізацією «шорсткості» абсолютного кута φ_d по сітці d."""
 
     def __init__(self, prior, d_min=0.0, d_max=0.25, d_step=0.005, memory_s=8.0, min_frames=60,
-                 min_contrast=0.08, gain=0.05, accel_scale=500.0):
+                 min_contrast=0.08, gain=0.05, accel_scale=500.0, spread_gain=0.05):
         self.grid = np.arange(d_min, d_max + 1e-9, d_step)
         self.value = float(prior)
         self.prior = float(prior)
@@ -163,6 +163,11 @@ class CameraDelayEstimator:
         # Збіжність оцінки 0..1: росте, поки argmin J узгоджується з поточною оцінкою
         # (±15 мс), спадає, коли розходиться (> 30 мс). Предиктор за нею знижує σ_τ.
         self.confidence = 0.0
+        # Розкид: СКВ відставання оцінки від argmin J (EWMA квадрата), с. Мала, поки затримка стала
+        # (шум argmin), росте, коли затримка дрейфує або стрибнула, -- предиктор розширює інтервал
+        # прив'язки вимірювання (TaimmPredictor._align_var).
+        self.spread_gain = spread_gain
+        self._spread2 = 0.0
         self._hist = []  # останні (t_cap, phi_p[d], phi_t[d])
         self._last_t = None
 
@@ -209,7 +214,13 @@ class CameraDelayEstimator:
                     self.confidence = min(1.0, self.confidence + 0.02)
                 elif gap > 0.03:
                     self.confidence = max(0.0, self.confidence - 0.05)
+                self._spread2 += self.spread_gain * (gap * gap - self._spread2)
                 self.value += self.gain * (target - self.value)
+
+    @property
+    def spread(self):
+        """СКВ відставання τ̂ від мінімуму критерію, с (0, поки оцінка не почала оновлюватись)."""
+        return math.sqrt(self._spread2)
 
     def reset_chain(self):
         self._hist = []

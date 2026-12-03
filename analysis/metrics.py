@@ -135,18 +135,30 @@ def theta_at(run, t):
     return (_interp(f["t_cap"], f["theta_p_meas"], t), _interp(f["t_cap"], f["theta_t_meas"], t))
 
 
+def truth_frame_times(run, tr):
+    """t_cap кадру кожного рядка truth.csv: t_display + затримка кадру.
+
+    Затримка -- колонка latency_s (з 03.12.2026, динамічна затримка SimParams.latency_profile),
+    у старіших прогонах -- стала latency_s з config.json (sim) або CAMERA_DELAY_S.
+    """
+    t_disp = tr["t_display"].to_numpy(float)
+    if "latency_s" in tr and tr["latency_s"].notna().all():
+        return t_disp + tr["latency_s"].to_numpy(float)
+    latency = (run.config.get("sim") or {}).get("latency_s")
+    if latency is None:
+        latency = run.cfg("CAMERA_DELAY_S", 0.05)
+    return t_disp + float(latency)
+
+
 def _truth_in_frame(run, tr, t):
     """Чи була ціль у самому кадрі t: x_screen_px/y_screen_px рядка truth.csv цього кадру.
 
     1.0 / 0.0, NaN -- невідомо (немає колонки або рядка). Рядок кадру -- той, у якого
-    t_display + latency_s = t_cap (SimCamera пише t_display = t_cap − latency_s).
+    t_display + latency_s = t_cap (SimCamera пише t_display = t_cap − latency_s; truth_frame_times).
     """
     if "x_screen_px" not in tr or "y_screen_px" not in tr or len(tr) < 2:
         return np.full(len(t), np.nan)
-    latency = (run.config.get("sim") or {}).get("latency_s")
-    if latency is None:
-        latency = run.cfg("CAMERA_DELAY_S", 0.05)
-    t_frame = tr["t_display"].to_numpy(float) + float(latency)
+    t_frame = truth_frame_times(run, tr)
     inside = (tr["x_screen_px"].notna() & tr["y_screen_px"].notna()).to_numpy(float)
     idx = np.clip(np.searchsorted(t_frame, t), 1, len(t_frame) - 1)
     left, right = idx - 1, idx

@@ -17,6 +17,7 @@ from .. import clock
 from . import settings
 from .render import Mesh, PinholeCamera, Renderer
 from .scene import Scene, drone_mesh
+from .latency import LatencyProfile
 from .trajectory import make_trajectory, reference_angles
 
 
@@ -36,6 +37,11 @@ class SimParams:
     # Зміна швидкості цілі в процесі руху, 0..1 (trajectory.SpeedProfile): швидкість гуляє
     # в межах speed_m_s·(1 ± speed_var) з розгонами і гальмуваннями; 0 -- сталий темп.
     speed_var: float = 0.0
+    # Динамічна затримка камери (tracker/sim/latency.py): "const" -- стала latency_s; "drift", "steps",
+    # "real" -- змінюється в межах latency_min_s..latency_max_s навколо latency_s.
+    latency_profile: str = "const"
+    latency_min_s: float = settings.DYN_LATENCY_MIN_S
+    latency_max_s: float = settings.DYN_LATENCY_MAX_S
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -48,7 +54,8 @@ class SimCamera:
     t_cap = clock.now() у момент повернення. Кадр показує сцену в момент
     t_display = t_cap − latency_s: і ціль, і орієнтацію камери (кут серво
     з driver на той самий момент). Так імітується затримка камери --
-    кадр "знято" раніше, ніж отримано.
+    кадр "знято" раніше, ніж отримано. З params.latency_profile != "const" затримка
+    кожного кадру своя (LatencyProfile, час -- від першого кадру).
 
     last_truth (dict | None) -- правда про останній кадр:
         t_display   момент, який показує кадр (clock.now()-шкала), с;
@@ -60,7 +67,8 @@ class SimCamera:
         segment     мітка фази сценарію (див. trajectory.py);
         x_world, y_world, z_world  положення центру цілі, м;
         cam_pan, cam_tilt          кути серво, з якими відрендерено кадр;
-        speed_m_s   справжня лінійна швидкість цілі, м/с (різниця положень за SPEED_DT_S).
+        speed_m_s   справжня лінійна швидкість цілі, м/с (різниця положень за SPEED_DT_S);
+        latency_s   справжня затримка цього кадру, с (t_cap − t_display).
     """
 
     TRAIL_S = 6.0  # скільки секунд траєкторії тримати для оглядової сцени
@@ -77,6 +85,12 @@ class SimCamera:
         self.renderer = Renderer(self.scene.ground)
         self.camera = PinholeCamera(p.width, p.height, p.hfov_deg, settings.pivot_position())
         self._drone = Mesh.merge(drone_mesh(p.target_size_m))
+        if p.latency_profile == "const":
+            self.latency = LatencyProfile("const", p.latency_s)
+        else:
+            lo, hi = min(p.latency_min_s, p.latency_s), max(p.latency_max_s, p.latency_s)
+            self.latency = LatencyProfile(p.latency_profile, p.latency_s, lo, hi)
+        self._t_cap0 = None
         self._interval = 1.0 / p.fps
         self._next_due = None
         self._t0 = None
@@ -96,7 +110,10 @@ class SimCamera:
         if self._next_due is None or t_cap - self._next_due > self._interval:
             self._next_due = t_cap  # відстали більше ніж на кадр -- не наздоганяємо
         self._next_due += self._interval
-        t_display = t_cap - self.params.latency_s
+        if self._t_cap0 is None:
+            self._t_cap0 = t_cap
+        latency = self.latency.at(t_cap - self._t_cap0, self.frame_index)
+        t_display = t_cap - latency
         if self._t0 is None:
             self._t0 = t_display  # сценарій починається з першого кадру
         t_scen = max(0.0, t_display - self._t0)
@@ -123,7 +140,7 @@ class SimCamera:
             "x_screen_px": None if xy is None else xy[0], "y_screen_px": None if xy is None else xy[1],
             "phi_ref_p": ref_p, "phi_ref_t": ref_t, "visible": int(sample.visible),
             "segment": sample.segment, "x_world": pos[0], "y_world": pos[1], "z_world": pos[2],
-            "cam_pan": pan, "cam_tilt": tilt, "speed_m_s": speed,
+            "cam_pan": pan, "cam_tilt": tilt, "speed_m_s": speed, "latency_s": latency,
         }
         with self._lock:
             self._trail.append((t_scen, *pos))

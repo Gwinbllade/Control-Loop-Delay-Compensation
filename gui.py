@@ -1066,10 +1066,14 @@ class MainWindow(QMainWindow):
         dlg = TestDialog(self, self._test_plan, SCENARIO_NAMES, port, hidden_predictors=HIDDEN_PREDICTORS)
         if dlg.exec() != TestDialog.DialogCode.Accepted or dlg.result_plan() is None:
             return
+        if dlg.resume_dir():
+            # Продовження перерваної серії: план -- з її plan.json, поточний план вікна не змінюється.
+            self.start_series(dlg.result_plan(), resume_dir=dlg.resume_dir())
+            return
         self._test_plan = dlg.result_plan()
         self.start_series(self._test_plan)
 
-    def start_series(self, plan):
+    def start_series(self, plan, resume_dir=None):
         """Запуск серії тестів за планом (порт, роздільність, кут огляду, затримка, розмір цілі -- з панелі)."""
         if self.worker is not None:
             return
@@ -1082,7 +1086,7 @@ class MainWindow(QMainWindow):
         self._run_t0 = None
         self._series_dir = None
         self.view.inset.set_image(None)
-        self.worker = SeriesWorker(base, plan)
+        self.worker = SeriesWorker(base, plan, resume_dir=resume_dir)
         self.worker.frame_ready.connect(self._on_frame)
         self.worker.status.connect(self.lb_status.setText)
         self.worker.series_done.connect(self._on_series_done)

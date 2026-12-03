@@ -49,6 +49,10 @@ DEFAULT_SPEED_M_S = 2.0  # середня лінійна швидкість ці
 DEFAULT_HEIGHT_M = 3.0  # висота центру траєкторії над землею
 DEFAULT_TARGET_SIZE_M = 0.6  # розмах "дрона" (від пропелера до пропелера)
 DEFAULT_LATENCY_S = config.CAMERA_DELAY_S  # імітована затримка камери
+# Межі динамічної затримки камери (SimParams.latency_profile != "const", tracker/sim/latency.py):
+# як у справжньої USB-камери за живими прогонами (docs/REAL_CAMERA.md), центр -- SimParams.latency_s.
+DYN_LATENCY_MIN_S = 0.13
+DYN_LATENCY_MAX_S = 0.24
 DEFAULT_SCENARIO = "complex"
 SCENARIOS = ("complex", "complex_front", "C1", "C2", "C3", "C4", "C5", "sweep", "overhead", "dome", "random")
 

@@ -26,20 +26,21 @@ import traceback
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from html import escape
-from typing import List
+from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout)
 
-from analysis.series import (SUMMARY_METRICS, StallGuard, retire_invalid, run_verdict, summarize_series,
-                             valid_only, wait_servo_ready)
+from analysis.series import (SUMMARY_METRICS, StallGuard, record_progress, record_resume, resume_state,
+                             retire_invalid, run_verdict, summarize_series, valid_only, wait_servo_ready)
 from tracker import config
 from tracker.prediction import PREDICTORS
 from tracker.runlog import finish_run_logging, run_config, start_run_logging
 from tracker.sim import settings
+from tracker.sim.latency import PROFILE_NAMES, PROFILES
 from tracker.sim.trajectory import MAX_SPEED_VAR
 
 # Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще») -- analysis/series.py.
@@ -47,7 +48,8 @@ METRICS = SUMMARY_METRICS
 # Параметри плану, за якими можна групувати: ключ рядка -> підпис
 FACTORS = [("block", "Блок"), ("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
            ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м"),
-           ("horizon_ms", "Горизонт, мс"), ("latency_ms", "Затримка камери, мс")]
+           ("horizon_ms", "Горизонт, мс"), ("latency_ms", "Затримка камери, мс"),
+           ("latency_profile", "Профіль затримки"), ("assumed_delay_ms", "Регулятор вважає, мс")]
 # Затримку камери регулятор і предиктори вважають рівною CAMERA_DELAY_S симуляції (config.py), хоч би
 # якою була справжня затримка віртуальної камери -- так перевіряється стійкість до її помилкової оцінки.
 ASSUMED_DELAY_MS = int(round(settings.DEFAULT_LATENCY_S * 1000))
@@ -72,6 +74,12 @@ class TestPlan:
     latencies_ms: List[int] = field(default_factory=lambda: [ASSUMED_DELAY_MS])
     duration_s: float = 30.0
     repeats: int = 1
+    # Профілі затримки камери (tracker/sim/latency.py): "const" -- стала (latencies_ms), "drift", "steps",
+    # "real" -- змінюється в межах settings.DYN_LATENCY_MIN_S..MAX_S навколо latencies_ms (центр).
+    latency_profiles: List[str] = field(default_factory=lambda: ["const"])
+    # Яку затримку вважають регулятор і предиктори (CAMERA_DELAY_S), мс; None -- ASSUMED_DELAY_MS симуляції.
+    # TA-IMM-FF бере її за початкову оцінку і далі оцінює затримку сам.
+    assumed_delay_ms: Optional[int] = None
 
     def runs(self):
         """Список прогонів: dict з параметрами кожного (у порядку виконання).
@@ -80,9 +88,9 @@ class TestPlan:
         проганяється один раз (horizon_ms = None, у таблицях «—») з першим горизонтом списку.
         """
         out = []
-        for rep, sc, pr, v, sv, d, h, hz, lat in itertools.product(
+        for rep, sc, pr, v, sv, d, h, hz, lat, lp in itertools.product(
                 range(1, self.repeats + 1), self.scenarios, self.predictors, self.speeds, self.speed_vars,
-                self.distances, self.heights, self.horizons_ms, self.latencies_ms):
+                self.distances, self.heights, self.horizons_ms, self.latencies_ms, self.latency_profiles):
             if is_reactive(pr) and len(self.horizons_ms) > 1:
                 if hz != self.horizons_ms[0]:
                     continue
@@ -91,7 +99,8 @@ class TestPlan:
                         "height": h, "horizon_ms": hz, "latency_ms": lat, "repeat": rep,
                         # горизонт, з яким іде прогін (реактивному -- перший зі списку, на нього не впливає)
                         "horizon_s": (self.horizons_ms[0] if hz is None else hz) / 1000.0,
-                        "duration_s": self.duration_s})
+                        "duration_s": self.duration_s, "latency_profile": lp,
+                        "assumed_delay_ms": self.assumed_delay_ms})
         return out
 
     def estimate_s(self):
@@ -150,7 +159,9 @@ class PresetPlan:
                         speeds=merged("speeds"), speed_vars=merged("speed_vars"), distances=merged("distances"),
                         heights=merged("heights"), horizons_ms=merged("horizons_ms"),
                         latencies_ms=merged("latencies_ms"), duration_s=most_common("duration_s"),
-                        repeats=most_common("repeats"))
+                        repeats=most_common("repeats"),
+                        latency_profiles=merged("latency_profiles", list(PROFILES)),
+                        assumed_delay_ms=most_common("assumed_delay_ms"))
 
 
 DEFAULT_DURATION_S = 30.0  # тривалість одного прогону в пресетах за замовчуванням, с
@@ -195,6 +206,28 @@ def preset_blocks():
     ]
 
 
+# Методи, що прогнозують в абсолютних кутах (pred_img_* і реактивний ema -- ні).
+ANGLE_PREDICTORS = ["pred_ang_ema", "pred_ang_ab", "pred_ang_kalman", "taimm"]
+# Центр динамічної затримки, мс: середина меж settings.DYN_LATENCY_MIN_S..MAX_S (130–240 мс, як у справжньої
+# камери); його ж вважають регулятор і предиктори -- як REAL_CAMERA_DELAY_S на реальній установці.
+DYN_CENTER_MS = int(round((settings.DYN_LATENCY_MIN_S + settings.DYN_LATENCY_MAX_S) / 2 * 1000))
+
+
+def dynamic_delay_block():
+    """Блок J: динамічна затримка камери, лише кутові методи (рішення користувача 03.12.2026).
+
+    Затримка кожного кадру змінюється в 130–240 мс за профілем (tracker/sim/latency.py); регулятор і
+    pred_ang_* вважають її сталою DYN_CENTER_MS, TA-IMM-FF стартує з неї і оцінює затримку онлайн.
+    const -- контроль: затримка стала й відома точно. 60 с -- щоб устигло статися кілька змін затримки
+    і минув стартовий перехідний процес; 6 повторів -- парний Вілкоксон.
+    """
+    return _block("J", "J. Динамічна затримка камери",
+                  "затримка кадру змінюється в 130–240 мс (дрейф, стрибки, як у справжньої камери); "
+                  "регулятор вважає її сталою", predictors=list(ANGLE_PREDICTORS),
+                  latencies_ms=[DYN_CENTER_MS], latency_profiles=list(PROFILES), assumed_delay_ms=DYN_CENTER_MS,
+                  duration_s=60.0, repeats=6)
+
+
 def presets():
     """Пресети кнопки «Пресет» вікна тесту: (назва, TestPlan або PresetPlan). Перший -- типовий."""
     blocks = preset_blocks()
@@ -202,6 +235,8 @@ def presets():
     return [
         ("Повна оцінка предикторів (блоки A–I)", PresetPlan("Повна оцінка предикторів", blocks)),
         ("Ядро: A + C + D", PresetPlan("Ядро оцінки предикторів", core)),
+        ("Динамічна затримка камери (кутові методи, блок J)",
+         PresetPlan("Динамічна затримка камери", [dynamic_delay_block()])),
         ("Smoke: перевірка установки (8 предикторів × 15 с)",
          TestPlan(scenarios=["complex_front"], predictors=list(ALL_PREDICTORS), speeds=[4.0], distances=[12.0],
                   duration_s=15.0, repeats=1)),
@@ -219,8 +254,92 @@ def run_name(i, r):
         extra += "_h" + ("na" if r["horizon_ms"] is None else f"{r['horizon_ms']}")
     if "latency_ms" in r:
         extra += f"_lat{r['latency_ms']}"
+    # Нові фактори -- лише коли відрізняються від типових (назви старих серій не змінюються: продовження).
+    if r.get("latency_profile", "const") != "const":
+        extra += f"_lp{r['latency_profile']}"
+    if r.get("assumed_delay_ms") is not None:
+        extra += f"_ad{r['assumed_delay_ms']}"
     return (f"{i:03d}_{r['scenario']}_{r['predictor']}_v{r['speed']:g}_sv{r['speed_var']}"
             f"_L{r['distance']:g}_H{r['height']:g}{extra}_r{r['repeat']}")
+
+
+def load_plan(series_dir):
+    """План серії з її plan.json (TestPlan або PresetPlan) -- той, з яким серію запущено.
+
+    ValueError, якщо це не серія вікна тесту (напр. tools/run_series.py пише інший plan.json).
+    """
+    path = os.path.join(series_dir, "plan.json")
+    if not os.path.isfile(path):
+        raise ValueError("у папці немає plan.json -- це не серія тесту")
+    with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+    plan_keys = {f for f in TestPlan.__dataclass_fields__}
+    try:
+        if "blocks" in d:
+            return PresetPlan(d["name"], [PlanBlock(b["key"], b["title"], b["goal"],
+                                                    TestPlan(**{k: v for k, v in b["plan"].items() if k in plan_keys}))
+                                          for b in d["blocks"]])
+        if "tool" in d or not set(d) <= plan_keys:
+            raise ValueError("plan.json не з вікна тесту (напр. tools/run_series.py) -- відновлення не підтримується")
+        return TestPlan(**d)
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"plan.json не вдалося прочитати: {exc}")
+
+
+def planned_runs(plan):
+    """[(номер, параметри, назва папки)] у порядку виконання -- як їх називає SeriesWorker."""
+    return [(i, r, run_name(i, r)) for i, r in enumerate(plan.runs(), 1)]
+
+
+def resume_base_sim(series_dir, fallback):
+    """SimParams, з якими серію запущено (роздільність, кут огляду, fps, розмір цілі) -- з config.json
+    першого прогону; швидкість, відстань, висота, зміна швидкості й затримка задаються кожним прогоном."""
+    from tracker.sim import SimParams
+    for name in sorted(os.listdir(series_dir)):
+        cfg = os.path.join(series_dir, name, "config.json")
+        if os.path.isfile(cfg):
+            try:
+                with open(cfg, encoding="utf-8") as fh:
+                    sim = json.load(fh).get("sim")
+                if sim:
+                    return SimParams(**{k: v for k, v in sim.items() if k in SimParams.__dataclass_fields__})
+            except (ValueError, TypeError, OSError):
+                continue
+    return fallback
+
+
+def resume_summary(series_dir):
+    """(план, стан resume_state без змін на диску) -- для вікна підтвердження відновлення."""
+    plan = load_plan(series_dir)
+    return plan, resume_state(series_dir, planned_runs(plan), apply=False)
+
+
+def unfinished_series(runs_dir="runs", limit=10):
+    """Незавершені серії тесту в runs_dir, найновіші першими: [(папка, план, виконано, усього)].
+
+    Швидка оцінка за журналом і summary.csv (без перевірки папок): точний стан -- resume_summary.
+    """
+    from analysis.series import _accepted_runs
+    out = []
+    if not os.path.isdir(runs_dir):
+        return out
+    for name in sorted(os.listdir(runs_dir), reverse=True):
+        path = os.path.join(runs_dir, name)
+        if not name.startswith("test_") or not os.path.isfile(os.path.join(path, "plan.json")):
+            continue
+        try:
+            plan = load_plan(path)
+        except (ValueError, OSError):
+            continue
+        names = [n for _, _, n in planned_runs(plan)]
+        acc = _accepted_runs(path)
+        # прийняті або хоч записані (останній може бути недописаним -- точно рахує resume_summary)
+        n_done = sum(1 for n in names if n in acc or os.path.isdir(os.path.join(path, n)))
+        if n_done < len(names):
+            out.append((path, plan, n_done, len(names)))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _parse_list(text, cast, lo, hi):
@@ -275,7 +394,7 @@ class TestDialog(QDialog):
                 f.setBold(True)
                 act.setFont(f)
             act.triggered.connect(lambda _=False, pl=pl: self.apply_preset(pl))
-            if k == 2:
+            if k == 3:
                 menu.addSeparator()
         self.bt_preset.setMenu(menu)
         row.addWidget(self.bt_preset)
@@ -287,6 +406,19 @@ class TestDialog(QDialog):
                                   "(поля заповняться базовим блоком A).")
         self.bt_manual.clicked.connect(lambda: self.apply_preset(None))
         row.addWidget(self.bt_manual)
+        # Продовжити перервану серію (Стоп, аварія, збій живлення) з місця зупинки -- у тій самій папці.
+        self.bt_resume = QPushButton("⟲ Продовжити серію ▾")
+        self.bt_resume.setToolTip(
+            "Продовжити перервану серію з того місця, де вона зупинилась (у тій самій папці runs/test_<час>/).\n"
+            "Виконані прогони беруться з журналу серії (progress.jsonl) або summary.csv і не повторюються; "
+            "недописаний прогін\nвідкладається як <назва>__aborted<k> і виконується заново. План -- з plan.json "
+            "серії, роздільність і кут огляду -- з її прогонів;\nпорт, пошук «радаром» -- з головної панелі. "
+            "На старті -- калібрування серво. Наприкінці summary.csv -- за всю серію.")
+        self._resume_menu = QMenu(self.bt_resume)
+        self._resume_menu.aboutToShow.connect(self._fill_resume_menu)
+        self.bt_resume.setMenu(self._resume_menu)
+        row.addWidget(self.bt_resume)
+        self._resume_dir = None
         v.addLayout(row)
 
         grid = QGridLayout()
@@ -350,7 +482,24 @@ class TestDialog(QDialog):
             "(CAMERA_DELAY_S симуляції), тож інші значення перевіряють стійкість методів до помилкової оцінки "
             "затримки\n(напр. «50, 100, 200»; TA-IMM-FF оцінює затримку сам). Поле «Латентність камери» "
             "головної панелі в режимі тесту не діє.")
-        f.addRow(f"Затримка камери, мс (регулятор вважає {ASSUMED_DELAY_MS})", self.ed_latency)
+        f.addRow("Затримка камери, мс", self.ed_latency)
+        lo_ms = int(round(settings.DYN_LATENCY_MIN_S * 1000))
+        hi_ms = int(round(settings.DYN_LATENCY_MAX_S * 1000))
+        self.ed_lprof = QLineEdit(", ".join(plan.latency_profiles))
+        self.ed_lprof.setToolTip(
+            "Як змінюється затримка камери протягом прогону, через кому (tracker/sim/latency.py):\n"
+            + "\n".join(f"  {k} -- {v}" for k, v in PROFILE_NAMES.items())
+            + f"\nДинамічні профілі -- у межах {lo_ms}–{hi_ms} мс навколо «Затримки камери» (центру); розклад "
+            "однаковий у всіх прогонах.\nДрейф -- синусоїди 17/41 с; стрибки -- кожні 8–15 с щонайменше на 45 % "
+            "діапазону; real -- стрибки + дрейф + тремтіння ±12 мс.")
+        f.addRow("Профілі затримки", self.ed_lprof)
+        self.ed_assumed = QLineEdit("" if plan.assumed_delay_ms is None else str(plan.assumed_delay_ms))
+        self.ed_assumed.setPlaceholderText(f"{ASSUMED_DELAY_MS} (як у симуляції)")
+        self.ed_assumed.setToolTip(
+            "Яку затримку камери вважають регулятор і предиктори (CAMERA_DELAY_S), мс; порожньо -- "
+            f"{ASSUMED_DELAY_MS} мс симуляції.\nНа реальній камері це REAL_CAMERA_DELAY_S. TA-IMM-FF бере її за "
+            "початкову оцінку і далі оцінює затримку сам.")
+        f.addRow("Регулятор вважає затримку, мс", self.ed_assumed)
         grid.addWidget(g, 1, 0, 1, 2)
         self._groups.append(g)
 
@@ -383,7 +532,7 @@ class TestDialog(QDialog):
         v.addWidget(self.buttons)
 
         for w in (self.ed_speed, self.ed_speed_var, self.ed_dist, self.ed_height, self.ed_horizon,
-                  self.ed_latency):
+                  self.ed_latency, self.ed_lprof, self.ed_assumed):
             w.textChanged.connect(self._update)
         for w in (self.sp_dur, self.sp_rep):
             w.valueChanged.connect(self._update)
@@ -437,6 +586,8 @@ class TestDialog(QDialog):
         self.ed_height.setText(", ".join(f"{x:g}" for x in plan.heights))
         self.ed_horizon.setText(", ".join(str(x) for x in plan.horizons_ms))
         self.ed_latency.setText(", ".join(str(x) for x in plan.latencies_ms))
+        self.ed_lprof.setText(", ".join(plan.latency_profiles))
+        self.ed_assumed.setText("" if plan.assumed_delay_ms is None else str(plan.assumed_delay_ms))
         self.sp_dur.setValue(int(plan.duration_s))
         self.sp_rep.setValue(plan.repeats)
 
@@ -483,6 +634,19 @@ class TestDialog(QDialog):
                 out[key] = _parse_list(ed.text(), float, lo, hi)
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}")
+        profiles = [t.strip() for t in self.ed_lprof.text().replace(";", ",").split(",") if t.strip()]
+        bad = [x for x in profiles if x not in PROFILES]
+        if not profiles or bad:
+            raise ValueError(f"профілі затримки: {', '.join(bad) or 'порожньо'} -- допустимі {', '.join(PROFILES)}")
+        out["latency_profiles"] = list(dict.fromkeys(profiles))
+        if self.ed_assumed.text().strip():
+            try:
+                assumed = int(self.ed_assumed.text().strip())
+            except ValueError:
+                raise ValueError("регулятор вважає затримку: потрібне ціле число мс")
+            if not 0 <= assumed <= 500:
+                raise ValueError("регулятор вважає затримку: 0…500 мс")
+            out["assumed_delay_ms"] = assumed
         return TestPlan(scenarios=scen, predictors=pred, duration_s=float(self.sp_dur.value()),
                         repeats=self.sp_rep.value(), **out)
 
@@ -493,7 +657,7 @@ class TestDialog(QDialog):
             self.lb_info.setText(f"Пресет: <b>{n}</b> прогонів у {len(pl.blocks)} блоках · орієнтовно "
                                  f"<b>{m / 60:.1f} год</b> · серво: справжні, порт {self._port or '—'}, "
                                  "на старті -- калібрування (~10–20 с). "
-                                 "Перерваний пресет продовжується вручну: блоки -- окремими пресетами «Блок …».")
+                                 "Перервану серію можна продовжити кнопкою «⟲ Продовжити серію».")
             self._plan = pl
             self.bt_run.setEnabled(n > 0 and bool(self._port))
             return
@@ -511,7 +675,8 @@ class TestDialog(QDialog):
         self.lb_info.setText(f"Прогонів: <b>{n}</b> ({len(plan.scenarios)} сцен. × {len(plan.predictors)} предикт. × "
                              f"{len(plan.speeds)} швидк. × {len(plan.speed_vars)} зміна швидк. × "
                              f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × "
-                             f"{len(plan.horizons_ms)} гориз. × {len(plan.latencies_ms)} затр. × {plan.repeats} повт.; "
+                             f"{len(plan.horizons_ms)} гориз. × {len(plan.latencies_ms)} затр. × "
+                             f"{len(plan.latency_profiles)} проф. затр. × {plan.repeats} повт.; "
                              f"реактивні -- без варіації горизонту) · "
                              f"орієнтовно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}, "
                              "на старті -- калібрування (~10–20 с)")
@@ -520,6 +685,67 @@ class TestDialog(QDialog):
 
     def result_plan(self):
         return self._plan
+
+    def resume_dir(self):
+        """Папка серії, яку треба продовжити (None -- нова серія за result_plan())."""
+        return self._resume_dir
+
+    def _fill_resume_menu(self):
+        """Незавершені серії тесту в runs/ (найновіші зверху) і вибір папки вручну."""
+        m = self._resume_menu
+        m.clear()
+        for path, plan, n_done, n_all in unfinished_series("runs"):
+            name = plan.name if isinstance(plan, PresetPlan) else "власний план"
+            act = m.addAction(f"{os.path.basename(path)} · {name} · виконано {n_done} з {n_all}")
+            act.triggered.connect(lambda _=False, p=path: self._resume(p))
+        if not m.actions():
+            m.addAction("Незавершених серій у runs/ не знайдено").setEnabled(False)
+        m.addSeparator()
+        m.addAction("Обрати папку серії…").triggered.connect(self._resume_pick)
+
+    def _resume_pick(self):
+        path = QFileDialog.getExistingDirectory(self, "Папка перерваної серії (runs/test_<час>)",
+                                                os.path.abspath("runs"))
+        if path:
+            self._resume(path)
+
+    def _resume(self, path):
+        """Показати, що зроблено і що лишилось; «Так» -- закрити вікно з resume_dir()."""
+        if not self._port:
+            QMessageBox.warning(self, "Продовжити серію", "Вкажіть COM-порт Arduino в головному вікні.")
+            return
+        try:
+            plan, st = resume_summary(path)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Продовжити серію", f"{os.path.basename(path)}: {exc}")
+            return
+        done, todo, aside = st["done"], st["todo"], st["aside"]
+        n_all = len(done) + len(todo)
+        if not todo:
+            QMessageBox.information(self, "Продовжити серію",
+                                    f"Серію {os.path.basename(path)} завершено: усі {n_all} прогонів виконано.\n"
+                                    "Перерахувати зведення: python analyze.py summary " + path)
+            return
+        n_bad = sum(1 for _, r in done if r.get("_invalid_reason"))
+        left_s = sum(r["duration_s"] + SETUP_S for _, r, _ in todo) + CALIBRATION_S
+        left = f"{left_s / 3600:.1f} год" if left_s >= 5400 else f"{left_s / 60:.0f} хв"
+        i0, r0, a0 = todo[0]
+        blk = f"блок {r0['block']} · " if r0.get("block") else ""
+        lines = [f"Серія: {os.path.basename(path)}" + (f" ({plan.name})" if isinstance(plan, PresetPlan) else ""),
+                 f"Виконано: {len(done)} з {n_all} прогонів" + (f" (з них зіпсованих після всіх повторів: {n_bad})"
+                                                                 if n_bad else ""),
+                 f"Лишилось: {len(todo)} прогонів, орієнтовно {left}",
+                 f"Перший: №{i0} -- {blk}{r0['scenario']} · {r0['predictor']}"
+                 + (f" (спроба {a0})" if a0 > 1 else "")]
+        if aside:
+            lines.append("Недописані прогони буде відкладено (перейменовано, не видалено): "
+                         + ", ".join(os.path.basename(p) for p, _ in aside))
+        lines.append("\nПродовжити серію зі справжніми серво (порт " + self._port + ")?")
+        if QMessageBox.question(self, "Продовжити серію", "\n".join(lines)) != QMessageBox.StandardButton.Yes:
+            return
+        self._resume_dir = path
+        self._plan = plan
+        self.accept()
 
 
 # ------------------------------------------------------------------ серія у фоновому потоці
@@ -531,11 +757,13 @@ def make_series_worker(base_cls):
 
         series_done = Signal(str)  # папка серії (після підрахунку метрик)
 
-        def __init__(self, base_opts, plan, runs_dir="runs"):
+        def __init__(self, base_opts, plan, runs_dir="runs", resume_dir=None):
             super().__init__(base_opts, log_dir=runs_dir)
             self.plan = plan
+            # resume_dir -- продовжити перервану серію в її ж папці (план -- з її plan.json, load_plan)
+            self.resume_dir = resume_dir
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            self.series_dir = os.path.join(runs_dir, f"test_{stamp}")
+            self.series_dir = resume_dir or os.path.join(runs_dir, f"test_{stamp}")
             self.done_runs = []
             self.total = len(plan.runs())
             self.current_text = "Тест: підготовка"  # плашка оглядової сцени
@@ -544,26 +772,50 @@ def make_series_worker(base_cls):
             from tracker.pipeline import build_pipeline
             error, driver = "", None
             try:
-                os.makedirs(self.series_dir, exist_ok=True)
-                with open(os.path.join(self.series_dir, "plan.json"), "w", encoding="utf-8") as fh:
-                    json.dump(asdict(self.plan), fh, ensure_ascii=False, indent=2)
-                base_sim = self.opts.sim_params
-                for i, r in enumerate(self.plan.runs(), 1):
+                planned = planned_runs(self.plan)
+                if self.resume_dir:
+                    # Відновлення: прийняті прогони (журнал progress.jsonl / summary.csv) -- у зведення без
+                    # повтору; недописаний прогін -> <назва>__aborted<k> і заново; plan.json не змінюється.
+                    state = resume_state(self.series_dir, planned)
+                    record_resume(self.series_dir, state)
+                    self.done_runs = list(state["done"])
+                    todo = state["todo"]
+                    base_sim = resume_base_sim(self.series_dir, self.opts.sim_params)
+                    nxt = f", продовжую з №{todo[0][0]}" if todo else ""
+                    aside = (f"; недописаний відкладено: {', '.join(n for _, n in state['aside'])}"
+                             if state["aside"] else "")
+                    self.status.emit(f"Відновлення серії {os.path.basename(self.series_dir)}: виконано "
+                                     f"{len(self.done_runs)} з {self.total}, лишилось {len(todo)}{nxt}{aside}")
+                else:
+                    os.makedirs(self.series_dir, exist_ok=True)
+                    with open(os.path.join(self.series_dir, "plan.json"), "w", encoding="utf-8") as fh:
+                        json.dump(asdict(self.plan), fh, ensure_ascii=False, indent=2)
+                    todo = [(i, r, 1) for i, r, _ in planned]
+                    base_sim = self.opts.sim_params
+                for i, r, first_attempt in todo:
                     if self._stop.is_set():
                         break
                     sim = base_sim.with_(speed_m_s=r["speed"], distance_m=r["distance"], height_m=r["height"],
-                                         speed_var=r["speed_var"] / 100.0, latency_s=r["latency_ms"] / 1000.0)
-                    # camera_delay_s=None -- регулятор вважає CAMERA_DELAY_S симуляції (ASSUMED_DELAY_MS).
+                                         speed_var=r["speed_var"] / 100.0, latency_s=r["latency_ms"] / 1000.0,
+                                         latency_profile=r.get("latency_profile", "const"))
+                    assumed = r.get("assumed_delay_ms")
+                    # camera_delay_s=None -- регулятор вважає CAMERA_DELAY_S симуляції (ASSUMED_DELAY_MS),
+                    # інакше -- assumed_delay_ms плану (напр. центр динамічної затримки, як на реальній камері).
                     # Калібрування потенціометрів -- завжди на старті серії (рішення користувача 02.12.2026):
                     # драйвер відкривається один раз, тож калібрує лише перший build_pipeline.
                     opts = replace(self.opts, source="sim", scenario=r["scenario"], predictor=r["predictor"],
                                    selector="primary", selector_params={}, horizon_s=r["horizon_s"],
                                    sim_params=sim,
                                    calibrate=driver is None, detector="red_blob",
-                                   detector_params={}, camera_delay_s=None)
+                                   detector_params={},
+                                   camera_delay_s=None if assumed is None else assumed / 1000.0)
                     hz = "—" if r["horizon_ms"] is None else f"{r['horizon_ms']} мс"
                     params = (f"{r['speed']:g} м/с ±{r['speed_var']} % · {r['distance']:g} м · "
-                              f"H {r['height']:g} м · гориз. {hz} · затр. {r['latency_ms']} мс · повтор {r['repeat']}")
+                              f"H {r['height']:g} м · гориз. {hz} · затр. {r['latency_ms']} мс"
+                              + (f" ({PROFILE_NAMES[r['latency_profile']]})"
+                                 if r.get("latency_profile", "const") != "const" else "")
+                              + (f", регулятор вважає {assumed} мс" if assumed is not None else "")
+                              + f" · повтор {r['repeat']}")
                     blk = f"блок {r['block']} · " if r.get("block") else ""
                     self.current_text = (f"Тест {i}/{self.total} · {blk}{r['scenario']} · "
                                          f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
@@ -571,7 +823,8 @@ def make_series_worker(base_cls):
                     # Зіпсований прогін (зависання серво, втрата кадрів, mcu_reset, feedback_fault --
                     # analysis/validity.py) повторюється до SERIES_MAX_RETRIES разів; зіпсовані спроби
                     # лишаються на диску з суфіксом __invalid<k> і в зведення не йдуть.
-                    for attempt in range(1, config.SERIES_MAX_RETRIES + 2):
+                    # Після відновлення спроби продовжують нумерацію (first_attempt = зіпсовані спроби + 1).
+                    for attempt in range(first_attempt, max(first_attempt, config.SERIES_MAX_RETRIES + 1) + 1):
                         first = driver is None
                         if first:
                             self.current_text = "Тест: калібрування серво (~10–20 с)"
@@ -607,6 +860,7 @@ def make_series_worker(base_cls):
                         if verdict["valid"] or attempt > config.SERIES_MAX_RETRIES:
                             extra = {} if verdict["valid"] else {"_invalid_reason": verdict["invalid_reason"]}
                             self.done_runs.append((path, dict(r, attempt=attempt, **extra)))
+                            record_progress(self.series_dir, path, self.done_runs[-1][1], i)
                             break
                         retired = retire_invalid(path, attempt)
                         self.status.emit(f"Тест {i}/{self.total}: прогін зіпсований ({verdict['invalid_reason']}) -- "
@@ -635,7 +889,7 @@ def make_series_worker(base_cls):
             if self.done_runs:
                 try:
                     self.status.emit(f"Рахую метрики {len(self.done_runs)} прогонів…")
-                    summarize_series(self.series_dir, self.done_runs)
+                    summarize_series(self.series_dir, sorted(self.done_runs, key=lambda x: os.path.basename(x[0])))
                     self.series_done.emit(self.series_dir)
                 except Exception as exc:
                     traceback.print_exc()

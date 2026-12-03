@@ -31,6 +31,7 @@ TRUTH_FIELDS = [
     "phi_ref_p", "phi_ref_t", "visible",
     "segment", "x_world", "y_world", "z_world",
     "speed_m_s",  # справжня лінійна швидкість цілі, м/с (змінна при SimParams.speed_var > 0)
+    "latency_s",  # справжня затримка кадру, с (змінна при SimParams.latency_profile != "const")
 ]
 
 # events.csv

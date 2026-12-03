@@ -7,6 +7,7 @@
 (group_means, вікно результатів).
 """
 
+import json
 import os
 import time
 
@@ -38,7 +39,7 @@ SUMMARY_METRICS = [
     ("t_reappear_detect_mean", "Виявлення після появи, с", "{:.2f}", False),
 ]
 # Справність прогону: не метрики якості, а ознака, чи брати прогін у порівняння.
-VALIDITY_COLUMNS = ["valid", "invalid_reason", "stall_s", "frame_loss_ratio", "cpu_load"]
+VALIDITY_COLUMNS = ["valid", "invalid_reason", "stall_s", "frame_loss_ratio", "max_frame_gap_s", "cpu_load"]
 
 
 def summary_row(path, r):
@@ -142,6 +143,134 @@ def wait_servo_ready(driver, home, timeout=None, stop=None):
     return False
 
 
+# ------------------------------------------------------------------ відновлення перерваної серії
+PROGRESS_FILE = "progress.jsonl"  # журнал прийнятих прогонів серії (рядок на прогін)
+COMPLETE_TOL_S = 1.0  # прогін завершений, якщо кадри охоплюють тривалість плану без цієї частки, с
+
+
+def record_progress(series_dir, path, r, index=None):
+    """Дописати прийнятий прогін у журнал серії (одразу після рішення серії, до наступного прогону).
+
+    Журнал -- точний список того, що вже зроблено: summary.csv пишеться лише в кінці серії, і після
+    збою живлення або аварійного виходу його немає.
+    """
+    rec = {"run": os.path.basename(path), "index": index, "attempt": r.get("attempt"),
+           "invalid_reason": r.get("_invalid_reason") or "", "t": time.strftime("%Y-%m-%d %H:%M:%S")}
+    with open(os.path.join(series_dir, PROGRESS_FILE), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def record_resume(series_dir, state):
+    """Запис у журнал серії про відновлення: скільки було зроблено, скільки лишилось, що відкладено."""
+    rec = {"event": "resume", "t": time.strftime("%Y-%m-%d %H:%M:%S"), "done": len(state["done"]),
+           "todo": len(state["todo"]), "aside": [new for _, new in state["aside"]]}
+    with open(os.path.join(series_dir, PROGRESS_FILE), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def _accepted_runs(series_dir):
+    """Прийняті прогони серії: {назва: {"attempt", "invalid_reason"}} з журналу і summary.csv.
+
+    summary.csv -- для серій, записаних до журналу (02.12–03.12.2026), і для частини серії до
+    першого відновлення. Журнал має перевагу.
+    """
+    out = {}
+    summary = os.path.join(series_dir, "summary.csv")
+    if os.path.isfile(summary):
+        try:
+            df = pd.read_csv(summary)
+        except Exception:  # noqa: BLE001 -- пошкоджене зведення: покладаємося на журнал і перевірку папок
+            df = pd.DataFrame()
+        for _, row in df.iterrows():
+            valid = str(row.get("valid", True)).strip().lower() not in ("false", "0", "0.0")
+            reason = "" if valid else str(row.get("invalid_reason") or "зіпсований")
+            attempt = row.get("attempt")
+            out[str(row["run"])] = {"attempt": None if pd.isna(attempt) else int(attempt), "invalid_reason": reason}
+    journal = os.path.join(series_dir, PROGRESS_FILE)
+    if os.path.isfile(journal):
+        with open(journal, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue  # обірваний останній рядок (збій під час запису)
+                if "run" not in rec:
+                    continue  # запис про відновлення серії (record_resume)
+                out[rec["run"]] = {"attempt": rec.get("attempt"), "invalid_reason": rec.get("invalid_reason") or ""}
+    return out
+
+
+def run_complete(path, duration_s):
+    """Чи прогін записано до кінця: є runtime.json і кадри охоплюють тривалість плану.
+
+    Прогін, перерваний «Стоп», аварією чи збоєм живлення, коротший (або без runtime.json).
+    Прогін, зупинений серією через зависання серво, теж короткий -- але такі серія одразу
+    перейменовує на __invalid<k> або записує в журнал.
+    """
+    if not os.path.isfile(os.path.join(path, "runtime.json")):
+        return False
+    try:
+        t = pd.read_csv(os.path.join(path, "frames.csv"), usecols=["t_cap"])["t_cap"].dropna()
+    except Exception:  # noqa: BLE001 -- немає або пошкоджений frames.csv
+        return False
+    return len(t) > 1 and float(t.iloc[-1] - t.iloc[0]) >= float(duration_s) - COMPLETE_TOL_S
+
+
+def _attempts_used(series_dir, name):
+    pre = name + "__invalid"
+    return sum(1 for d in os.listdir(series_dir) if d.startswith(pre) and os.path.isdir(os.path.join(series_dir, d)))
+
+
+def _set_aside(path, suffix):
+    k = 1
+    while os.path.exists(f"{path}__{suffix}{k}"):
+        k += 1
+    os.replace(path, f"{path}__{suffix}{k}")
+    return f"{path}__{suffix}{k}"
+
+
+def resume_state(series_dir, planned, apply=True):
+    """Що вже зроблено в перерваній серії і що лишилось.
+
+    planned -- [(номер, параметри r, назва папки)] у порядку плану (TestPlan/PresetPlan.runs()).
+    Повертає dict:
+      done  -- [(шлях, r з attempt і, для зіпсованих, _invalid_reason)] прийнятих прогонів;
+      todo  -- [(номер, r, перша спроба)] прогонів, які треба виконати (спроба = зіпсовані спроби + 1);
+      aside -- [(папка, нова назва)] недописаних прогонів, які відкладено як <назва>__aborted<k>
+               (apply=False -- лише план дій, нічого не перейменовується).
+    Прийнятий прогін -- з журналу progress.jsonl або summary.csv; папка без запису, але дописана
+    до кінця (збій між прогоном і записом у журнал), перевіряється як у серії (run_verdict): справна
+    або вичерпала повтори -- прийнята, зіпсована -- __invalid<k> і повтор.
+    """
+    accepted = _accepted_runs(series_dir)
+    done, todo, aside = [], [], []
+    for i, r, name in planned:
+        path = os.path.join(series_dir, name)
+        used = _attempts_used(series_dir, name)
+        exists = os.path.isdir(path)
+        if exists and name in accepted:
+            info = accepted[name]
+            extra = {"_invalid_reason": info["invalid_reason"]} if info["invalid_reason"] else {}
+            done.append((path, dict(r, attempt=info["attempt"] or used + 1, **extra)))
+            continue
+        if exists and run_complete(path, r["duration_s"]):
+            v = run_verdict(path)
+            if v["valid"] or used >= config.SERIES_MAX_RETRIES:
+                extra = {} if v["valid"] else {"_invalid_reason": v["invalid_reason"]}
+                done.append((path, dict(r, attempt=used + 1, **extra)))
+                continue
+            if apply:
+                retire_invalid(path, used + 1)
+            aside.append((path, f"{name}__invalid{used + 1}"))
+            todo.append((i, r, used + 2))
+            continue
+        if exists:
+            new = _set_aside(path, "aborted") if apply else f"{path}__aborted?"
+            aside.append((path, os.path.basename(new)))
+        todo.append((i, r, used + 1))
+    return {"done": done, "todo": todo, "aside": aside}
+
+
 def valid_only(df):
     """Лише справні прогони (без колонки valid -- усі: серії до 02.12.2026)."""
     if "valid" not in df:
@@ -151,4 +280,5 @@ def valid_only(df):
 
 
 __all__ = ["SUMMARY_METRICS", "VALIDITY_COLUMNS", "summary_row", "summarize_series", "check_run",
-           "retire_invalid", "StallGuard", "run_verdict", "wait_servo_ready", "valid_only"]
+           "retire_invalid", "StallGuard", "run_verdict", "wait_servo_ready", "valid_only", "PROGRESS_FILE",
+           "record_progress", "record_resume", "run_complete", "resume_state"]

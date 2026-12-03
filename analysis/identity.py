@@ -27,14 +27,15 @@ def _distractor_ids(truth):
 def _truth_per_frame(run):
     """Рядок truth.csv для кожного кадру frames.csv (той самий кадр, що бачив детектор).
 
-    t_cap = t_display + latency_s (SimCamera); latency_s -- з config.json (sim).
+    t_cap = t_display + затримка кадру (SimCamera; analysis.metrics.truth_frame_times).
     Якщо часу немає -- за порядком рядків (recorder пише truth і frames на кожному кадрі).
     """
     f, tr = run.frames, run.truth
     latency = ((run.config.get("sim") or {}).get("latency_s"))
-    if latency is not None and "t_display" in tr and tr["t_display"].notna().all():
+    if (latency is not None or "latency_s" in tr) and "t_display" in tr and tr["t_display"].notna().all():
+        from .metrics import truth_frame_times
         left = f[["frame_idx", "t_cap"]].sort_values("t_cap").reset_index()
-        right = tr.assign(_t=tr["t_display"] + float(latency)).sort_values("_t")
+        right = tr.assign(_t=truth_frame_times(run, tr)).sort_values("_t")
         merged = pd.merge_asof(left, right, left_on="t_cap", right_on="_t", direction="nearest",
                                tolerance=MATCH_TOL_S)
         return merged.set_index("index").sort_index()

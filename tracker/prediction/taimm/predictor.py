@@ -29,6 +29,8 @@
 Для логування: omega = ω̂(t*), phi_pred = φ̂(t_cap + ctx.horizon_s), diag -- діагностика.
 """
 
+import numpy as np
+
 from ... import clock, config
 from ...geometry import pan_scale, pixel_to_angles
 from ...models import Target
@@ -71,6 +73,12 @@ class TaimmPredictor(Predictor):
     coast_clamp -- під час ведення наосліп прогноз не далі lead-межі від останнього виміряного φ,
                  прямого зв'язку по обмеженій осі немає (зриви на розворотах C1, 02.12.2026);
     cam_min_frames -- зважених кадрів до першого оновлення онлайн-оцінки τ_cam (TAIMM_CAM_MIN_FRAMES);
+    align_interval -- інтервальна прив'язка: R += (½ розмаху θ на t_cap − τ̂ ± δ)², δ = √(σ_τ² + розкид τ̂²)
+                 (False -- R += (σ_τ·θ̇)², як до 03.12.2026; TAIMM_ALIGN_INTERVAL);
+    cam_memory -- пам'ять критерію онлайн-оцінки τ_cam, с (TAIMM_CAM_MEMORY_S);
+    spread_gain -- швидкість оновлення розкиду τ̂ (TAIMM_SPREAD_GAIN);
+    reinit_max_sd -- швидкість нового трека -- лише по осі, де СКВ похибки прив'язки обох викидів
+                 не більша, °; інакше 0 (TAIMM_REINIT_MAX_SD; None -- без перевірки, як 02.12.2026);
     q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r;
     people    -- вимірювальний фронтенд для людини/обличчя (tracker/prediction/measure.py):
                  "auto" (label person/face), "on", "off"; точка наведення з урахуванням
@@ -92,6 +100,8 @@ class TaimmPredictor(Predictor):
                  sigma_tau=config.TAIMM_SIGMA_TAU_S,
                  sigma_tau0=config.TAIMM_SIGMA_TAU0_S, lead_fov=config.TAIMM_LEAD_FOV,
                  coast_clamp=config.TAIMM_COAST_CLAMP, cam_min_frames=config.TAIMM_CAM_MIN_FRAMES,
+                 align_interval=config.TAIMM_ALIGN_INTERVAL, cam_memory=config.TAIMM_CAM_MEMORY_S,
+                 spread_gain=config.TAIMM_SPREAD_GAIN, reinit_max_sd=config.TAIMM_REINIT_MAX_SD,
                  q=None, people="auto", hold=None, meas_r_rel=None):
         if q is not None:  # --filter-q з main.py
             q_cv = q
@@ -112,11 +122,14 @@ class TaimmPredictor(Predictor):
         self.sigma_tau0 = float(sigma_tau0)
         self.lead_fov = float(lead_fov)
         self.coast_clamp = bool(coast_clamp)
+        self.align_interval = bool(align_interval)
+        self.reinit_max_sd = None if reinit_max_sd in (None, "", "none") else float(reinit_max_sd)
+        self._align_sd = (0.0, 0.0)  # СКВ похибки прив'язки останнього вимірювання по осях, °
         self._phi_seen = None  # φ останнього вимірювання (межа ведення наосліп)
         self._t_seen = None  # момент, якому належить _phi_seen
         self._seen_v = (0.0, 0.0)  # швидкість, з якою рухається межа наосліп (лише після перезапуску трека)
         self._outliers = 0
-        self._skipped = None  # (t_s, zs) пропущеного викиду -- для швидкості нового трека
+        self._skipped = None  # (t_s, zs, align_sd) пропущеного викиду -- для швидкості нового трека
         self.max_omega = float(max_omega)
         self._params = dict(q_cv=q_cv, sigma_m=sigma_m, tau_m=tau_m,
                             rates=(rate_cv_to_m, rate_m_to_cv))
@@ -128,7 +141,8 @@ class TaimmPredictor(Predictor):
         self._last_meas = None
         self._theta_meas = None  # кут камери, з яким пораховано останнє вимірювання
         self.buf = ThetaBuffer()
-        self.cam_est = CameraDelayEstimator(self.cam_prior, min_frames=float(cam_min_frames))
+        self.cam_est = CameraDelayEstimator(self.cam_prior, min_frames=float(cam_min_frames),
+                                            memory_s=float(cam_memory), spread_gain=float(spread_gain))
         self.lag_est = ActuatorLagEstimator(self.lag_prior)
         self._axes = None
         self._t_filt = None
@@ -176,18 +190,23 @@ class TaimmPredictor(Predictor):
     def _reinit_velocity(self, t_s, zs):
         """Швидкість нового трека (°/с) за пропущеним викидом і поточним вимірюванням.
 
-        0 по осі, якщо виміру немає, інтервал не 1–3 кадри або швидкість > max_omega
-        (тоді два викиди не узгоджені між собою -- напр. збій детекції, а за ним нова ціль).
+        0 по осі, якщо виміру немає, інтервал не 1–3 кадри, швидкість > max_omega
+        (тоді два викиди не узгоджені між собою -- напр. збій детекції, а за ним нова ціль)
+        або хоч один з двох вимірів прив'язаний ненадійно (СКВ похибки прив'язки > reinit_max_sd):
+        камера тоді рухалась ривками, а τ̂ відстає від справжньої затримки, і різниця двох вимірів --
+        це рух самої камери, а не цілі (динамічна затримка, 03.12.2026: v0 до ±200 °/с розгойдували камеру).
         """
         v = [0.0, 0.0]
         if self._skipped is None:
             return v
-        t1, z1s = self._skipped
+        t1, z1s, sd1 = self._skipped
         dt = t_s - t1
         if not 0.5 * self._frame_period <= dt <= 3.5 * self._frame_period:
             return v
         for i, (z1, z2) in enumerate(zip(z1s, zs)):
             if z1 is None or z2 is None:
+                continue
+            if self.reinit_max_sd is not None and max(sd1[i], self._align_sd[i]) > self.reinit_max_sd:
                 continue
             vi = (float(z2) - float(z1)) / dt
             if abs(vi) <= self.max_omega:
@@ -210,6 +229,19 @@ class TaimmPredictor(Predictor):
             return self.sigma_tau
         c = self.cam_est.confidence
         return self.sigma_tau0 + (self.sigma_tau - self.sigma_tau0) * c
+
+    def _align_var(self, t_s, sig, n=9):
+        """Дисперсія похибки прив'язки по осях, °²: (½ розмаху θ на [t_s − δ, t_s + δ])².
+
+        δ = √(σ_τ² + розкид²) -- наскільки момент зйомки може відрізнятися від t_s: σ_τ -- залишкова
+        похибка збіжної оцінки, розкид -- відставання τ̂ від мінімуму критерію (росте, коли затримка
+        камери дрейфує чи стрибнула). Для рівномірного руху це (δ·θ̇)², як і раніше; ривок серво
+        всередині інтервалу (кроки ~5° за 20 мс) робить вимірювання ненадійним і без великої θ̇ у t_s.
+        """
+        spread = self.cam_est.spread if self.align == "online" else 0.0
+        delta = (sig * sig + spread * spread) ** 0.5
+        th_p, th_t = self.buf.at(t_s + delta * np.linspace(-1.0, 1.0, n))
+        return [(0.5 * float(np.ptp(th_p))) ** 2, (0.5 * float(np.ptp(th_t))) ** 2]
 
     @property
     def act_lag(self):
@@ -234,7 +266,8 @@ class TaimmPredictor(Predictor):
 
         Дисперсія кожної осі R + (σ_τ·θ̇)²: похибка часової прив'язки σ_τ
         перетворюється на похибку кута пропорційно швидкості камери θ̇
-        (під час швидкого розвороту вимірюванню довіряємо менше).
+        (під час швидкого розвороту вимірюванню довіряємо менше). З align_interval замість
+        (σ_τ·θ̇)² -- _align_var: розмах θ на інтервалі можливих моментів зйомки.
         """
         u, v = detection.center
         d = self.cam_delay
@@ -254,7 +287,12 @@ class TaimmPredictor(Predictor):
                 rate = ((th_p[1] - th_p[0]) / 0.02, (th_t[1] - th_t[0]) / 0.02)
         base = self._axes[0].r
         sig = self.sigma_tau_now
-        r = [base + (sig * w) ** 2 for w in rate]
+        if self.align_interval and self.align != "none" and self.buf.ready:
+            avar = self._align_var(t_cap - d, sig)
+        else:
+            avar = [(sig * w) ** 2 for w in rate]
+        self._align_sd = tuple(float(x) ** 0.5 for x in avar)
+        r = [base + x for x in avar]
         self._theta_meas = theta
         frame_size = ctx.frame_size if ctx else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
         if self.meas.active(detection):
@@ -314,7 +352,7 @@ class TaimmPredictor(Predictor):
                 elif self._outliers < 1:
                     # Поодинокий викид (збій детекції) -- пропускаємо вимірювання, але запам'ятовуємо.
                     self._outliers += 1
-                    self._skipped = (t_s, zs)
+                    self._skipped = (t_s, zs, self._align_sd)
                     for ax in self._axes:
                         ax.step(dt)
                 else:
