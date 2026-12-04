@@ -1,6 +1,6 @@
-"""Логування прогонів: runs/<run_id>/ з config.json, frames/servo/truth/events/cmds.csv, runtime.json.
+"""Run logging: runs/<run_id>/ with config.json, frames/servo/truth/events/cmds.csv, runtime.json.
 
-Опис файлів і колонок -- docs/METRICS.md.
+Description of the files and columns -- docs/METRICS.md.
 """
 
 from .fields import CMD_FIELDS, EVENT_FIELDS, FRAME_FIELDS, SERVO_FIELDS, TRUTH_FIELDS

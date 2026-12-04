@@ -1,21 +1,21 @@
-"""Динамічна затримка віртуальної камери: як змінюється «вік» кадру протягом прогону.
+"""Dynamic latency of the virtual camera: how the "age" of a frame changes during a run.
 
-Справжня USB-камера віддає кадр із затримкою, що залежить від експозиції (світла) і драйвера:
-за живими прогонами 130–240 мс (docs/REAL_CAMERA.md). Профіль задає затримку кожного кадру
-L(t) у межах [lo, hi] навколо центру c (SimParams.latency_s):
+A real USB camera delivers a frame with a delay that depends on the exposure (light) and the driver:
+130–240 ms in live runs (docs/REAL_CAMERA.md). The profile sets the latency of each frame
+L(t) within [lo, hi] around the center c (SimParams.latency_s):
 
-  const  -- L = c (як до 03.12.2026);
-  drift  -- повільна зміна експозиції: сума двох синусоїд з несумірними періодами
-            (DRIFT_PERIODS_S), амплітуда -- до найближчої межі;
-  steps  -- різкі зміни світла: рівень тримається STEP_HOLD_S, далі стрибок щонайменше
-            на STEP_MIN_JUMP частки діапазону;
-  real   -- усе разом: steps + 0.35·drift + тремтіння ±JITTER_S від кадру до кадру.
+  const  -- L = c (as before 03.12.2026);
+  drift  -- slow change of exposure: sum of two sinusoids with incommensurate periods
+            (DRIFT_PERIODS_S), amplitude -- up to the nearest limit;
+  steps  -- abrupt lighting changes: the level holds for STEP_HOLD_S, then a jump of at least
+            STEP_MIN_JUMP of the range;
+  real   -- everything together: steps + 0.35·drift + jitter ±JITTER_S from frame to frame.
 
-Затримка не росте швидше за MAX_RISE (с/с): інакше t_display = t_cap − L пішов би назад, і
-кадр показав би минуле раніше за попередній (справжня камера в такому разі просто не віддає
-кадрів). Тому стрибок угору -- лінійний підйом, униз -- миттєвий (кадр «перескакує» вперед).
-Розклад детермінований (seed), однаковий у всіх прогонах -- методи порівнюються на одній
-і тій самій зміні затримки. Час -- час сценарію (з першого кадру).
+The latency does not grow faster than MAX_RISE (s/s): otherwise t_display = t_cap − L would go backwards, and
+a frame would show the past earlier than the previous one (a real camera in that case simply does not deliver
+frames). So a jump up is a linear rise, down -- instantaneous (the frame "jumps" forward).
+The schedule is deterministic (seed), the same in all runs -- the methods are compared on one
+and the same latency change. Time -- scenario time (from the first frame).
 """
 
 import math
@@ -23,35 +23,35 @@ import math
 import numpy as np
 
 PROFILES = ("const", "drift", "steps", "real")
-PROFILE_NAMES = {"const": "стала", "drift": "повільний дрейф", "steps": "стрибки",
-                 "real": "як у справжньої камери"}
-DRIFT_PERIODS_S = (17.0, 41.0)  # періоди дрейфу, с (несумірні -- рух не повторюється)
+PROFILE_NAMES = {"const": "constant", "drift": "slow drift", "steps": "jumps",
+                 "real": "like a real camera"}
+DRIFT_PERIODS_S = (17.0, 41.0)  # drift periods, s (incommensurate -- the motion does not repeat)
 DRIFT_WEIGHTS = (0.6, 0.4)
-STEP_HOLD_S = (8.0, 15.0)  # скільки тримається рівень між стрибками, с
-STEP_MIN_JUMP = 0.45  # мінімальний стрибок, частка діапазону hi − lo
-MAX_RISE = 0.6  # найбільша швидкість росту затримки, с/с (t_display не йде назад)
-JITTER_S = 0.012  # тремтіння від кадру до кадру (real), ±с
-REAL_DRIFT_SHARE = 0.35  # частка амплітуди дрейфу в профілі real
-HORIZON_S = 3600.0  # на скільки секунд наперед будується розклад стрибків
+STEP_HOLD_S = (8.0, 15.0)  # how long the level holds between jumps, s
+STEP_MIN_JUMP = 0.45  # minimum jump, share of the range hi − lo
+MAX_RISE = 0.6  # maximum rate of latency growth, s/s (t_display does not go backwards)
+JITTER_S = 0.012  # frame-to-frame jitter (real), ±s
+REAL_DRIFT_SHARE = 0.35  # share of the drift amplitude in the real profile
+HORIZON_S = 3600.0  # how many seconds ahead the jump schedule is built
 
 
 class LatencyProfile:
-    """Затримка кадру L(t_scen, frame), с. at(...) викликається з SimCamera.read()."""
+    """Frame latency L(t_scen, frame), s. at(...) is called from SimCamera.read()."""
 
     def __init__(self, kind="const", center_s=0.05, lo_s=None, hi_s=None, seed=23):
         if kind not in PROFILES:
-            raise ValueError(f"профіль затримки має бути одним з {PROFILES}")
+            raise ValueError(f"the latency profile must be one of {PROFILES}")
         self.kind = kind
         self.center = float(center_s)
         self.lo = self.center if lo_s is None else float(lo_s)
         self.hi = self.center if hi_s is None else float(hi_s)
         if not self.lo <= self.center <= self.hi:
-            raise ValueError(f"затримка {self.center:.3f} с поза межами {self.lo:.3f}–{self.hi:.3f} с")
+            raise ValueError(f"latency {self.center:.3f} s outside the limits {self.lo:.3f}–{self.hi:.3f} s")
         rng = np.random.default_rng(seed)
         self._phase = rng.uniform(0, 2 * math.pi, size=len(DRIFT_PERIODS_S))
         self._steps = self._step_schedule(rng)
-        self._jitter = rng.uniform(-1.0, 1.0, size=200_000)  # на кадр (≈ 1.8 год при 30 кадр/с)
-        self._last = None  # (t, L) -- для обмеження швидкості росту
+        self._jitter = rng.uniform(-1.0, 1.0, size=200_000)  # per frame (≈ 1.8 h at 30 fps)
+        self._last = None  # (t, L) -- for limiting the growth rate
 
     @property
     def dynamic(self):
@@ -64,7 +64,7 @@ class LatencyProfile:
         return self.center + amp * s
 
     def _step_schedule(self, rng):
-        """[(час початку, рівень)]: перший рівень -- центр, далі стрибки по всьому діапазону."""
+        """[(start time, level)]: the first level -- the center, then jumps over the whole range."""
         out, t, level = [(0.0, self.center)], 0.0, self.center
         span = self.hi - self.lo
         while t < HORIZON_S and span > 0:
@@ -83,7 +83,7 @@ class LatencyProfile:
         return self._steps[i][1]
 
     def target(self, t, frame=0):
-        """Затримка без обмеження швидкості росту (для графіків і перевірки)."""
+        """Latency without the growth rate limit (for plots and checks)."""
         if not self.dynamic:
             return self.center
         if self.kind == "drift":
@@ -96,7 +96,7 @@ class LatencyProfile:
         return min(self.hi, max(self.lo, val))
 
     def at(self, t, frame=0):
-        """Затримка кадру в момент сценарію t (кадр frame) з обмеженням росту MAX_RISE."""
+        """Frame latency at scenario moment t (frame frame) with the MAX_RISE growth limit."""
         val = self.target(t, frame)
         if self._last is not None:
             t0, l0 = self._last

@@ -5,19 +5,19 @@ from .base import PREDICTORS, Predictor
 from .measure import HoldStage, TargetMeasure
 
 
-@PREDICTORS.register("ema", mode="reactive", filter="ema", title="Без прогнозу (EMA)",
-                     tip="Реактивний режим: лише експоненційне згладжування центру рамки, без прогнозу. "
-                         "Для людини/обличчя -- та сама точка наведення й утримання, що в режимах прогнозу.")
+@PREDICTORS.register("ema", mode="reactive", filter="ema", title="No prediction (EMA)",
+                     tip="Reactive mode: only exponential smoothing of the box center, no prediction. "
+                         "For a person/face -- the same aim point and holding as in the prediction modes.")
 class EmaPredictor(Predictor):
-    """Без прогнозу: лише згладжує положення цілі (EMA).
+    """No prediction: only smooths the target position (EMA).
 
-    Короткі пропуски детекції (до max_missed кадрів) не скидають фільтр.
-    Для людини й обличчя (label person/face, people="auto") точка, яку згладжує EMA, --
-    не центр рамки, а точка наведення вимірювального фронтенду (measure.TargetMeasure:
-    обрізані краї, розмір цілі, груди/центр обличчя), а на виході -- утримання людини,
-    що стоїть (measure.HoldStage). Так реактивна базова лінія для людей відрізняється від
-    режимів прогнозу лише відсутністю прогнозу (порівняння в експериментах чесне).
-    Для дрона -- як раніше.
+    Short detection gaps (up to max_missed frames) do not reset the filter.
+    For a person and a face (label person/face, people="auto") the point smoothed by EMA is
+    not the box center but the aim point of the measurement front end (measure.TargetMeasure:
+    clipped edges, target size, chest/face center), and the output holds a standing
+    person (measure.HoldStage). This way the reactive baseline for people differs from
+    the prediction modes only by the absence of prediction (a fair comparison in experiments).
+    For a drone -- as before.
     """
 
     def __init__(self, alpha=config.POS_SMOOTHING_ALPHA, max_missed=config.MAX_MISSED_FRAMES, people="auto",
@@ -36,8 +36,8 @@ class EmaPredictor(Predictor):
         if detection is None:
             self._missed += 1
             if self._missed > self._max_missed:
-                # Ціль дійсно втрачено (не просто моргнула детекція) --
-                # скидаємо фільтр, щоб наступне знаходження не тягнуло стару позицію.
+                # The target is really lost (not just a flickering detection) --
+                # reset the filter so that the next detection does not drag the old position.
                 self.reset()
             return None
 
@@ -56,7 +56,7 @@ class EmaPredictor(Predictor):
             self._last_meas = m
             phi = tuple(theta[i] if m.phi[i] is None else m.phi[i] for i in (0, 1))
             px, py = absolute_to_pixel(phi, theta, size)
-            # Вісь без інформації (ціль більша за кадр) -- попереднє значення або центр кадру.
+            # Axis without information (target larger than the frame) -- previous value or frame center.
             cx = px if m.phi[0] is not None else (self._x if self._x is not None else size[0] / 2)
             cy = py if m.phi[1] is not None else (self._y if self._y is not None else size[1] / 2)
         if self._x is None:

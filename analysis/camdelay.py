@@ -1,15 +1,15 @@
-"""Оцінка затримки камери (CAMERA_DELAY_S) з прогону з реальною камерою.
+"""Estimating the camera delay (CAMERA_DELAY_S) from a run with a real camera.
 
-Ідея (та сама, що в TA-IMM-FF, але офлайн і на всьому прогоні). Абсолютний кут цілі
-φ = θ(t_cap − d) + α не залежить від повороту самої камери лише при правильній
-затримці d: якщо d неправильна, у φ домішується рух камери ω_cam·(d_справжня − d).
-Ціль (людина) рухається повільно й гладко, камера -- ривками, тому правильна d дає
-найгладкіший φ. Критерій -- медіана |Δφ| між сусідніми кадрами з детекцією (медіана
-стійка до стрибків рамки детектора). θ -- відфільтровані кути servo.csv (theta_*_filt,
-фільтр глітчів потенціометрів), а для старих прогонів фільтр застосовується тут.
+Idea (the same as in TA-IMM-FF, but offline and over the whole run). The absolute target angle
+φ = θ(t_cap − d) + α does not depend on the rotation of the camera itself only with the correct
+delay d: if d is wrong, the camera motion ω_cam·(d_true − d) leaks into φ.
+The target (a person) moves slowly and smoothly, the camera -- in jerks, so the correct d gives
+the smoothest φ. Criterion -- the median |Δφ| between neighboring frames with a detection (the median
+is robust to detector box jumps). θ -- filtered angles from servo.csv (theta_*_filt,
+the potentiometer glitch filter); for old runs the filter is applied here.
 
-Оцінка має сенс, лише якщо камера в прогоні рухалась (інакше φ однаковий за будь-якої d);
-тоді «контраст» -- у скільки разів φ при найгіршій затримці шорсткіший, ніж при найкращій.
+The estimate makes sense only if the camera moved in the run (otherwise φ is the same for any d);
+then the "contrast" is how many times φ is rougher at the worst delay than at the best one.
 """
 
 import os
@@ -23,7 +23,7 @@ MIN_CONTRAST = 1.3
 
 
 def _theta(servo):
-    """(t, pan, tilt): відфільтровані кути, як їх бачить angles_at."""
+    """(t, pan, tilt): filtered angles as angles_at sees them."""
     s = servo.dropna(subset=["theta_p_meas", "theta_t_meas"])
     t = s["t_pc_recv"].to_numpy(float)
     if "theta_p_filt" in s and s["theta_p_filt"].notna().all():
@@ -39,7 +39,7 @@ def _theta(servo):
 
 
 def estimate_camera_delay(run_dir, delays=DELAYS_S, frame_size=(640, 480)):
-    """dict: best_s, contrast, n, curve [(d, медіана |Δφ|)], reason (якщо оцінки немає)."""
+    """dict: best_s, contrast, n, curve [(d, median |Δφ|)], reason (if there is no estimate)."""
     from tracker import config
     from tracker.geometry import pixel_to_angles
 
@@ -49,10 +49,10 @@ def estimate_camera_delay(run_dir, delays=DELAYS_S, frame_size=(640, 480)):
     res = {"run": os.path.basename(os.path.normpath(run_dir)), "n": int(len(det)), "best_s": None,
            "contrast": None, "curve": [], "reason": None}
     if len(det) < MIN_DETECTIONS or servo["theta_p_meas"].notna().sum() < 10:
-        res["reason"] = f"замало кадрів з детекцією ({len(det)} < {MIN_DETECTIONS}) або вимірів кута"
+        res["reason"] = f"too few frames with a detection ({len(det)} < {MIN_DETECTIONS}) or angle measurements"
         return res
     w, h = frame_size
-    # Кут огляду прогону -- з config.json, якщо є (знімок config).
+    # Field of view of the run -- from config.json, if present (config snapshot).
     import json
     try:
         snap = json.load(open(os.path.join(run_dir, "config.json"), encoding="utf-8")).get("config", {})
@@ -78,11 +78,11 @@ def estimate_camera_delay(run_dir, delays=DELAYS_S, frame_size=(640, 480)):
         config.DEG_PER_PX_X, config.DEG_PER_PX_Y = old
     vals = np.array([c[1] for c in res["curve"]])
     if not np.isfinite(vals).any():
-        res["reason"] = "немає сусідніх кадрів з детекцією"
+        res["reason"] = "no neighboring frames with a detection"
         return res
     i = int(np.nanargmin(vals))
     res["best_s"] = res["curve"][i][0]
     res["contrast"] = float(np.nanmax(vals) / max(vals[i], 1e-6))
     if res["contrast"] < MIN_CONTRAST:
-        res["reason"] = f"камера майже не рухалась (контраст {res['contrast']:.2f} < {MIN_CONTRAST})"
+        res["reason"] = f"the camera barely moved (contrast {res['contrast']:.2f} < {MIN_CONTRAST})"
     return res

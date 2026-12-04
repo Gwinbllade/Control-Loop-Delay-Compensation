@@ -1,4 +1,4 @@
-"""Читання файлів прогону runs/<run_id>/."""
+"""Reading the files of a run runs/<run_id>/."""
 
 import json
 import os
@@ -19,14 +19,14 @@ class Run:
     truth: pd.DataFrame
     events: pd.DataFrame
     cmds: pd.DataFrame
-    extra: dict = field(default_factory=dict)  # flash.csv, steps.csv тощо
+    extra: dict = field(default_factory=dict)  # flash.csv, steps.csv etc.
 
     @property
     def run_id(self):
         return self.config.get("run_id") or os.path.basename(self.path)
 
     def cfg(self, name, default=None):
-        """Константа з tracker/config.py на момент прогону (знімок у config.json)."""
+        """Constant from tracker/config.py at the time of the run (snapshot in config.json)."""
         return self.config.get("config", {}).get(name, default)
 
     @property
@@ -59,7 +59,7 @@ def load_run(path):
 
 
 def find_runs(runs_dir):
-    """Усі папки прогонів (з config.json) у runs_dir, крім службових (_report тощо)."""
+    """All run folders (with config.json) in runs_dir, except service ones (_report etc.)."""
     out = []
     for name in sorted(os.listdir(runs_dir)):
         p = os.path.join(runs_dir, name)

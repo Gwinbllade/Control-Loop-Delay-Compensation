@@ -1,5 +1,5 @@
-"""Фільтри стану для режимів прогнозу (pred_img, pred_ang). Реєстр FILTERS
-заповнюється автоматично з усіх модулів пакета (tracker.registry)."""
+"""State filters for the prediction modes (pred_img, pred_ang). The FILTERS registry
+is filled automatically from all modules of the package (tracker.registry)."""
 
 from .base import FILTERS, StateFilter
 

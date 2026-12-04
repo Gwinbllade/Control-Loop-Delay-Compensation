@@ -1,15 +1,15 @@
-"""Віртуальна сцена: земля, будівлі, ялинки, стовпи, ціль-"дрон" і модель установки.
+"""Virtual scene: ground, buildings, fir trees, poles, the target "drone" and the rig model.
 
-Осі світу -- див. tracker/sim/settings.py (x праворуч, y вперед, z вгору).
-Установка стоїть у (0, 0); траєкторії цілі проходять перед нею (y > 0)
-на відстані ~5–15 м, тому декорації розставлено далі (від ~25 м) або
-збоку й позаду, щоб вони не затуляли ціль.
+World axes -- see tracker/sim/settings.py (x right, y forward, z up).
+The rig stands at (0, 0); the target trajectories pass in front of it (y > 0)
+at a distance of ~5–15 m, so the scenery is placed farther (from ~25 m) or
+to the side and behind, so that it does not occlude the target.
 
-Кольори (BGR) обрано так, щоб жоден, навіть після затінення і змішування
-на згладжених краях, не потрапив у червоний діапазон детектора
-(config.RED_HSV_RANGES: H 0–10 і 170–180, S ≥ 120, V ≥ 70): у сцені лише
-сіро-сині, зелені, бежеві і коричневий (H ≈ 15–16, тобто 30–32° за
-звичайною шкалою) кольори. Червоний -- тільки корпус цілі.
+Colors (BGR) are chosen so that none of them, even after shading and blending
+on antialiased edges, falls into the red range of the detector
+(config.RED_HSV_RANGES: H 0–10 and 170–180, S ≥ 120, V ≥ 70): the scene has only
+gray-blue, green, beige and brown (H ≈ 15–16, i.e. 30–32° on
+the usual scale) colors. Red -- only the target body.
 """
 
 import math
@@ -19,13 +19,13 @@ import numpy as np
 from .render import Ground, Mesh, basis
 from . import settings
 
-# ---- Кольори BGR ----
-GROUND_COLOR = (118, 178, 160)  # світла оливково-зелена
-GRID_COLOR = (92, 146, 128)  # темніша сітка
+# ---- BGR colors ----
+GROUND_COLOR = (118, 178, 160)  # light olive green
+GRID_COLOR = (92, 146, 128)  # darker grid
 BUILDING_COLORS = [(150, 136, 122), (168, 152, 136), (140, 130, 120), (178, 162, 146), (158, 140, 120)]
 TREE_COLORS = [(60, 120, 50), (70, 135, 60), (55, 110, 48)]
-TRUNK_COLOR = (50, 80, 110)  # коричневий: H = 15 (OpenCV), поза діапазоном 0–10
-POLE_COLOR = (170, 200, 215)  # бежевий
+TRUNK_COLOR = (50, 80, 110)  # brown: H = 15 (OpenCV), outside the 0–10 range
+POLE_COLOR = (170, 200, 215)  # beige
 TARGET_RED = (40, 40, 220)
 PROP_WHITE = (245, 245, 245)
 ARM_GRAY = (70, 70, 70)
@@ -35,9 +35,9 @@ RIG_BODY = (80, 78, 75)
 RIG_BLUE = (215, 130, 40)
 
 
-# ---- Примітиви (опуклі тіла, нормалі орієнтує Mesh) ----
+# ---- Primitives (convex bodies, normals are oriented by Mesh) ----
 def box(lo, hi, color):
-    """Осьовий брус між кутами lo і hi."""
+    """Axis-aligned box between corners lo and hi."""
     x0, y0, z0 = lo
     x1, y1, z1 = hi
     v = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
@@ -52,7 +52,7 @@ def box_c(size, color, center=(0.0, 0.0, 0.0)):
 
 
 def prism(center, radius, height, n, color, cap_color=None):
-    """Правильна n-кутна призма (циліндр), center -- центр нижньої основи."""
+    """Regular n-gonal prism (cylinder), center -- center of the lower base."""
     cx, cy, cz = center
     ang = [2 * math.pi * i / n for i in range(n)]
     v = [(cx + radius * math.cos(a), cy + radius * math.sin(a), cz) for a in ang]
@@ -73,7 +73,7 @@ def cone(center, radius, height, n, color):
 
 
 def disc(center, radius, n, color):
-    """Тонкий горизонтальний диск, видимий з обох боків."""
+    """Thin horizontal disc visible from both sides."""
     cx, cy, cz = center
     v = [(cx + radius * math.cos(2 * math.pi * i / n), cy + radius * math.sin(2 * math.pi * i / n), cz)
          for i in range(n)]
@@ -87,7 +87,7 @@ def rot_z(deg):
 
 
 def camera_rotation(yaw, pitch):
-    """Локальні осі тіла (x праворуч, y вперед, z вгору) -> світ для орієнтації (yaw, pitch)."""
+    """Local body axes (x right, y forward, z up) -> world for orientation (yaw, pitch)."""
     r, u, d = basis(yaw, pitch)
     return np.stack([r, d, u], axis=1)
 
@@ -102,13 +102,13 @@ def pole(x, y, height):
     return box((x - 0.1, y - 0.1, 0.0), (x + 0.1, y + 0.1, height), POLE_COLOR)
 
 
-# ---- Декорації ----
-_BUILDINGS = [  # (x0, y0, x1, y1, висота)
+# ---- Scenery ----
+_BUILDINGS = [  # (x0, y0, x1, y1, height)
     (-42, 55, -26, 70, 18), (-18, 72, -4, 84, 28), (4, 62, 20, 76, 14), (28, 50, 44, 63, 22),
     (56, 18, 70, 34, 12), (-72, 14, -56, 30, 16), (-10, -62, 10, -46, 20), (30, -42, 46, -30, 10),
     (-48, -40, -34, -26, 13), (60, 70, 78, 86, 32),
 ]
-_TREES = [  # (x, y, висота, радіус)
+_TREES = [  # (x, y, height, radius)
     (-30, 38, 7.0, 2.2), (-18, 42, 6.0, 1.8), (-6, 45, 8.0, 2.4), (8, 40, 6.5, 2.0), (20, 44, 7.5, 2.3),
     (34, 36, 6.0, 1.9), (-44, 30, 7.0, 2.1), (46, 26, 8.0, 2.5),
     (-16, 2, 5.0, 1.6), (17, -3, 5.5, 1.7), (-14, -12, 6.0, 1.9), (12, -16, 4.5, 1.5), (0, -22, 6.5, 2.0),
@@ -117,7 +117,7 @@ _POLES = [(-9, 27, 6.0), (11, 31, 6.0), (24, 22, 5.0), (-23, 18, 5.0), (-30, -8,
 
 
 class Scene:
-    """Статична частина сцени (злита в один набір масивів) і земля."""
+    """Static part of the scene (merged into one set of arrays) and the ground."""
 
     def __init__(self):
         meshes = []
@@ -132,16 +132,16 @@ class Scene:
 
 
 def drone_mesh(size, body=TARGET_RED):
-    """Ціль: червоний корпус, темні промені, білі пропелери. size -- розмах, м.
+    """Target: red body, dark arms, white propellers. size -- span, m.
 
-    body -- колір корпусу BGR.
+    body -- body color BGR.
 
-    Локальні осі -- як світові; центр корпусу в (0, 0, 0).
+    Local axes -- as the world ones; body center at (0, 0, 0).
     """
     s = float(size)
     parts = [box_c((0.45 * s, 0.45 * s, 0.30 * s), body),
              box_c((0.30 * s, 0.30 * s, 0.10 * s), body, (0, 0, 0.19 * s))]
-    arm = 0.36 * s  # відстань від центру до осі пропелера
+    arm = 0.36 * s  # distance from the center to the propeller axis
     for k in range(4):
         rot = rot_z(45 + 90 * k)
         parts.append(box_c((0.06 * s, arm, 0.05 * s), ARM_GRAY, (0, arm / 2, 0.05 * s)).transformed(rot))
@@ -153,10 +153,10 @@ def drone_mesh(size, body=TARGET_RED):
 
 
 def rig_meshes(yaw, pitch, scale=1.6):
-    """Установка для оглядової сцени: основа, стійка, корпус камери з синім акцентом.
+    """The rig for the overview scene: base, post, camera body with a blue accent.
 
-    Корпус повернуто на (yaw, pitch) навколо центру обертання. scale --
-    збільшення головки й основи лише для наочності (центр обертання на місці).
+    The body is rotated by (yaw, pitch) around the center of rotation. scale --
+    enlargement of the head and the base only for clarity (the center of rotation stays in place).
     """
     h = settings.PIVOT_HEIGHT_M
     parts = [prism((0, 0, 0), 0.38 * scale, 0.07, 24, RIG_DARK),

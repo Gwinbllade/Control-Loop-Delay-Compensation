@@ -1,5 +1,5 @@
-"""Предиктори: Detection -> Target. Реєстр PREDICTORS заповнюється автоматично
-з усіх модулів пакета (tracker.registry)."""
+"""Predictors: Detection -> Target. The PREDICTORS registry is filled automatically
+from all modules of the package (tracker.registry)."""
 
 from .base import PREDICTORS, Predictor
 
@@ -11,18 +11,18 @@ from .modes import FilteredPredictor, PredAngPredictor, PredImgPredictor, regist
 
 
 def predictor_for(mode, filter_name):
-    """Ім'я зареєстрованого предиктора для пари (режим, фільтр) або None."""
+    """Name of the registered predictor for the pair (mode, filter) or None."""
     names = PREDICTORS.names(mode=mode, filter=filter_name)
     return names[0] if names else None
 
 
 def implemented_modes():
-    """Режими, для яких є хоч один предиктор (у порядку реєстрації)."""
+    """Modes that have at least one predictor (in registration order)."""
     return list(dict.fromkeys(PREDICTORS.meta(n).get("mode") for n in PREDICTORS.names()))
 
 
 def implemented_filters(mode=None):
-    """Фільтри, реалізовані для режиму (або для будь-якого режиму)."""
+    """Filters implemented for the mode (or for any mode)."""
     names = PREDICTORS.names(mode=mode) if mode else PREDICTORS.names()
     return list(dict.fromkeys(PREDICTORS.meta(n).get("filter") for n in names))
 

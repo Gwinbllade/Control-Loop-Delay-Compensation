@@ -1,5 +1,5 @@
-"""Селектори цілі: List[Detection] -> Detection. Реєстр SELECTORS заповнюється
-автоматично з усіх модулів пакета (tracker.registry)."""
+"""Target selectors: List[Detection] -> Detection. The SELECTORS registry is filled
+automatically from all modules of the package (tracker.registry)."""
 
 from .base import SELECTORS, TargetSelector
 

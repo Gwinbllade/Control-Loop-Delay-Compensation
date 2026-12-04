@@ -4,30 +4,30 @@ from typing import Optional
 from ..models import Detection, FrameContext, Target
 from ..registry import Registry
 
-# Реєстр предикторів. Кожен запис має meta mode (режим наведення з ТЗ:
-# reactive / pred_img / pred_ang або новий) і filter (ema / ab / kalman або
-# новий). Пара (--mode, --filter) у main.py обирає запис predictor_for().
-# Новий підхід -- новий файл у tracker/prediction/ з декоратором
-# @PREDICTORS.register("назва", mode=..., filter=..., title=..., tip=...).
-PREDICTORS = Registry("предиктор")
+# Predictor registry. Each entry has meta mode (aiming mode from the spec:
+# reactive / pred_img / pred_ang or a new one) and filter (ema / ab / kalman or
+# a new one). The pair (--mode, --filter) in main.py selects the entry via predictor_for().
+# A new approach -- a new file in tracker/prediction/ with the decorator
+# @PREDICTORS.register("name", mode=..., filter=..., title=..., tip=...).
+PREDICTORS = Registry("predictor")
 
 
 class Predictor(ABC):
-    """Інтерфейс предиктора: історія детекцій -> куди має дивитися камера.
+    """Predictor interface: detection history -> where the camera should look.
 
-    Викликається на кожному кадрі. detection=None означає, що на цьому
-    кадрі ціль не знайдено; предиктор може повернути прогноз (якщо вміє
-    "вести" ціль наосліп) або None -- тоді контролер тримає поточну позицію.
+    Called on every frame. detection=None means that the target was not found on this
+    frame; the predictor may return a prediction (if it can "coast" the target
+    blindly) or None -- then the controller holds the current position.
 
-    ctx (tracker.models.FrameContext) -- виміряний кут камери на момент
-    зйомки (ctx.theta), задані кути, розмір кадру і горизонт прогнозу.
-    Предиктор в абсолютних кутах рахує phi = theta + (alpha, beta)
-    (tracker.geometry.absolute_angles), прогнозує phi на горизонт і
-    повертає Target у пікселях ЦЬОГО кадру (geometry.absolute_to_pixel
-    відносно ctx.theta) -- регулятор тоді наводить камеру на прогноз без змін.
+    ctx (tracker.models.FrameContext) -- the measured camera angle at the moment
+    of capture (ctx.theta), commanded angles, frame size and prediction horizon.
+    A predictor in absolute angles computes phi = theta + (alpha, beta)
+    (tracker.geometry.absolute_angles), predicts phi over the horizon and
+    returns a Target in pixels of THIS frame (geometry.absolute_to_pixel
+    relative to ctx.theta) -- the controller then aims the camera at the prediction unchanged.
 
-    Для логування (frames.csv) предиктор з прогнозом виставляє атрибути
-    omega = (ω_p, ω_t), °/с і phi_pred = (φ_p, φ_t), ° після update().
+    For logging (frames.csv) a predicting predictor sets the attributes
+    omega = (ω_p, ω_t), °/s and phi_pred = (φ_p, φ_t), ° after update().
     """
 
     @abstractmethod

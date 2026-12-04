@@ -1,27 +1,27 @@
-"""Фільтр глітчів потенціометрів серво: «фізичний коридор» для виміряного кута.
+"""Servo potentiometer glitch filter: a "physical corridor" for the measured angle.
 
-Що відбувається (видно в servo.csv живих прогонів, 29.11.2026). У момент, коли
-серво MG995 рушає, пусковий струм двигуна піднімає «землю» всередині серво, і
-напруга на повзунку потенціометра стрибає -- показ іде ПРОТИ руху на 10–30° і за
-30–50 мс повертається (напр. команда 46 -> 50 -> 52°, виміряно 41 -> 28 -> 10.7 -> 38°).
-Для регулятора зі зворотним зв'язком це «камера поїхала не туди» -- він штовхає
-ще сильніше, і камера проскакує й розгойдується (додатний зворотний зв'язок).
-Глітчі є майже в кожному живому прогоні (20–170 на прогін, переважно pan).
+What happens (visible in servo.csv of live runs, 29.11.2026). At the moment when
+an MG995 servo starts moving, the motor inrush current lifts the "ground" inside the servo, and
+the voltage on the potentiometer wiper jumps -- the reading goes AGAINST the motion by 10–30° and
+returns within 30–50 ms (e.g. command 46 -> 50 -> 52°, measured 41 -> 28 -> 10.7 -> 38°).
+For a controller with feedback this means "the camera went the wrong way" -- it pushes
+even harder, and the camera overshoots and oscillates (positive feedback).
+Glitches occur in almost every live run (20–170 per run, mostly pan).
 
-Фільтр. Справжній кут вала не може:
-  * відійти від останнього прийнятого виміру ДАЛІ від команди, ніж на шум: він лежить
-    між ним і командою (± cmd_tol на статичну похибку калібрування, перерегулювання) --
-    коридор [min(θ_b, cmd − tol), max(θ_b, cmd + tol)] ± (noise + drift·час від θ_b);
-  * змінитися швидше за max_speed (MG995 без навантаження ≈ 350–400 °/с).
-Вимір за межами коридору обрізається до його краю. Коридор прив'язаний до
-останнього ПРИЙНЯТОГО виміру (а не до обрізаної оцінки), тому під час глітча
-межа не «повзе» за ним; допуск росте лише повільно (drift, °/с), щоб фільтр не
-застряг, якщо вал справді зрушили не туди (рукою). Статичний зсув калібрування
-проходить без змін. Перевірка на 22 живих прогонах: кадрів, де кут людини
-φ = θ + α стрибає > 5° (α -- з кадру, без глітчів), 4.8 % -> 4.0 %, p99 стрибка 18 -> 16°;
-решту стрибків φ дає сама рамка детектора.
-Команда -- поле cmd з рядка A (кут, на який скетч зараз виставив серво);
-для старого формату рядка A без команди лишається лише обмеження швидкості.
+Filter. The true shaft angle cannot:
+  * move away from the last accepted measurement FARTHER from the command than the noise: it lies
+    between it and the command (± cmd_tol for the static calibration error, overshoot) --
+    corridor [min(θ_b, cmd − tol), max(θ_b, cmd + tol)] ± (noise + drift·time since θ_b);
+  * change faster than max_speed (MG995 without load ≈ 350–400 °/s).
+A measurement outside the corridor is clipped to its edge. The corridor is tied to
+the last ACCEPTED measurement (not to the clipped estimate), so during a glitch
+the boundary does not "creep" after it; the tolerance grows only slowly (drift, °/s), so that the filter does not
+get stuck if the shaft really was moved the wrong way (by hand). The static calibration offset
+passes unchanged. Check on 22 live runs: frames where the person's angle
+φ = θ + α jumps > 5° (α -- from the frame, without glitches), 4.8 % -> 4.0 %, p99 of the jump 18 -> 16°;
+the remaining φ jumps come from the detector box itself.
+The command is the cmd field of the A line (the angle the sketch has currently set the servo to);
+for the old A line format without a command only the speed limit remains.
 """
 
 import math
@@ -30,7 +30,7 @@ from .. import config
 
 
 class AngleGate:
-    """Фізичний коридор для однієї осі."""
+    """Physical corridor for one axis."""
 
     def __init__(self, cmd_tol=None, noise=None, max_speed=None, drift=None):
         self.cmd_tol = config.GLITCH_CMD_TOL_DEG if cmd_tol is None else cmd_tol
@@ -39,20 +39,20 @@ class AngleGate:
         self.drift = config.GLITCH_DRIFT_DEG_S if drift is None else drift
         self.value = None
         self._t = None
-        self._base = None  # останній прийнятий (не обрізаний) вимір
+        self._base = None  # last accepted (not clipped) measurement
         self._t_base = None
-        self.clipped = 0  # скільки вимірів обрізано (діагностика)
+        self.clipped = 0  # how many measurements were clipped (diagnostics)
 
     def reset(self):
         self.value = self._t = self._base = self._t_base = None
 
     def update(self, measured, cmd, t):
-        """Новий вимір (°), команда (° або None), час (с) -> відфільтрований кут."""
+        """New measurement (°), command (° or None), time (s) -> filtered angle."""
         if measured is None or (isinstance(measured, float) and math.isnan(measured)):
             return self.value
         measured = float(measured)
         if self.value is None or t - self._t > config.FEEDBACK_TIMEOUT_S:
-            # Перший вимір або довга перерва -- довіряємо як є.
+            # First measurement or a long break -- trust it as is.
             self.value = self._base = measured
             self._t = self._t_base = t
             return self.value

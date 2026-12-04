@@ -1,12 +1,12 @@
-"""Експорт прогону, серії або набору прогонів у .xlsx для звітів (openpyxl, без Qt).
+"""Export of a run, a series or a set of runs to .xlsx for reports (openpyxl, no Qt).
 
-  export_run(run_dir, out)        аркуші «Підсумок», «Конфігурація», «Діаграми», «Похибки»
-                                  і кожен CSV прогону окремим аркушем
-  export_series(series_dir, out)  results, groups, comparisons, hypotheses + метадані
-  export_runs_summary(paths, out) зведена таблиця метрик обраних прогонів
+  export_run(run_dir, out)        sheets "Summary", "Configuration", "Charts", "Errors"
+                                  and each CSV of the run as a separate sheet
+  export_series(series_dir, out)  results, groups, comparisons, hypotheses + metadata
+  export_runs_summary(paths, out) summary table of metrics of the selected runs
 
-Книга пишеться в режимі write_only (потоково, пам'ять не росте з розміром таблиць).
-Формат аркушів -- docs/VIEWER.md, розділ «Формат xlsx».
+The workbook is written in write_only mode (streaming, memory does not grow with the table size).
+Sheet format -- docs/VIEWER.md, section "xlsx format".
 """
 
 import datetime as _dt
@@ -31,23 +31,23 @@ from .runinfo import (METRIC_INFO, UNIT_FORMATS, column_format, flatten, hypothe
                       key_params, load_run_data, metric_rows, read_report, runtime_params, scan_runs,
                       summaries_table)
 
-EXCEL_MAX_ROWS = 1_048_576  # разом із заголовком
+EXCEL_MAX_ROWS = 1_048_576  # including the header
 MAX_DATA_ROWS = EXCEL_MAX_ROWS - 1
-CHART_MAX_POINTS = 4000  # точок на ряд діаграми (проріджування)
-WIDTH_SAMPLE = 200  # скільки рядків дивитися для автоширини
+CHART_MAX_POINTS = 4000  # points per chart series (decimation)
+WIDTH_SAMPLE = 200  # how many rows to look at for the auto width
 MAX_COL_WIDTH = 60
 
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _HEADER_FILL = PatternFill("solid", fgColor="2F5597")
 _SECTION_FONT = Font(bold=True, color="2F5597")
 
-# Порядок аркушів CSV прогону: відомі файли логера, далі решта CSV папки.
+# Order of the run's CSV sheets: the known logger files, then the remaining CSVs of the folder.
 _RUN_CSV_ORDER = ("frames", "servo", "truth", "events", "cmds", "flash", "steps", "omega", "drift")
 
 
-# ---------------------------------------------------------------- значення комірок
+# ---------------------------------------------------------------- cell values
 def _py(v):
-    """Значення pandas/numpy -> тип, який openpyxl пише в комірку; NaN/None -> None."""
+    """pandas/numpy value -> the type openpyxl writes into a cell; NaN/None -> None."""
     if v is None:
         return None
     if isinstance(v, (np.bool_, bool)):
@@ -64,15 +64,15 @@ def _py(v):
     if isinstance(v, (dict, list, tuple)):
         return json.dumps(v, ensure_ascii=False)
     if isinstance(v, str):
-        return v[:32000]  # обмеження Excel на текст комірки -- 32 767
+        return v[:32000]  # Excel limit on the cell text -- 32 767
     return str(v)
 
 
 def _safe_title(wb, title):
-    """Назва аркуша: ≤ 31 символ, без []:*?/\\ і унікальна в книзі."""
+    """Sheet name: ≤ 31 characters, without []:*?/\\ and unique in the workbook."""
     for ch in '[]:*?/\\':
         title = title.replace(ch, "_")
-    title = title[:31] or "аркуш"
+    title = title[:31] or "sheet"
     base, k = title, 2
     existing = {ws.title for ws in wb.worksheets}
     while title in existing:
@@ -104,14 +104,14 @@ def _width(values, header):
 
 
 def write_table(wb, title, df, formats=None, progress=None, label=None):
-    """DataFrame -> аркуш(і): заголовок заморожено, автофільтр, автоширина, числові формати.
+    """DataFrame -> sheet(s): frozen header, autofilter, auto width, number formats.
 
-    formats -- {колонка: формат}; за замовчуванням -- column_format(назва колонки).
-    Понад MAX_DATA_ROWS рядків -- кілька аркушів «назва», «назва (2)»… Повертає назви аркушів.
+    formats -- {column: format}; default -- column_format(column name).
+    Beyond MAX_DATA_ROWS rows -- several sheets "name", "name (2)"… Returns the sheet names.
 
-    openpyxl пише лише заголовок і службовий рядок зі стилями колонок; самі дані
-    дописує _save() напряму в XML аркуша (_FastRows) -- у десятки разів швидше, ніж
-    комірка за коміркою через openpyxl (той дає ~20 тис. комірок/с).
+    openpyxl writes only the header and a service row with the column styles; the data itself
+    is appended by _save() directly into the sheet XML (_FastRows) -- tens of times faster than
+    cell by cell via openpyxl (that gives ~20 k cells/s).
     """
     df = df if df is not None else pd.DataFrame()
     cols = [str(c) for c in df.columns]
@@ -127,14 +127,14 @@ def write_table(wb, title, df, formats=None, progress=None, label=None):
         for i, c in enumerate(cols):
             ws.column_dimensions[get_column_letter(i + 1)].width = _width(sample[i], c)
         if not cols:
-            ws.append(["немає даних"])
+            ws.append(["no data"])
             continue
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(1, b - a + 1)}"
         ws.append(_header_cells(ws, cols))
         if b > a:
-            # Службовий рядок 2: комірка з форматом у кожній колонці, щоб openpyxl зареєстрував
-            # стилі; _save() замінить його справжніми даними з тими самими s="…".
+            # Service row 2: a cell with the format in each column, so that openpyxl registers
+            # the styles; _save() will replace it with the real data with the same s="…".
             marker = []
             for f in fmts:
                 c = WriteOnlyCell(ws, 0)
@@ -147,13 +147,13 @@ def write_table(wb, title, df, formats=None, progress=None, label=None):
     return titles
 
 
-# ---------------------------------------------------------------- швидкий запис рядків
+# ---------------------------------------------------------------- fast row writing
 _ILLEGAL_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _BLOCK_ROWS = 5000
 
 
 class _FastRows:
-    """Дані аркуша, які _save() дописує прямо в XML (замість службового рядка 2)."""
+    """Sheet data that _save() appends directly into the XML (instead of service row 2)."""
 
     def __init__(self, title, arrays, progress, label):
         self.title, self.arrays, self.progress, self.label = title, arrays, progress, label
@@ -174,7 +174,7 @@ def _xml_text(v):
 
 
 def _column_cells(arr, letter, style, row0):
-    """Рядки XML <c> однієї колонки для блоку рядків; порожні значення -- ''."""
+    """XML <c> rows of one column for a block of rows; empty values -- ''."""
     s_attr = f' s="{style}"' if style else ""
     kind = arr.dtype.kind
     if kind == "f":
@@ -203,7 +203,7 @@ def _column_cells(arr, letter, style, row0):
 
 
 def _sheet_paths(zin):
-    """Назва аркуша -> шлях XML у zip (за xl/workbook.xml і його зв'язками)."""
+    """Sheet name -> XML path in the zip (from xl/workbook.xml and its relationships)."""
     wbx = zin.read("xl/workbook.xml").decode("utf-8")
     rels = zin.read("xl/_rels/workbook.xml.rels").decode("utf-8")
     targets = {}
@@ -224,7 +224,7 @@ def _sheet_paths(zin):
 
 
 def _write_fast_sheet(xml, fast, zout, name):
-    """Замінює службовий рядок 2 аркуша даними fast і пише аркуш у zout."""
+    """Replaces service row 2 of the sheet with the fast data and writes the sheet into zout."""
     start = xml.index('<row r="2"')
     end = xml.index("</sheetData>")
     styles = dict(re.findall(r'<c r="([A-Z]+)2"[^>]*?\ss="(\d+)"', xml[start:end]))
@@ -247,18 +247,18 @@ def _write_fast_sheet(xml, fast, zout, name):
                 parts.append("</row>")
             fh.write("".join(parts).encode("utf-8"))
             if fast.progress and fast.n_rows > _BLOCK_ROWS:
-                fast.progress(f"{fast.label}: {b1}/{fast.n_rows} рядків")
+                fast.progress(f"{fast.label}: {b1}/{fast.n_rows} rows")
         fh.write(tail.encode("utf-8"))
 
 
 def _write_kv(wb, title, sections):
-    """Аркуш «розділ | ключ | значення» з кількох розділів [(назва розділу, [(ключ, значення)])]."""
+    """Sheet "section | key | value" from several sections [(section name, [(key, value)])]."""
     ws = wb.create_sheet(_safe_title(wb, title))
     ws.column_dimensions["A"].width = 16
     ws.column_dimensions["B"].width = 38
     ws.column_dimensions["C"].width = 70
     ws.freeze_panes = "A2"
-    ws.append(_header_cells(ws, ["Розділ", "Ключ", "Значення"]))
+    ws.append(_header_cells(ws, ["Section", "Key", "Value"]))
     for name, rows in sections:
         sec = WriteOnlyCell(ws, name)
         sec.font = _SECTION_FONT
@@ -269,15 +269,15 @@ def _write_kv(wb, title, sections):
     return ws.title
 
 
-def _write_metrics(wb, summary, title="Підсумок", extra=()):
-    """Аркуш метрик: ключ, назва, значення (формат за одиницями), одиниці, пояснення."""
+def _write_metrics(wb, summary, title="Summary", extra=()):
+    """Metrics sheet: key, name, value (format by units), units, explanation."""
     ws = wb.create_sheet(_safe_title(wb, title))
     for col, w in zip("ABCDE", (24, 38, 14, 12, 80)):
         ws.column_dimensions[col].width = w
     rows = metric_rows(summary)
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:E{len(rows) + 1}"
-    ws.append(_header_cells(ws, ["Ключ", "Метрика", "Значення", "Одиниці", "Пояснення"]))
+    ws.append(_header_cells(ws, ["Key", "Metric", "Value", "Units", "Explanation"]))
     for key, name, value, unit, note in rows:
         v = WriteOnlyCell(ws, _py(value))
         if isinstance(v.value, float):
@@ -297,14 +297,14 @@ def _decimate(df, max_points=CHART_MAX_POINTS):
 
 
 def _scatter(ws, title, x_title, y_title, x_col, y_cols, n_rows, anchor, width=24, height=8):
-    """Точкова діаграма з лініями (без маркерів) по колонках того самого аркуша."""
+    """Scatter chart with lines (without markers) over columns of the same sheet."""
     ch = ScatterChart()
     ch.title = title
     ch.style = 13
     ch.x_axis.title = x_title
     ch.y_axis.title = y_title
     ch.width, ch.height = width, height
-    # openpyxl 3.1 за замовчуванням ховає осі в нових Excel -- явно показуємо.
+    # openpyxl 3.1 hides the axes in new Excel by default -- show them explicitly.
     ch.x_axis.delete = False
     ch.y_axis.delete = False
     ch.legend.position = "b"
@@ -320,12 +320,12 @@ def _scatter(ws, title, x_title, y_title, x_col, y_cols, n_rows, anchor, width=2
 
 
 def _write_charts(wb, data):
-    """Аркуш «Діаграми»: проріджені дані t, e, φ_ref, θ і нативні діаграми Excel."""
+    """The "Charts" sheet: decimated data t, e, φ_ref, θ and native Excel charts."""
     err = data.err
     if err is None or len(err) < 2:
         return None
     t0 = float(err["t"].iat[0])
-    cols = {"t, с": err["t"] - t0}
+    cols = {"t, s": err["t"] - t0}
     names = [("e", "e, °"), ("e_x", "e_x, °"), ("e_y", "e_y, °"), ("e_img", "e_img, °"),
              ("phi_ref_p", "φ_ref pan, °"), ("theta_p", "θ pan, °"),
              ("phi_ref_t", "φ_ref tilt, °"), ("theta_t", "θ tilt, °")]
@@ -333,8 +333,8 @@ def _write_charts(wb, data):
         if src in err:
             cols[dst] = err[src]
     df = _decimate(pd.DataFrame(cols))
-    fmts = {c: ("0.000" if c.startswith("t") and c.endswith("с") else "0.00") for c in df.columns}
-    title = write_table(wb, "Діаграми", df, formats=fmts)[0]
+    fmts = {c: ("0.000" if c.startswith("t") and c.endswith("s") else "0.00") for c in df.columns}
+    title = write_table(wb, "Charts", df, formats=fmts)[0]
     ws = wb[title]
     idx = {c: i + 1 for i, c in enumerate(df.columns)}
     n = len(df)
@@ -342,16 +342,16 @@ def _write_charts(wb, data):
     row = 2
     if "e, °" in idx:
         ys = [idx[c] for c in ("e, °", "e_img, °") if c in idx]
-        _scatter(ws, "Похибка утримання e(t) і e_img(t)", "час, с", "похибка, °", idx["t, с"], ys, n, f"{anchor_col}{row}")
+        _scatter(ws, "Holding error e(t) and e_img(t)", "time, s", "error, °", idx["t, s"], ys, n, f"{anchor_col}{row}")
         row += 18
     elif "e_img, °" in idx:
-        _scatter(ws, "Похибка з детекції e_img(t)", "час, с", "e_img, °", idx["t, с"], [idx["e_img, °"]], n,
+        _scatter(ws, "Error from detection e_img(t)", "time, s", "e_img, °", idx["t, s"], [idx["e_img, °"]], n,
                  f"{anchor_col}{row}")
         row += 18
     for axis in ("pan", "tilt"):
         ys = [idx[c] for c in (f"φ_ref {axis}, °", f"θ {axis}, °") if c in idx]
         if ys:
-            _scatter(ws, f"{axis}: φ_ref і θ", "час, с", f"{axis}, °", idx["t, с"], ys, n, f"{anchor_col}{row}")
+            _scatter(ws, f"{axis}: φ_ref and θ", "time, s", f"{axis}, °", idx["t, s"], ys, n, f"{anchor_col}{row}")
             row += 18
     return title
 
@@ -370,13 +370,13 @@ def _read_csv(p):
 
 
 def default_out(path, suffix=""):
-    """Файл за замовчуванням: <папка>/<назва><suffix>.xlsx."""
+    """Default file: <folder>/<name><suffix>.xlsx."""
     path = os.path.normpath(path)
     return os.path.join(path, f"{os.path.basename(path)}{suffix}.xlsx")
 
 
 def _save(wb, out):
-    """Зберігає книгу; аркуші з _FastRows дописуються напряму в XML (див. write_table)."""
+    """Saves the workbook; sheets with _FastRows are appended directly into the XML (see write_table)."""
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     fast = {f.title: f for f in getattr(wb, "_viewer_fast", [])}
     if not fast:
@@ -388,7 +388,7 @@ def _save(wb, out):
         with zipfile.ZipFile(tmp) as zin, zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as zout:
             paths = {p: t for t, p in _sheet_paths(zin).items() if t in fast}
             if len(paths) != len(fast):
-                raise RuntimeError(f"не знайдено XML аркушів: {sorted(set(fast) - set(paths.values()))}")
+                raise RuntimeError(f"sheet XML not found: {sorted(set(fast) - set(paths.values()))}")
             for item in zin.infolist():
                 if item.filename in paths:
                     _write_fast_sheet(zin.read(item).decode("utf-8"), fast[paths[item.filename]], zout,
@@ -403,40 +403,40 @@ def _save(wb, out):
     return out
 
 
-# ---------------------------------------------------------------- прогін
+# ---------------------------------------------------------------- run
 def export_run(path, out=None, center_deg=DEFAULT_CENTER_DEG, progress=None, data=None):
-    """Прогін -> .xlsx. data -- уже завантажений RunData (щоб не рахувати метрики вдруге)."""
+    """Run -> .xlsx. data -- an already loaded RunData (so as not to compute the metrics twice)."""
     out = out or default_out(path)
     say = progress or (lambda msg: None)
-    say("Читання прогону і розрахунок метрик…")
+    say("Reading the run and computing the metrics…")
     data = data or load_run_data(path, center_deg)
     run = data.run
     wb = Workbook(write_only=True)
 
-    extra = [("Джерело метрик", data.source)] + [("Помилка", e) for e in data.errors]
+    extra = [("Metrics source", data.source)] + [("Error", e) for e in data.errors]
     _write_metrics(wb, data.summary, extra=extra)
-    _write_kv(wb, "Конфігурація", [
-        ("Основне", key_params(run.config)),
-        ("runtime.json", flatten(run.runtime) or [("—", "немає runtime.json (прогін не завершено?)")]),
+    _write_kv(wb, "Configuration", [
+        ("Main", key_params(run.config)),
+        ("runtime.json", flatten(run.runtime) or [("—", "no runtime.json (the run is not finished?)")]),
         ("config.json", flatten({k: v for k, v in run.config.items() if k != "config"})),
         ("tracker/config.py", flatten(run.config.get("config", {}))),
     ])
-    say("Діаграми…")
+    say("Charts…")
     _write_charts(wb, data)
     if data.err is not None and len(data.err):
         err = data.err.copy()
         err.insert(1, "t_rel", err["t"] - err["t"].iat[0])
-        write_table(wb, "Похибки (кадри)", err, progress=say, label="похибки")
+        write_table(wb, "Errors (frames)", err, progress=say, label="errors")
     for name in _csv_files(path):
-        say(f"Аркуш {name}…")
+        say(f"Sheet {name}…")
         write_table(wb, name, _read_csv(os.path.join(path, f"{name}.csv")), progress=say, label=name)
-    say("Запис файлу…")
+    say("Writing the file…")
     return _save(wb, out)
 
 
-# ---------------------------------------------------------------- серія
+# ---------------------------------------------------------------- series
 def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
-    """Таблиці серії: з _report/, а якщо його немає -- пораховані зараз (без запису на диск)."""
+    """Series tables: from _report/, and if it is absent -- computed now (without writing to disk)."""
     rep = read_report(series_dir)
     if rep["tables"].get("results") is not None:
         return {"source": f"{rep['dir']} (analyze.py all)", **rep["tables"],
@@ -445,7 +445,7 @@ def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
     say = progress or (lambda msg: None)
     rows, omega_tables, errors = [], [], []
     for node in iter_runs(scan_runs(series_dir)):
-        say(f"Метрики {node.name}…")
+        say(f"Metrics {node.name}…")
         d = load_run_data(node.path, center_deg, use_cache=True)
         if d.run.is_identify or len(d.run.frames) == 0 or d.errors:
             continue
@@ -457,12 +457,12 @@ def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
             t["mode"], t["run_id"] = mode, d.summary.get("run_id")
             t["label"] = mode if mode != "pred_ang" else f"pred_ang h={d.summary.get('horizon_s')}"
             omega_tables.append(t)
-    out = {"source": "пораховано зараз (немає _report/; запустіть analyze.py all)",
+    out = {"source": "computed now (no _report/; run analyze.py all)",
            "results": pd.DataFrame(rows)}
     if rows:
         res = out["results"]
-        # Кожна частина окремо: серія без еталону (живе відео) не має e_rms, і гіпотези
-        # не рахуються, але results і groups лишаються.
+        # Each part separately: a series without ground truth (live video) has no e_rms, and the hypotheses
+        # are not computed, but results and groups remain.
         try:
             out["groups"] = group_table(res)
         except Exception as exc:
@@ -478,25 +478,25 @@ def series_tables(series_dir, center_deg=DEFAULT_CENTER_DEG, progress=None):
         except Exception as exc:
             errors.append(f"hypotheses: {type(exc).__name__}: {exc}")
     if errors:
-        out["source"] += ". Не пораховано: " + "; ".join(errors)
-        out.setdefault("markdown", "Не пораховано: " + "; ".join(errors))
+        out["source"] += ". Not computed: " + "; ".join(errors)
+        out.setdefault("markdown", "Not computed: " + "; ".join(errors))
     return out
 
 
 def export_series(series_dir, out=None, center_deg=DEFAULT_CENTER_DEG, progress=None):
-    """Серія -> один .xlsx: метадані, results, groups, comparisons, hypotheses, затримка."""
-    out = out or default_out(series_dir, "_серія")
+    """Series -> one .xlsx: metadata, results, groups, comparisons, hypotheses, latency."""
+    out = out or default_out(series_dir, "_series")
     say = progress or (lambda msg: None)
     tabs = series_tables(series_dir, center_deg, progress)
     runs = list(iter_runs(scan_runs(series_dir)))
     wb = Workbook(write_only=True)
-    meta = [("Серія", os.path.abspath(series_dir)), ("Експортовано", _dt.datetime.now().isoformat(timespec="seconds")),
-            ("Джерело таблиць", tabs["source"]), ("Прогонів у папці", len(runs)),
-            ("Прогонів у results", len(tabs.get("results", []))), ("Опис метрик", "docs/METRICS.md")]
+    meta = [("Series", os.path.abspath(series_dir)), ("Exported", _dt.datetime.now().isoformat(timespec="seconds")),
+            ("Table source", tabs["source"]), ("Runs in the folder", len(runs)),
+            ("Runs in results", len(tabs.get("results", []))), ("Description of the metrics", "docs/METRICS.md")]
     run_rows = [(n.name, ", ".join(f"{k}={n.info.get(k)}" for k in ("scenario", "mode", "horizon_s", "filter",
                                                                    "repeat", "started", "frames")))
                 for n in runs]
-    _write_kv(wb, "Метадані", [("Серія", meta), ("Прогони", run_rows)])
+    _write_kv(wb, "Metadata", [("Series", meta), ("Runs", run_rows)])
     say("results…")
     for name, title in (("results", "results"), ("groups", "groups"), ("comparisons", "comparisons")):
         df = tabs.get(name)
@@ -507,14 +507,14 @@ def export_series(series_dir, out=None, center_deg=DEFAULT_CENTER_DEG, progress=
     if tabs.get("markdown"):
         write_table(wb, "hypotheses.md", pd.DataFrame({"hypotheses.md": tabs["markdown"].splitlines()}))
     if tabs.get("latency"):
-        _write_kv(wb, "Затримка", [("latency_runs.json", flatten(tabs["latency"]))])
-    _write_kv(wb, "Метрики (довідник)", [("METRICS.md", [(k, f"{n}, {u}: {e}") for k, (n, u, e) in METRIC_INFO.items()])])
-    say("Запис файлу…")
+        _write_kv(wb, "Latency", [("latency_runs.json", flatten(tabs["latency"]))])
+    _write_kv(wb, "Metrics (reference)", [("METRICS.md", [(k, f"{n}, {u}: {e}") for k, (n, u, e) in METRIC_INFO.items()])])
+    say("Writing the file…")
     return _save(wb, out)
 
 
 def _metric_formats(columns):
-    """Формати для колонок агрегованих таблиць: e_rms_mean -> за одиницями e_rms."""
+    """Formats for the columns of the aggregated tables: e_rms_mean -> by the units of e_rms."""
     out = {}
     for c in columns:
         base = str(c)
@@ -533,28 +533,28 @@ def _metric_formats(columns):
     return out
 
 
-# ---------------------------------------------------------------- обрані прогони
+# ---------------------------------------------------------------- selected runs
 def export_runs_summary(paths, out, center_deg=DEFAULT_CENTER_DEG, progress=None, datas=None):
-    """Зведена таблиця метрик обраних прогонів (рядок на прогін) + довідник метрик."""
+    """Summary table of metrics of the selected runs (a row per run) + a reference of metrics."""
     say = progress or (lambda msg: None)
     if datas is None:
         datas = []
         for p in paths:
-            say(f"Метрики {os.path.basename(p)}…")
+            say(f"Metrics {os.path.basename(p)}…")
             datas.append(load_run_data(p, center_deg))
     table = summaries_table(datas)
     wb = Workbook(write_only=True)
-    write_table(wb, "Метрики", table, formats=_metric_formats(table.columns))
+    write_table(wb, "Metrics", table, formats=_metric_formats(table.columns))
     params = []
     for d in datas:
         params.append((d.run.run_id, "; ".join(f"{k}: {v}" for k, v in key_params(d.run.config))))
-    _write_kv(wb, "Параметри прогонів", [("config.json", params)])
-    _write_kv(wb, "Метрики (довідник)", [("METRICS.md", [(k, f"{n}, {u}: {e}") for k, (n, u, e) in METRIC_INFO.items()])])
+    _write_kv(wb, "Run parameters", [("config.json", params)])
+    _write_kv(wb, "Metrics (reference)", [("METRICS.md", [(k, f"{n}, {u}: {e}") for k, (n, u, e) in METRIC_INFO.items()])])
     return _save(wb, out)
 
 
 def export_path(path, out=None, center_deg=DEFAULT_CENTER_DEG, progress=None):
-    """Прогін (папка з config.json) або серія (інша папка) -> .xlsx. Для analyze.py export."""
+    """A run (folder with config.json) or a series (another folder) -> .xlsx. For analyze.py export."""
     if os.path.isfile(os.path.join(path, "config.json")):
         return export_run(path, out, center_deg, progress)
     return export_series(path, out, center_deg, progress)

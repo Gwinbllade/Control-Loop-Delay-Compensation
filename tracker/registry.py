@@ -1,22 +1,22 @@
-"""Реєстри змінних компонентів конвеєра: детекторів, предикторів, селекторів цілі.
+"""Registries of the swappable pipeline components: detectors, predictors, target selectors.
 
-Новий підхід додається новим файлом у відповідному пакеті без змін в
-інших модулях:
+A new approach is added as a new file in the corresponding package without changes in
+other modules:
 
-    from ..registry import ...           # реєстр пакета, напр. DETECTORS
-    @DETECTORS.register("yolo_person", title="YOLO: люди", tip="...", sim_ok=False)
+    from ..registry import ...           # package registry, e.g. DETECTORS
+    @DETECTORS.register("yolo_person", title="YOLO: people", tip="...", sim_ok=False)
     class YoloPersonDetector(Detector): ...
 
-Пакет під час імпорту викликає REGISTRY.discover(__name__, __path__), тобто
-імпортує всі свої модулі, і декоратори реєструють класи. Після цього
-компонент з'являється в main.py (--detector, --predictor ...), у GUI і в
+On import the package calls REGISTRY.discover(__name__, __path__), i.e.
+imports all of its modules, and the decorators register the classes. After that
+the component appears in main.py (--detector, --predictor ...), in the GUI and in
 experiments.py.
 
-meta -- довільні описові поля. Загальновживані:
-    title   -- назва для GUI;
-    tip     -- підказка для GUI;
-    sim_ok  -- (детектори) чи має сенс у симуляції; False -- GUI попереджає;
-    mode, filter -- (предиктори) режим наведення і фільтр з ТЗ експериментів.
+meta -- arbitrary descriptive fields. Commonly used:
+    title   -- name for the GUI;
+    tip     -- tooltip for the GUI;
+    sim_ok  -- (detectors) whether it makes sense in the simulation; False -- the GUI warns;
+    mode, filter -- (predictors) aiming mode and filter from the experiment spec.
 """
 
 import importlib
@@ -25,15 +25,15 @@ import pkgutil
 
 class Registry:
     def __init__(self, kind):
-        self.kind = kind  # "детектор", "предиктор", ... -- для повідомлень
+        self.kind = kind  # "detector", "predictor", ... -- for messages
         self._items = {}  # name -> (factory, meta)
-        self.failed = {}  # модуль -> текст помилки імпорту (напр. немає ultralytics)
+        self.failed = {}  # module -> import error text (e.g. no ultralytics)
 
     def register(self, name, **meta):
-        """Декоратор класу (або фабрики). Повторна реєстрація того самого імені -- помилка."""
+        """Class (or factory) decorator. Registering the same name again is an error."""
         def deco(factory):
             if name in self._items and self._items[name][0] is not factory:
-                raise ValueError(f"{self.kind} '{name}' уже зареєстровано")
+                raise ValueError(f"{self.kind} '{name}' is already registered")
             meta.setdefault("title", name)
             meta.setdefault("tip", (factory.__doc__ or "").strip().split("\n")[0])
             self._items[name] = (factory, dict(meta))
@@ -41,16 +41,16 @@ class Registry:
         return deco
 
     def add(self, name, factory, **meta):
-        """Те саме, що register, але без декоратора (для згенерованих комбінацій)."""
+        """The same as register, but without a decorator (for generated combinations)."""
         return self.register(name, **meta)(factory)
 
     def create(self, name, **params):
         if name not in self._items:
-            raise KeyError(f"невідомий {self.kind} '{name}'; є: {', '.join(self.names())}")
+            raise KeyError(f"unknown {self.kind} '{name}'; available: {', '.join(self.names())}")
         return self._items[name][0](**params)
 
     def names(self, **where):
-        """Імена в порядку реєстрації; where -- відбір за meta (напр. mode='pred_ang')."""
+        """Names in registration order; where -- selection by meta (e.g. mode='pred_ang')."""
         return [n for n, (_, m) in self._items.items()
                 if all(m.get(k) == v for k, v in where.items())]
 
@@ -64,10 +64,10 @@ class Registry:
         return name in self._items
 
     def discover(self, package_name, package_path):
-        """Імпортує всі модулі пакета, щоб спрацювали декоратори register.
+        """Imports all modules of the package so that the register decorators fire.
 
-        Модуль, що не імпортується (немає необов'язкової залежності), лише
-        записується у failed -- решта компонентів працює.
+        A module that fails to import (missing optional dependency) is only
+        recorded in failed -- the remaining components work.
         """
         for info in pkgutil.iter_modules(package_path):
             if info.name.startswith("_"):
@@ -75,17 +75,17 @@ class Registry:
             full = f"{package_name}.{info.name}"
             try:
                 importlib.import_module(full)
-            except Exception as exc:  # noqa: BLE001 -- будь-яка помилка плагіна не має валити систему
+            except Exception as exc:  # noqa: BLE001 -- no plugin error should bring the system down
                 self.failed[full] = f"{type(exc).__name__}: {exc}"
-                print(f"Увага: {self.kind} з модуля {full} недоступний -- {self.failed[full]}")
+                print(f"Warning: {self.kind} from module {full} is unavailable -- {self.failed[full]}")
 
 
 def parse_params(items):
-    """['k=v', ...] з командного рядка -> dict; значення -- int/float/bool, якщо схоже."""
+    """['k=v', ...] from the command line -> dict; values -- int/float/bool if they look like it."""
     out = {}
     for item in items or ():
         if "=" not in item:
-            raise ValueError(f"параметр '{item}' має бути у форматі ключ=значення")
+            raise ValueError(f"parameter '{item}' must be in the format key=value")
         key, value = item.split("=", 1)
         out[key.strip()] = _convert(value.strip())
     return out

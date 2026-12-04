@@ -12,9 +12,9 @@ from tracker.selection import SELECTORS
 from tracker.sim import settings as sim_settings
 from tracker.sim.trajectory import MAX_SPEED_VAR
 
-# Режими наведення і фільтри з ТЗ експериментів плюс усе, що зареєстровано в
-# tracker.prediction.PREDICTORS (новий предиктор додає свій режим/фільтр сам).
-# Реалізовані -- ті, для яких є предиктор; пару (--mode, --filter) перевіряє parse_args.
+# Aiming modes and filters from the experiment spec plus everything registered in
+# tracker.prediction.PREDICTORS (a new predictor adds its mode/filter by itself).
+# Implemented -- those that have a predictor; the pair (--mode, --filter) is checked by parse_args.
 IMPLEMENTED_MODES = tuple(implemented_modes())
 IMPLEMENTED_FILTERS = tuple(implemented_filters())
 MODES = tuple(dict.fromkeys(("reactive", "pred_img", "pred_ang") + IMPLEMENTED_MODES))
@@ -25,91 +25,91 @@ def parse_resolution(text):
     try:
         w, h = (int(v) for v in text.lower().split("x"))
     except ValueError:
-        raise argparse.ArgumentTypeError("роздільність у форматі WxH, напр. 640x480")
+        raise argparse.ArgumentTypeError("resolution in the format WxH, e.g. 640x480")
     return w, h
 
 
 def parse_horizon(text):
-    """Число секунд або "auto" (розв'язується в parse_args після --runs-dir)."""
+    """A number of seconds or "auto" (resolved in parse_args after --runs-dir)."""
     if text.strip().lower() == "auto":
         return "auto"
     try:
         return float(text)
     except ValueError:
-        raise argparse.ArgumentTypeError("горизонт -- число секунд або auto")
+        raise argparse.ArgumentTypeError("horizon -- a number of seconds or auto")
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Супровід цілі pan-tilt камерою (реальною або віртуальною)")
+    parser = argparse.ArgumentParser(description="Target tracking with a pan-tilt camera (real or virtual)")
     parser.add_argument("--source", choices=["sim", "camera"], default="sim",
-                        help="Джерело кадрів: віртуальна сцена (за замовч.) або USB-камера. "
-                             "Серво завжди справжні (Arduino)")
-    parser.add_argument("--port", required=True, help="Serial-порт Arduino, напр. COM5")
-    parser.add_argument("--camera", type=int, default=0, help="Індекс USB-камери")
-    parser.add_argument("--camera-delay", type=float, default=None, metavar="С",
-                        help="На скільки кадр знято раніше, ніж отримано, с. За замовч. для реальної камери "
-                             "REAL_CAMERA_DELAY_S (0.16, оцінка з прогонів: analyze.py camdelay), для симуляції "
+                        help="Frame source: virtual scene (default) or USB camera. "
+                             "The servos are always real (Arduino)")
+    parser.add_argument("--port", required=True, help="Arduino serial port, e.g. COM5")
+    parser.add_argument("--camera", type=int, default=0, help="USB camera index")
+    parser.add_argument("--camera-delay", type=float, default=None, metavar="S",
+                        help="How much earlier the frame was taken than received, s. Default for the real camera "
+                             "REAL_CAMERA_DELAY_S (0.16, estimated from runs: analyze.py camdelay), for the simulation "
                              "CAMERA_DELAY_S (0.05)")
     parser.add_argument("--no-search", action="store_true",
-                        help="Не шукати втрачену ціль: камера стоїть, поки ціль не з'явиться "
-                             "(за замовч. після SEARCH_DELAY_S оглядає передню півсферу змійкою, як радар)")
+                        help="Do not search for a lost target: the camera stands still until the target appears "
+                             "(by default after SEARCH_DELAY_S it scans the front hemisphere in a serpentine, like a radar)")
     parser.add_argument("--calibrate", action="store_true",
-                        help="Перед стартом відкалібрувати потенціометри серво (серво по черзі проходять свої межі)")
+                        help="Calibrate the servo potentiometers before the start (the servos go through their limits in turn)")
 
-    sim = parser.add_argument_group("симуляція (--source sim)")
+    sim = parser.add_argument_group("simulation (--source sim)")
     sim.add_argument("--scenario", choices=sim_settings.SCENARIOS, default=None,
-                     help=f"Траєкторія цілі (за замовч. {sim_settings.DEFAULT_SCENARIO}); "
-                          "для реальної камери -- лише мітка в config.json")
+                     help=f"Target trajectory (default {sim_settings.DEFAULT_SCENARIO}); "
+                          "for the real camera -- only a label in config.json")
     sim.add_argument("--sim-res", type=parse_resolution, default=sim_settings.DEFAULT_RES,
-                     help="Роздільність кадру віртуальної камери, WxH (за замовч. 640x480)")
+                     help="Frame resolution of the virtual camera, WxH (default 640x480)")
     sim.add_argument("--sim-hfov", type=float, default=sim_settings.DEFAULT_HFOV_DEG,
-                     help="Горизонтальний кут огляду віртуальної камери, °; вертикальний -- з пропорції кадру")
+                     help="Horizontal field of view of the virtual camera, °; vertical -- from the frame aspect ratio")
     sim.add_argument("--sim-speed", type=float, default=sim_settings.DEFAULT_SPEED_M_S,
-                     help="Середня лінійна швидкість цілі, м/с (C1 не використовує)")
+                     help="Mean linear speed of the target, m/s (C1 does not use it)")
     sim.add_argument("--sim-distance", type=float, default=sim_settings.DEFAULT_DISTANCE_M,
-                     help="Середня відстань від установки до цілі, м")
+                     help="Mean distance from the rig to the target, m")
     sim.add_argument("--sim-height", type=float, default=sim_settings.DEFAULT_HEIGHT_M,
-                     help="Висота центру траєкторії над землею, м")
+                     help="Height of the trajectory center above the ground, m")
     sim.add_argument("--sim-latency", type=float, default=sim_settings.DEFAULT_LATENCY_S,
-                     help="Імітована затримка камери, с")
+                     help="Simulated camera latency, s")
     sim.add_argument("--target-size", type=float, default=sim_settings.DEFAULT_TARGET_SIZE_M,
-                     help="Розмах цілі-дрона, м")
-    sim.add_argument("--sim-speed-var", type=float, default=0.0, metavar="ЧАСТКА",
-                     help=f"Зміна швидкості цілі в процесі руху, 0..{MAX_SPEED_VAR:g}: швидкість гуляє в межах "
-                          "--sim-speed·(1 ± частка) з розгонами і гальмуваннями (за замовч. 0 -- сталий темп; "
-                          "C1 не використовує)")
+                     help="Span of the drone target, m")
+    sim.add_argument("--sim-speed-var", type=float, default=0.0, metavar="FRACTION",
+                     help=f"Change of the target speed during motion, 0..{MAX_SPEED_VAR:g}: the speed varies within "
+                          "--sim-speed·(1 ± fraction) with accelerations and decelerations (default 0 -- constant pace; "
+                          "C1 does not use it)")
 
-    comp = parser.add_argument_group("компоненти конвеєра (реєстри tracker/registry.py)")
+    comp = parser.add_argument_group("pipeline components (registries tracker/registry.py)")
     comp.add_argument("--detector", choices=DETECTORS.names(), default="red_blob",
-                      help="Детектор: " + "; ".join(f"{n} -- {DETECTORS.meta(n)['title']}"
+                      help="Detector: " + "; ".join(f"{n} -- {DETECTORS.meta(n)['title']}"
                                                     for n in DETECTORS.names()))
-    comp.add_argument("--detector-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
-                      help="Параметр конструктора детектора (можна кілька разів)")
+    comp.add_argument("--detector-param", action="append", default=[], metavar="KEY=VALUE",
+                      help="Detector constructor parameter (may be given several times)")
     comp.add_argument("--selector", choices=SELECTORS.names(), default="primary",
-                      help="Вибір цілі серед кількох об'єктів: " + "; ".join(
+                      help="Target choice among several objects: " + "; ".join(
                           f"{n} -- {SELECTORS.meta(n)['title']}" for n in SELECTORS.names()))
-    comp.add_argument("--selector-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
-                      help="Параметр конструктора селектора (можна кілька разів)")
+    comp.add_argument("--selector-param", action="append", default=[], metavar="KEY=VALUE",
+                      help="Selector constructor parameter (may be given several times)")
 
-    exp = parser.add_argument_group("експеримент і логування (docs/METRICS.md)")
-    exp.add_argument("--mode", choices=MODES, default="reactive", help="Режим наведення")
+    exp = parser.add_argument_group("experiment and logging (docs/METRICS.md)")
+    exp.add_argument("--mode", choices=MODES, default="reactive", help="Aiming mode")
     exp.add_argument("--horizon", type=parse_horizon, default=0.0,
-                     help="Горизонт прогнозу, с, або auto -- horizon_recommended_s з "
+                     help="Prediction horizon, s, or auto -- horizon_recommended_s from "
                           "<runs-dir>/_latency/latency.json (analyze.py latency)")
-    exp.add_argument("--filter", choices=FILTERS, default="ema", help="Фільтр оцінки стану")
+    exp.add_argument("--filter", choices=FILTERS, default="ema", help="State estimation filter")
     exp.add_argument("--filter-q", type=float, default=None,
-                     help="Параметр q фільтра (передається предиктору як q=, якщо він його приймає)")
+                     help="Filter parameter q (passed to the predictor as q=, if it accepts it)")
     exp.add_argument("--filter-r", type=float, default=None,
-                     help="Параметр R фільтра (передається предиктору як r=, якщо він його приймає)")
-    exp.add_argument("--predictor-param", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕННЯ",
-                     help="Додатковий параметр конструктора предиктора (можна кілька разів)")
-    exp.add_argument("--repeat", type=int, default=None, help="Номер повтору в серії")
-    exp.add_argument("--run-id", default=None, help="Назва прогону; за замовчуванням дата_сценарій_режим_rN")
-    exp.add_argument("--runs-dir", default="runs", help="Куди писати прогони")
-    exp.add_argument("--no-log", action="store_true", help="Не писати файли прогону")
-    exp.add_argument("--duration", type=float, default=None, help="Зупинитися через стільки секунд")
-    exp.add_argument("--no-display", action="store_true", help="Без вікна відео (серії експериментів)")
-    exp.add_argument("--note", default="", help="Довільна примітка в config.json")
+                     help="Filter parameter R (passed to the predictor as r=, if it accepts it)")
+    exp.add_argument("--predictor-param", action="append", default=[], metavar="KEY=VALUE",
+                     help="Additional predictor constructor parameter (may be given several times)")
+    exp.add_argument("--repeat", type=int, default=None, help="Repeat number in a series")
+    exp.add_argument("--run-id", default=None, help="Run name; default date_scenario_mode_rN")
+    exp.add_argument("--runs-dir", default="runs", help="Where to write the runs")
+    exp.add_argument("--no-log", action="store_true", help="Do not write the run files")
+    exp.add_argument("--duration", type=float, default=None, help="Stop after this many seconds")
+    exp.add_argument("--no-display", action="store_true", help="Without the video window (experiment series)")
+    exp.add_argument("--note", default="", help="Arbitrary note in config.json")
     args = parser.parse_args(argv)
 
     if args.horizon == "auto":
@@ -118,13 +118,13 @@ def parse_args(argv=None):
             args.horizon, path = recommended_horizon(args.runs_dir)
         except (OSError, KeyError, ValueError) as exc:
             parser.error(str(exc).strip("'\""))
-        print(f"Горизонт прогнозу з {path}: {args.horizon:.3f} с")
+        print(f"Prediction horizon from {path}: {args.horizon:.3f} s")
     if args.mode not in IMPLEMENTED_MODES:
-        parser.error(f"режим {args.mode} ще не реалізовано (є: {', '.join(IMPLEMENTED_MODES)})")
+        parser.error(f"mode {args.mode} is not implemented yet (available: {', '.join(IMPLEMENTED_MODES)})")
     args.predictor = predictor_for(args.mode, args.filter)
     if args.predictor is None:
-        parser.error(f"фільтр {args.filter} для режиму {args.mode} ще не реалізовано "
-                     f"(є: {', '.join(implemented_filters(args.mode))})")
+        parser.error(f"filter {args.filter} for mode {args.mode} is not implemented yet "
+                     f"(available: {', '.join(implemented_filters(args.mode))})")
     try:
         args.detector_params = parse_params(args.detector_param)
         args.selector_params = parse_params(args.selector_param)
@@ -135,7 +135,7 @@ def parse_args(argv=None):
         if value is not None:
             args.predictor_params.setdefault(key, value)
     if not 0.0 <= args.sim_speed_var <= MAX_SPEED_VAR:
-        parser.error(f"--sim-speed-var має бути в межах 0..{MAX_SPEED_VAR:g}")
+        parser.error(f"--sim-speed-var must be within 0..{MAX_SPEED_VAR:g}")
     if args.source == "sim" and args.scenario is None:
         args.scenario = sim_settings.DEFAULT_SCENARIO
     return args
@@ -158,9 +158,9 @@ def main(argv=None):
                            horizon_s=args.horizon, camera_delay_s=args.camera_delay,
                            search=not args.no_search)
 
-    # Компоненти конвеєра (камера, детектор, предиктор, драйвер, контролер)
-    # створює build_pipeline -- кожен можна замінити іншою реалізацією
-    # того самого інтерфейсу (напр. YoloDetector замість RedBlobDetector).
+    # The pipeline components (camera, detector, predictor, driver, controller)
+    # are created by build_pipeline -- each can be replaced by another implementation
+    # of the same interface (e.g. YoloDetector instead of RedBlobDetector).
     pipeline = build_pipeline(opts)
     camera, driver = pipeline.camera, pipeline.driver
 
@@ -174,8 +174,8 @@ def main(argv=None):
                              camera_index=args.camera if args.source == "camera" else None,
                              duration_s=args.duration, note=args.note, opts=opts)
             logger = start_run_logging(pipeline, args.runs_dir, cfg, args.run_id)
-            print(f"Прогін: {logger.path}")
-        pipeline.home(details="старт")
+            print(f"Run: {logger.path}")
+        pipeline.home(details="start")
     except BaseException:
         finish_run_logging(pipeline, logger)
         driver.close()
@@ -185,7 +185,7 @@ def main(argv=None):
     def show(state):
         if args.no_display:
             return True
-        # Накладки -- на копії: кадр для детектора не змінюємо.
+        # Overlays -- on a copy: the frame for the detector is not changed.
         frame = draw_overlay(state["frame"], state["detection"], state["target"],
                              state["pan"], state["tilt"], state["measured"], state["detections"],
                              ctx=state["ctx"], searching=state.get("searching", False))
@@ -200,16 +200,16 @@ def main(argv=None):
     finally:
         elapsed = clock.now() - start
         if elapsed > 0:
-            print(f"Оброблено кадрів: {pipeline.frames} за {elapsed:.1f} с "
-                  f"({pipeline.frames / elapsed:.1f} кадр/с).")
-        # Повертаємо камеру додому перед виходом.
-        pipeline.home(wait=False, details="вихід")
+            print(f"Frames processed: {pipeline.frames} in {elapsed:.1f} s "
+                  f"({pipeline.frames / elapsed:.1f} fps).")
+        # Return the camera home before exiting.
+        pipeline.home(wait=False, details="exit")
         finish_run_logging(pipeline, logger)
         driver.close()
         camera.close()
         cv2.destroyAllWindows()
         if logger is not None:
-            print(f"Збережено: {logger.path}. Метрики: python analyze.py run {logger.path}")
+            print(f"Saved: {logger.path}. Metrics: python analyze.py run {logger.path}")
 
 
 if __name__ == "__main__":

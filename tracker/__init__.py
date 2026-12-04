@@ -1,5 +1,5 @@
-"""Система трекінгу об'єкта pan-tilt камерою.
+"""Object tracking system with a pan-tilt camera.
 
-Конвеєр: Camera -> Detector -> Predictor -> PanTiltController -> ServoDriver
-Кожен етап має абстрактний інтерфейс, тому реалізації можна міняти незалежно.
+Pipeline: Camera -> Detector -> Predictor -> PanTiltController -> ServoDriver
+Each stage has an abstract interface, so implementations can be swapped independently.
 """

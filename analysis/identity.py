@@ -1,9 +1,9 @@
-"""Метрики ідентичності цілі: чи камера супроводжує саме основну ціль серед кількох об'єктів.
+"""Target identity metrics: whether the camera follows exactly the main target among several objects.
 
-Опис і формули -- docs/METRICS.md, розділ 5, «Ідентичність цілі», і docs/MEMORY.md.
-Потрібні колонки d<i>_x_px/d<i>_y_px у truth.csv (симуляція з --distractors); без них
-рахуються лише метрики з track_id і подій селектора. run_metrics викликає identity_metrics
-і не падає, якщо даних немає.
+Description and formulas -- docs/METRICS.md, section 5, "Target identity", and docs/MEMORY.md.
+Requires the columns d<i>_x_px/d<i>_y_px in truth.csv (simulation with --distractors); without them
+only the metrics from track_id and selector events are computed. run_metrics calls identity_metrics
+and does not fail if there is no data.
 """
 
 import re
@@ -11,8 +11,8 @@ import re
 import numpy as np
 import pandas as pd
 
-MAX_DISTRACTORS = 9  # скільки колонок d<i>_x_px шукати
-MATCH_TOL_S = 0.004  # допуск зіставлення кадру з рядком truth.csv за часом, с
+MAX_DISTRACTORS = 9  # how many d<i>_x_px columns to look for
+MATCH_TOL_S = 0.004  # tolerance for matching a frame with a truth.csv row by time, s
 
 
 def _distractor_ids(truth):
@@ -25,10 +25,10 @@ def _distractor_ids(truth):
 
 
 def _truth_per_frame(run):
-    """Рядок truth.csv для кожного кадру frames.csv (той самий кадр, що бачив детектор).
+    """truth.csv row for each frame of frames.csv (the same frame the detector saw).
 
-    t_cap = t_display + затримка кадру (SimCamera; analysis.metrics.truth_frame_times).
-    Якщо часу немає -- за порядком рядків (recorder пише truth і frames на кожному кадрі).
+    t_cap = t_display + frame latency (SimCamera; analysis.metrics.truth_frame_times).
+    If there is no time -- by row order (the recorder writes truth and frames on every frame).
     """
     f, tr = run.frames, run.truth
     latency = ((run.config.get("sim") or {}).get("latency_s"))
@@ -45,13 +45,13 @@ def _truth_per_frame(run):
 
 
 def identity_table(run):
-    """По кадрах: хто обраний -- main (основна ціль), d<i> (відволікач) чи невідомо.
+    """Per frame: who is chosen -- main (the main target), d<i> (a distractor) or unknown.
 
-    Колонки: t, frame_idx, detected, track_id, who, clear, d_main_px, d_other_px.
-    who -- найближчий до центру обраної рамки об'єкт серед тих, що видно в кадрі
-    (основна ціль у фазі visible = 0 не видима). clear -- ідентифікація однозначна:
-    найближчий об'єкт не далі R = max(bbox_w, bbox_h, 8 px), а другий -- далі R
-    (інакше рамки злиті / об'єкти поруч). Повертає None, якщо еталону немає.
+    Columns: t, frame_idx, detected, track_id, who, clear, d_main_px, d_other_px.
+    who -- the object nearest to the center of the chosen box among those visible in the frame
+    (the main target in the visible = 0 phase is not visible). clear -- the identification is unambiguous:
+    the nearest object is no farther than R = max(bbox_w, bbox_h, 8 px), and the second one is farther than R
+    (otherwise the boxes are merged / the objects are close). Returns None if there is no ground truth.
     """
     f, tr = run.frames, run.truth
     if len(tr) < 2 or "x_screen_px" not in tr:
@@ -68,7 +68,7 @@ def identity_table(run):
     for i in ids:
         xs.append(tt[f"d{i}_x_px"].to_numpy(float))
         ys.append(tt[f"d{i}_y_px"].to_numpy(float))
-    dist = np.hypot(np.stack(xs, 1) - u[:, None], np.stack(ys, 1) - v[:, None])  # (кадр, об'єкт)
+    dist = np.hypot(np.stack(xs, 1) - u[:, None], np.stack(ys, 1) - v[:, None])  # (frame, object)
     dist = np.where(np.isfinite(dist), dist, np.inf)
     order = np.argsort(dist, axis=1)
     d_min = np.take_along_axis(dist, order[:, :1], 1)[:, 0]
@@ -94,17 +94,17 @@ def _count_changes(values):
 
 
 def identity_metrics(run):
-    """dict метрик ідентичності (ключі docs/METRICS.md); порожній -- даних немає."""
+    """dict of identity metrics (keys in docs/METRICS.md); empty -- no data."""
     s = {}
     f = run.frames
     if len(f) == 0:
         return s
-    # Зміни номера супроводжуваної цілі (0 -- кандидат до захоплення -- не рахується).
+    # Changes of the tracked target number (0 -- a candidate before lock -- is not counted).
     if "track_id" in f and f["track_id"].notna().any():
         tid = pd.to_numeric(f["track_id"], errors="coerce")
         s["track_id_changes"] = _count_changes([x for x in tid[f["detected"].astype(bool)] if x and x > 0])
 
-    # Події селектора з пам'яттю.
+    # Events of the selector with memory.
     ev = run.events
     if len(ev):
         types = ev["type"].astype(str)
@@ -122,7 +122,7 @@ def identity_metrics(run):
     s["n_distractors"] = table.attrs["n_distractors"]
     known = table["who"].notna()
     s["wrong_target_ratio"] = float((table.loc[known, "who"] != "main").mean()) if known.any() else None
-    # Перемикання за еталоном: зміни ідентичності між послідовними однозначними кадрами.
+    # Switches by ground truth: identity changes between consecutive unambiguous frames.
     s["id_switches"] = _count_changes(list(table.loc[table["clear"], "who"]))
     s["main_selected_ratio"] = float((table["who"] == "main").sum() / len(table)) if len(table) else None
     return s

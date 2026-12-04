@@ -1,25 +1,25 @@
-"""Експоненційне згладжування положення (EMA), без оцінки швидкості."""
+"""Exponential smoothing of the position (EMA), without a velocity estimate."""
 
 from ... import config
 from .base import FILTERS, StateFilter
 
 
-@FILTERS.register("ema", order=0, title="EMA (без швидкості)",
-                  tip="Експоненційне згладжування положення; швидкості не оцінює, "
-                      "тому прогноз дорівнює поточній оцінці.")
+@FILTERS.register("ema", order=0, title="EMA (no velocity)",
+                  tip="Exponential smoothing of the position; does not estimate velocity, "
+                      "so the prediction equals the current estimate.")
 class EmaFilter(StateFilter):
-    """x_k = x_{k−1} + α·(z_k − x_{k−1}); прогноз на будь-який момент -- x_k.
+    """x_k = x_{k−1} + α·(z_k − x_{k−1}); the prediction for any moment is x_k.
 
-    α -- частка нового вимірювання на кожному кадрі (α = 1 -- без
-    згладжування). Як і в EmaPredictor (reactive), α не залежить від dt:
-    так режим pred_ang з EMA відрізняється від базової лінії лише простором,
-    у якому згладжується положення.
+    α -- the share of the new measurement on each frame (α = 1 -- no
+    smoothing). As in EmaPredictor (reactive), α does not depend on dt:
+    this way the pred_ang mode with EMA differs from the baseline only in the space
+    in which the position is smoothed.
     """
 
     def __init__(self, alpha=config.PRED_EMA_ALPHA):
         super().__init__()
         if not 0 < alpha <= 1:
-            raise ValueError("alpha має бути в (0, 1]")
+            raise ValueError("alpha must be in (0, 1]")
         self.alpha = alpha
         self._x = None
 
@@ -28,7 +28,7 @@ class EmaFilter(StateFilter):
             self._x = [float(z[0]), float(z[1])]
         else:
             for i in (0, 1):
-                if z[i] is not None:  # None -- по осі вимірювання немає
+                if z[i] is not None:  # None -- no measurement along this axis
                     self._x[i] += self.alpha * (z[i] - self._x[i])
         self.t = t
 

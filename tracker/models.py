@@ -1,4 +1,4 @@
-"""Структури даних, якими обмінюються компоненти системи."""
+"""Data structures exchanged by the system components."""
 
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Tuple
@@ -6,18 +6,18 @@ from typing import Callable, Optional, Tuple
 
 @dataclass(frozen=True)
 class Detection:
-    """Один знайдений об'єкт на кадрі (вихід детектора)."""
+    """One found object on a frame (detector output)."""
 
-    x: int  # bounding box у пікселях
+    x: int  # bounding box in pixels
     y: int
     w: int
     h: int
-    timestamp: float  # час захоплення кадру, с (clock.now())
+    timestamp: float  # frame capture time, s (clock.now())
     confidence: float = 1.0
-    label: Optional[str] = None  # клас об'єкта (для YOLO)
-    track_id: Optional[int] = None  # номер супроводжуваного об'єкта (виставляє селектор цілі)
-    # Слабка детекція: conf_low ≤ confidence < поріг детектора (config.DET_CONF_LOW). Селектор
-    # бере її лише як продовження наявної цілі (tracker/selection/base.py, _filter_weak).
+    label: Optional[str] = None  # object class (for YOLO)
+    track_id: Optional[int] = None  # number of the tracked object (set by the target selector)
+    # Weak detection: conf_low ≤ confidence < detector threshold (config.DET_CONF_LOW). The selector
+    # takes it only as a continuation of an existing target (tracker/selection/base.py, _filter_weak).
     weak: bool = False
 
     @property
@@ -31,15 +31,15 @@ class Detection:
 
 @dataclass(frozen=True)
 class Target:
-    """Оцінка положення цілі (вихід предиктора, вхід контролера).
+    """Target position estimate (predictor output, controller input).
 
-    x, y -- точка в пікселях кадру, куди має дивитися камера
-    (для прогнозуючого предиктора -- вже зміщена на час затримки).
-    vx, vy -- оцінка швидкості в пікселях/с, якщо предиктор її рахує.
-    omega_p, omega_t -- кутова швидкість цілі, °/с у шкалі серво, для прямого
-             зв'язку (feedforward) у регуляторі; None -- прямого зв'язку немає.
-    ff_gain -- коефіцієнт прямого зв'язку, який просить предиктор; None --
-             config.FF_GAIN (за замовчуванням 0, тобто вимкнено).
+    x, y -- point in frame pixels where the camera should look
+    (for a predicting predictor -- already shifted by the latency).
+    vx, vy -- velocity estimate in pixels/s, if the predictor computes it.
+    omega_p, omega_t -- angular velocity of the target, °/s on the servo scale, for
+             feedforward in the controller; None -- no feedforward.
+    ff_gain -- feedforward gain requested by the predictor; None --
+             config.FF_GAIN (0 by default, i.e. disabled).
     """
 
     x: float
@@ -54,22 +54,22 @@ class Target:
 
 @dataclass(frozen=True)
 class FrameContext:
-    """Що відомо про кадр, крім самого зображення (рахує TrackingPipeline).
+    """What is known about a frame besides the image itself (computed by TrackingPipeline).
 
-    theta -- виміряні потенціометрами кути серво (pan, tilt), ° на момент
-             зйомки кадру: driver.angles_at(t_cap - CAMERA_DELAY_S); None --
-             зворотного зв'язку немає. Дає абсолютний кут цілі
-             phi = theta + (alpha, beta) (tracker.geometry), не залежний від
-             повороту самої камери.
-    cmd   -- задані регулятором кути (pan, tilt) на момент перед цим кадром.
-    frame_size -- (ширина, висота) кадру, px.
-    horizon_s  -- горизонт прогнозу, с (--horizon).
-    theta_at   -- driver.angles_at: виміряні кути на довільний момент (історія
-                  ~FEEDBACK_HISTORY_S) або None; потрібна предикторам, що самі
-                  уточнюють момент зйомки (tracker/prediction/taimm).
-    luma       -- середня яскравість кадру 0–255 (tracker.lighting.frame_luma) або None.
-    light_t    -- момент останньої різкої зміни освітлення (LightMonitor) або None.
-    light_changed -- на цьому кадрі почалася нова зміна освітлення (подія light_change).
+    theta -- servo angles (pan, tilt) measured by the potentiometers, ° at the moment
+             of capture: driver.angles_at(t_cap - CAMERA_DELAY_S); None --
+             no feedback. Gives the absolute target angle
+             phi = theta + (alpha, beta) (tracker.geometry), independent of
+             the rotation of the camera itself.
+    cmd   -- angles (pan, tilt) commanded by the controller at the moment before this frame.
+    frame_size -- (width, height) of the frame, px.
+    horizon_s  -- prediction horizon, s (--horizon).
+    theta_at   -- driver.angles_at: measured angles at an arbitrary moment (history
+                  ~FEEDBACK_HISTORY_S) or None; needed by predictors that refine
+                  the capture moment themselves (tracker/prediction/taimm).
+    luma       -- mean frame brightness 0–255 (tracker.lighting.frame_luma) or None.
+    light_t    -- moment of the last abrupt lighting change (LightMonitor) or None.
+    light_changed -- a new lighting change started on this frame (light_change event).
     """
 
     t_cap: float
@@ -84,7 +84,7 @@ class FrameContext:
     light_changed: bool = False
 
     def light_recent(self, t=None, window=None):
-        """Чи була різка зміна освітлення за останні window секунд (за замовч. LIGHT_HOLD_S)."""
+        """Whether there was an abrupt lighting change in the last window seconds (default LIGHT_HOLD_S)."""
         if self.light_t is None:
             return False
         from . import config
@@ -93,5 +93,5 @@ class FrameContext:
 
     @property
     def angles(self):
-        """Найкраща відома орієнтація камери: виміряна, інакше задана."""
+        """Best known camera orientation: measured, otherwise commanded."""
         return self.theta if self.theta is not None else self.cmd

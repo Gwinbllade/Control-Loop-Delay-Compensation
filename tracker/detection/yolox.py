@@ -1,10 +1,10 @@
-"""Детектор людей YOLOX (Megvii, Apache-2.0) через cv2.dnn -- без torch і без AGPL.
+"""YOLOX person detector (Megvii, Apache-2.0) via cv2.dnn -- no torch and no AGPL.
 
-Готові ONNX-ваги COCO публікує сам Megvii (реліз 0.1.1rc0): yolox_nano.onnx
-(вхід 416), yolox_tiny.onnx (416), yolox_s.onnx (640) -- python tools/get_models.py yolox_tiny.
-Модель експортовано без decode_in_inference, тому сітку декодує decode_yolox.
-Підготовка кадру як у Megvii demo: letterbox з рамкою праворуч/знизу (114),
-BGR, 0..255 без нормування.
+Ready COCO ONNX weights are published by Megvii itself (release 0.1.1rc0): yolox_nano.onnx
+(input 416), yolox_tiny.onnx (416), yolox_s.onnx (640) -- python tools/get_models.py yolox_tiny.
+The model is exported without decode_in_inference, so the grid is decoded by decode_yolox.
+Frame preparation as in the Megvii demo: letterbox with padding on the right/bottom (114),
+BGR, 0..255 without normalization.
 """
 
 from pathlib import Path
@@ -19,17 +19,17 @@ DEFAULT_MODEL = "yolox_tiny.onnx"
 
 
 @DETECTORS.register(
-    "yolox_person", title="YOLOX: люди (Apache-2.0)",
-    tip="Люди (клас person COCO) на готовій моделі Megvii YOLOX через cv2.dnn, без torch. "
-        "Ліцензія Apache-2.0 (на відміну від AGPL-3.0 у Ultralytics). Моделі: yolox_nano / "
-        "yolox_tiny (за замовч.) / yolox_s -- python tools/get_models.py. Лише для реальної камери.",
+    "yolox_person", title="YOLOX: people (Apache-2.0)",
+    tip="People (COCO class person) with the ready Megvii YOLOX model via cv2.dnn, no torch. "
+        "Apache-2.0 license (unlike AGPL-3.0 of Ultralytics). Models: yolox_nano / "
+        "yolox_tiny (default) / yolox_s -- python tools/get_models.py. Real camera only.",
     sim_ok=False)
 class YoloxPersonDetector(NNDetector):
-    """YOLOX у форматі ONNX (cv2.dnn), лише люди за замовчуванням.
+    """YOLOX in ONNX format (cv2.dnn), people only by default.
 
-    Параметри: model (yolox_tiny.onnx), conf (0.4), iou (0.5), imgsz (None -- 416 для
-    nano/tiny, 640 для решти), classes ((0,) -- person), device ("auto"; у pip-збірці
-    OpenCV лише CPU), max_det, aim, upper_frac, warmup, conf_low (слабкі рамки), normalize.
+    Parameters: model (yolox_tiny.onnx), conf (0.4), iou (0.5), imgsz (None -- 416 for
+    nano/tiny, 640 for the rest), classes ((0,) -- person), device ("auto"; the pip build
+    of OpenCV is CPU only), max_det, aim, upper_frac, warmup, conf_low (weak boxes), normalize.
     """
 
     def __init__(self, model=DEFAULT_MODEL, conf=0.4, iou=0.5, imgsz=None, classes=(0,),
@@ -56,4 +56,4 @@ class YoloxPersonDetector(NNDetector):
         return unletterbox(xyxy, scale, pad, frame.shape[1], frame.shape[0]), score, cls
 
     def describe(self):
-        return f"{type(self).__name__}: {Path(self.model_path).name}, бекенд {self.backend}"
+        return f"{type(self).__name__}: {Path(self.model_path).name}, backend {self.backend}"

@@ -1,24 +1,24 @@
-"""Детектор зависання серво: команда змінюється або далеко, а виміряний кут стоїть.
+"""Servo stall detector: the command changes or is far away, while the measured angle stands still.
 
-Що трапилось (серія runs/test_20261202-160258, прогони 118–120). На старті прогону, коли
-камера поверталась додому на tilt 180°, вал tilt зупинився на ~160° і простояв так ~85 с:
-АЦП потенціометра ~155 відліків при командах від 15° до 180°, потім стрибок на 48° за 10 мс.
-Регулятор і предиктор цього не знали: ціль «тікала» в кадрі, і команда tilt дійшла до межі 15°.
-Захист від хибного зворотного зв'язку (PanTiltController._check_feedback) лише вимкнув би
-зворотний зв'язок -- прогін записувався далі, і в метриках TA-IMM-FF з'явилось 17–40° похибки.
+What happened (series runs/test_20261202-160258, runs 118–120). At the start of a run, when
+the camera was returning home to tilt 180°, the tilt shaft stopped at ~160° and stayed there for ~85 s:
+the potentiometer ADC was ~155 counts with commands from 15° to 180°, then a jump to 48° within 10 ms.
+The controller and the predictor did not know this: the target "ran away" in the frame, and the tilt command reached the 15° limit.
+The protection against faulty feedback (PanTiltController._check_feedback) would only have disabled
+the feedback -- the run kept recording, and 17–40° errors appeared in the TA-IMM-FF metrics.
 
-Критерій (на кожну вісь, кожен рядок A, тобто 100 Гц): |команда − виміряний кут| > gap_deg
-безперервно довше window_s, і вал за це вікно майже не рухався: розмах p10–p90 виміряного кута
-≤ motion_deg. Розмах -- за перцентилями, бо поодинокі глітчі потенціометра (1–5 відліків,
-glitch.py) проходять навіть крізь коридор фільтра, коли команда далеко від вала. Звичайне
-запізнення приводу (вал відстає, але їде) розмах дає великий -- це не зависання.
-Кінець зависання -- похибка знову ≤ gap_deg або вал рушив (розмах > motion_deg).
+Criterion (per axis, every A line, i.e. 100 Hz): |command − measured angle| > gap_deg
+continuously for longer than window_s, and the shaft barely moved during this window: the p10–p90 range of the measured angle
+≤ motion_deg. The range is by percentiles because single potentiometer glitches (1–5 counts,
+glitch.py) pass even through the filter corridor when the command is far from the shaft. The usual
+actuator lag (the shaft lags but moves) gives a large range -- this is not a stall.
+End of a stall -- the error is again ≤ gap_deg or the shaft started moving (range > motion_deg).
 
-Порогами 8° / 0.5 с / 2° у серії test_20261202-160258 (264 прогони) спрацьовує лише на 118–120.
-Команда -- поле cmd з рядка A (кут, на який скетч зараз виставив серво, з плавним рухом скетча),
-тож повільне паркування P (50 °/с) розбіжності не дає.
-Онлайн -- SerialServoDriver (події servo_stall / servo_stall_end, лічильник stall_count);
-офлайн -- analysis/validity.py проганяє той самий клас по servo.csv.
+With thresholds 8° / 0.5 s / 2° in series test_20261202-160258 (264 runs) it triggers only on 118–120.
+The command is the cmd field of the A line (the angle the sketch has currently set the servo to, with the sketch's smooth motion),
+so slow parking P (50 °/s) gives no discrepancy.
+Online -- SerialServoDriver (servo_stall / servo_stall_end events, stall_count counter);
+offline -- analysis/validity.py runs the same class over servo.csv.
 """
 
 import math
@@ -28,7 +28,7 @@ from .. import config
 
 
 class StallDetector:
-    """Зависання однієї осі. update() повертає "start", "end" або None."""
+    """Stall of one axis. update() returns "start", "end" or None."""
 
     def __init__(self, axis="", gap_deg=None, window_s=None, motion_deg=None):
         self.axis = axis
@@ -36,12 +36,12 @@ class StallDetector:
         self.window = config.STALL_WINDOW_S if window_s is None else float(window_s)
         self.motion = config.STALL_MOTION_DEG if motion_deg is None else float(motion_deg)
         self.stalled = False
-        self.t_start = None  # початок зависання (момент, з якого розбіжність тримається)
-        self.total_s = 0.0  # сумарна тривалість завершених зависань, с
+        self.t_start = None  # start of the stall (the moment from which the discrepancy persists)
+        self.total_s = 0.0  # total duration of completed stalls, s
         self.n_stalls = 0
-        self.last = None  # (t_start, t_end, cmd, meas) останнього завершеного
-        self._samples = deque()  # (t, виміряний кут) поки розбіжність > gap
-        self._t_gap = None  # з якого моменту розбіжність > gap безперервно
+        self.last = None  # (t_start, t_end, cmd, meas) of the last completed one
+        self._samples = deque()  # (t, measured angle) while the discrepancy > gap
+        self._t_gap = None  # since when the discrepancy > gap continuously
         self._cmd = self._meas = None
 
     def reset(self):
@@ -50,7 +50,7 @@ class StallDetector:
         self._samples.clear()
 
     def duration(self, t):
-        """Сумарна тривалість зависань до моменту t, разом з поточним, с."""
+        """Total duration of stalls up to moment t, including the current one, s."""
         return self.total_s + (t - self.t_start if self.stalled and self.t_start is not None else 0.0)
 
     def _spread(self):
@@ -88,7 +88,7 @@ class StallDetector:
         moving = self._spread() > self.motion
         if self.stalled:
             if moving:
-                # Вал рушив: зависання скінчилося, далі -- звичайне запізнення.
+                # The shaft started moving: the stall is over, what follows is the usual lag.
                 self._t_gap = t
                 return self._finish(t)
             return None

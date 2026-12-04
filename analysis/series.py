@@ -1,10 +1,10 @@
-"""Зведення серії тесту (GUI «🧪 Тест…», tools/run_series.py): summary.csv, справність, повтори.
+"""Summary of a test series (GUI "🧪 Test…", tools/run_series.py): summary.csv, validity, repeats.
 
-Без Qt: користуються gui_testmode.SeriesWorker, tools/run_series.py і analyze.py summary.
-Рядок summary.csv = параметри прогону з плану (TestPlan.runs) + метрики SUMMARY_METRICS
-(analysis.metrics.run_metrics) + справність VALIDITY_COLUMNS (analysis/validity.py).
-Зіпсовані прогони (valid = False) у зведенні лишаються, але середні за групами їх не беруть
-(group_means, вікно результатів).
+Without Qt: used by gui_testmode.SeriesWorker, tools/run_series.py and analyze.py summary.
+A summary.csv row = run parameters from the plan (TestPlan.runs) + metrics SUMMARY_METRICS
+(analysis.metrics.run_metrics) + validity VALIDITY_COLUMNS (analysis/validity.py).
+Invalid runs (valid = False) stay in the summary, but the group means do not include them
+(group_means, results window).
 """
 
 import json
@@ -19,34 +19,34 @@ from .io import load_run
 from .metrics import run_metrics
 from .validity import run_validity
 
-# Колонки зведення: ключ run_metrics -> (підпис, формат, «більше -- краще»). У вікні результатів
-# показуються лише колонки з даними (напр. ω_max -- лише C1, перерегулювання -- лише за зупинок цілі).
+# Summary columns: run_metrics key -> (label, format, "higher is better"). The results window
+# shows only columns with data (e.g. ω_max -- only C1, overshoot -- only with target stops).
 SUMMARY_METRICS = [
-    ("e_mean_abs", "Похибка, °", "{:.2f}", False),
+    ("e_mean_abs", "Error, °", "{:.2f}", False),
     ("e_p95", "p95, °", "{:.2f}", False),
-    ("fov_ratio", "Ціль у кадрі", "{:.0%}", True),
-    ("center_ratio", "У центрі", "{:.0%}", True),
-    ("n_losses", "Втрат", "{:.1f}", False),
-    ("detect_ratio", "Детекція", "{:.0%}", True),
-    ("e_rms", "СКЗ похибки, °", "{:.2f}", False),
-    ("pred_err_rms", "Похибка прогнозу, °", "{:.2f}", False),
-    ("omega_max", "ω_max, °/с", "{:.0f}", True),
-    ("omega_max_lf", "ω_max (≤5 % без цілі), °/с", "{:.0f}", True),
-    ("lost_frac_fast", "Без цілі на 80–90 °/с", "{:.0%}", False),
-    ("overshoot_deg", "Перерегулювання, °", "{:.2f}", False),
-    ("settle_s", "Встановлення ±1°, с", "{:.2f}", False),
-    ("t_reacq_mean", "Тривалість втрати, с", "{:.2f}", False),
-    ("t_reappear_detect_mean", "Виявлення після появи, с", "{:.2f}", False),
+    ("fov_ratio", "Target in frame", "{:.0%}", True),
+    ("center_ratio", "In center", "{:.0%}", True),
+    ("n_losses", "Losses", "{:.1f}", False),
+    ("detect_ratio", "Detection", "{:.0%}", True),
+    ("e_rms", "RMS error, °", "{:.2f}", False),
+    ("pred_err_rms", "Prediction error, °", "{:.2f}", False),
+    ("omega_max", "ω_max, °/s", "{:.0f}", True),
+    ("omega_max_lf", "ω_max (≤5 % without target), °/s", "{:.0f}", True),
+    ("lost_frac_fast", "Without target at 80–90 °/s", "{:.0%}", False),
+    ("overshoot_deg", "Overshoot, °", "{:.2f}", False),
+    ("settle_s", "Settling ±1°, s", "{:.2f}", False),
+    ("t_reacq_mean", "Loss duration, s", "{:.2f}", False),
+    ("t_reappear_detect_mean", "Detection after reappearance, s", "{:.2f}", False),
 ]
-# Справність прогону: не метрики якості, а ознака, чи брати прогін у порівняння.
+# Run validity: not quality metrics, but a flag whether to include the run in the comparison.
 VALIDITY_COLUMNS = ["valid", "invalid_reason", "stall_s", "frame_loss_ratio", "max_frame_gap_s", "cpu_load"]
 
 
 def summary_row(path, r):
-    """Рядок summary.csv: параметри прогону r (dict з плану) + метрики + справність.
+    """summary.csv row: run parameters r (dict from the plan) + metrics + validity.
 
-    Ключ r["_invalid_reason"] (серія зупинила прогін через зависання серво) робить прогін
-    зіпсованим, навіть якщо офлайн-перевірка цього не бачить (короткий прогін).
+    The key r["_invalid_reason"] (the series stopped the run due to a servo stall) makes the run
+    invalid even if the offline check does not see it (a short run).
     """
     res = run_metrics(load_run(path))
     s = res[0] if isinstance(res, tuple) else res
@@ -59,21 +59,21 @@ def summary_row(path, r):
 
 
 def summarize_series(series_dir, done_runs):
-    """Метрики кожного прогону [(шлях, параметри)] -> summary.csv у папці серії; повертає DataFrame."""
+    """Metrics of each run [(path, parameters)] -> summary.csv in the series folder; returns a DataFrame."""
     df = pd.DataFrame([summary_row(path, r) for path, r in done_runs])
     df.to_csv(os.path.join(series_dir, "summary.csv"), index=False, encoding="utf-8-sig")
     return df
 
 
 def check_run(path):
-    """Справність щойно записаного прогону (для повтору в серії): dict run_validity."""
+    """Validity of a just recorded run (for a repeat in the series): run_validity dict."""
     return run_validity(load_run(path))
 
 
 def retire_invalid(path, attempt):
-    """Перейменовує зіпсовану спробу на <назва>__invalid<k>; повертає новий шлях.
+    """Renames an invalid attempt to <name>__invalid<k>; returns the new path.
 
-    Папка лишається (переглядач її бачить як прогін), але в зведення серії не йде.
+    The folder remains (the viewer sees it as a run), but it does not go into the series summary.
     """
     new = f"{path}__invalid{attempt}"
     k = attempt
@@ -85,12 +85,12 @@ def retire_invalid(path, attempt):
 
 
 class StallGuard:
-    """Обгортка on_frame для pipeline.run: кінець прогону, щойно серво зависло (SERIES_STOP_ON_STALL).
+    """on_frame wrapper for pipeline.run: ends the run as soon as a servo stalls (SERIES_STOP_ON_STALL).
 
-    Драйвер рахує зависання з відкриття порту (stall_count) і знає, чи висить вісь зараз (stalled):
-    зависання могло початися ще між прогонами, під час повернення додому, як 02.12.2026.
-    tripped -- прогін зупинено через зависання (тоді він зіпсований незалежно від офлайн-перевірки:
-    за короткий прогін вікна StallDetector може не набратися).
+    The driver counts stalls since the port was opened (stall_count) and knows whether an axis is stuck now (stalled):
+    a stall may have started already between runs, during the return home, as on 02.12.2026.
+    tripped -- the run was stopped due to a stall (then it is invalid regardless of the offline check:
+    a short run may not accumulate a StallDetector window).
     """
 
     def __init__(self, driver, on_frame=None):
@@ -111,25 +111,25 @@ class StallGuard:
 
 
 def run_verdict(path, guard=None):
-    """Справність записаного прогону з урахуванням дострокової зупинки через зависання."""
+    """Validity of a recorded run taking into account an early stop due to a stall."""
     v = check_run(path)
     if guard is not None and guard.tripped:
         v.update(valid=False, invalid_reason="; ".join(
-            ["серво зависло, прогін зупинено"] + [r for r in v["invalid_reason"].split("; ")
+            ["servo stalled, run stopped"] + [r for r in v["invalid_reason"].split("; ")
                                                   if r and not r.startswith("stall")]))
     return v
 
 
 def wait_servo_ready(driver, home, timeout=None, stop=None):
-    """Паркує серво додому і чекає, поки обидві осі доїдуть і не висять; True -- готово.
+    """Parks the servos at home and waits until both axes arrive and are not stuck; True -- ready.
 
-    Між повторами зіпсованого прогону: дає серво охолонути/звільнитися і не починає новий
-    прогін, поки вал не відповідає командам (інакше повтор зіпсувався б так само).
+    Between repeats of an invalid run: lets the servo cool down/free itself and does not start a new
+    run until the shaft follows the commands (otherwise the repeat would be spoiled in the same way).
     """
     timeout = config.SERIES_RETRY_PAUSE_S if timeout is None else timeout
     try:
         driver.park(*home)
-    except Exception:  # noqa: BLE001 -- драйвер міг закритися; тоді й чекати нічого
+    except Exception:  # noqa: BLE001 -- the driver may have been closed; then there is nothing to wait for
         return False
     t_end = clock.now() + timeout
     while clock.now() < t_end:
@@ -143,16 +143,16 @@ def wait_servo_ready(driver, home, timeout=None, stop=None):
     return False
 
 
-# ------------------------------------------------------------------ відновлення перерваної серії
-PROGRESS_FILE = "progress.jsonl"  # журнал прийнятих прогонів серії (рядок на прогін)
-COMPLETE_TOL_S = 1.0  # прогін завершений, якщо кадри охоплюють тривалість плану без цієї частки, с
+# ------------------------------------------------------------------ resuming an interrupted series
+PROGRESS_FILE = "progress.jsonl"  # log of accepted runs of the series (a line per run)
+COMPLETE_TOL_S = 1.0  # a run is complete if the frames cover the planned duration minus this amount, s
 
 
 def record_progress(series_dir, path, r, index=None):
-    """Дописати прийнятий прогін у журнал серії (одразу після рішення серії, до наступного прогону).
+    """Append an accepted run to the series log (right after the series decision, before the next run).
 
-    Журнал -- точний список того, що вже зроблено: summary.csv пишеться лише в кінці серії, і після
-    збою живлення або аварійного виходу його немає.
+    The log is the exact list of what has been done: summary.csv is written only at the end of the series, and after
+    a power failure or a crash it does not exist.
     """
     rec = {"run": os.path.basename(path), "index": index, "attempt": r.get("attempt"),
            "invalid_reason": r.get("_invalid_reason") or "", "t": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -161,7 +161,7 @@ def record_progress(series_dir, path, r, index=None):
 
 
 def record_resume(series_dir, state):
-    """Запис у журнал серії про відновлення: скільки було зроблено, скільки лишилось, що відкладено."""
+    """A record in the series log about resuming: how much was done, how much remains, what was set aside."""
     rec = {"event": "resume", "t": time.strftime("%Y-%m-%d %H:%M:%S"), "done": len(state["done"]),
            "todo": len(state["todo"]), "aside": [new for _, new in state["aside"]]}
     with open(os.path.join(series_dir, PROGRESS_FILE), "a", encoding="utf-8") as fh:
@@ -169,21 +169,21 @@ def record_resume(series_dir, state):
 
 
 def _accepted_runs(series_dir):
-    """Прийняті прогони серії: {назва: {"attempt", "invalid_reason"}} з журналу і summary.csv.
+    """Accepted runs of the series: {name: {"attempt", "invalid_reason"}} from the log and summary.csv.
 
-    summary.csv -- для серій, записаних до журналу (02.12–03.12.2026), і для частини серії до
-    першого відновлення. Журнал має перевагу.
+    summary.csv -- for series recorded before the log (02.12–03.12.2026), and for the part of a series before
+    the first resume. The log takes precedence.
     """
     out = {}
     summary = os.path.join(series_dir, "summary.csv")
     if os.path.isfile(summary):
         try:
             df = pd.read_csv(summary)
-        except Exception:  # noqa: BLE001 -- пошкоджене зведення: покладаємося на журнал і перевірку папок
+        except Exception:  # noqa: BLE001 -- a damaged summary: rely on the log and the folder check
             df = pd.DataFrame()
         for _, row in df.iterrows():
             valid = str(row.get("valid", True)).strip().lower() not in ("false", "0", "0.0")
-            reason = "" if valid else str(row.get("invalid_reason") or "зіпсований")
+            reason = "" if valid else str(row.get("invalid_reason") or "invalid")
             attempt = row.get("attempt")
             out[str(row["run"])] = {"attempt": None if pd.isna(attempt) else int(attempt), "invalid_reason": reason}
     journal = os.path.join(series_dir, PROGRESS_FILE)
@@ -193,25 +193,25 @@ def _accepted_runs(series_dir):
                 try:
                     rec = json.loads(line)
                 except ValueError:
-                    continue  # обірваний останній рядок (збій під час запису)
+                    continue  # a truncated last line (failure during writing)
                 if "run" not in rec:
-                    continue  # запис про відновлення серії (record_resume)
+                    continue  # a record about resuming the series (record_resume)
                 out[rec["run"]] = {"attempt": rec.get("attempt"), "invalid_reason": rec.get("invalid_reason") or ""}
     return out
 
 
 def run_complete(path, duration_s):
-    """Чи прогін записано до кінця: є runtime.json і кадри охоплюють тривалість плану.
+    """Whether the run was recorded to the end: runtime.json is present and the frames cover the planned duration.
 
-    Прогін, перерваний «Стоп», аварією чи збоєм живлення, коротший (або без runtime.json).
-    Прогін, зупинений серією через зависання серво, теж короткий -- але такі серія одразу
-    перейменовує на __invalid<k> або записує в журнал.
+    A run interrupted by "Stop", a crash or a power failure is shorter (or without runtime.json).
+    A run stopped by the series due to a servo stall is also short -- but the series immediately
+    renames such runs to __invalid<k> or writes them into the log.
     """
     if not os.path.isfile(os.path.join(path, "runtime.json")):
         return False
     try:
         t = pd.read_csv(os.path.join(path, "frames.csv"), usecols=["t_cap"])["t_cap"].dropna()
-    except Exception:  # noqa: BLE001 -- немає або пошкоджений frames.csv
+    except Exception:  # noqa: BLE001 -- frames.csv missing or damaged
         return False
     return len(t) > 1 and float(t.iloc[-1] - t.iloc[0]) >= float(duration_s) - COMPLETE_TOL_S
 
@@ -230,17 +230,17 @@ def _set_aside(path, suffix):
 
 
 def resume_state(series_dir, planned, apply=True):
-    """Що вже зроблено в перерваній серії і що лишилось.
+    """What has already been done in an interrupted series and what remains.
 
-    planned -- [(номер, параметри r, назва папки)] у порядку плану (TestPlan/PresetPlan.runs()).
-    Повертає dict:
-      done  -- [(шлях, r з attempt і, для зіпсованих, _invalid_reason)] прийнятих прогонів;
-      todo  -- [(номер, r, перша спроба)] прогонів, які треба виконати (спроба = зіпсовані спроби + 1);
-      aside -- [(папка, нова назва)] недописаних прогонів, які відкладено як <назва>__aborted<k>
-               (apply=False -- лише план дій, нічого не перейменовується).
-    Прийнятий прогін -- з журналу progress.jsonl або summary.csv; папка без запису, але дописана
-    до кінця (збій між прогоном і записом у журнал), перевіряється як у серії (run_verdict): справна
-    або вичерпала повтори -- прийнята, зіпсована -- __invalid<k> і повтор.
+    planned -- [(number, parameters r, folder name)] in plan order (TestPlan/PresetPlan.runs()).
+    Returns a dict:
+      done  -- [(path, r with attempt and, for invalid ones, _invalid_reason)] of accepted runs;
+      todo  -- [(number, r, first attempt)] of runs that must be performed (attempt = invalid attempts + 1);
+      aside -- [(folder, new name)] of unfinished runs set aside as <name>__aborted<k>
+               (apply=False -- only a plan of actions, nothing is renamed).
+    An accepted run -- from the progress.jsonl log or summary.csv; a folder without a record, but recorded
+    to the end (a failure between the run and the log entry), is checked as in the series (run_verdict): valid
+    or out of repeats -- accepted, invalid -- __invalid<k> and a repeat.
     """
     accepted = _accepted_runs(series_dir)
     done, todo, aside = [], [], []
@@ -272,7 +272,7 @@ def resume_state(series_dir, planned, apply=True):
 
 
 def valid_only(df):
-    """Лише справні прогони (без колонки valid -- усі: серії до 02.12.2026)."""
+    """Only valid runs (without the valid column -- all: series before 02.12.2026)."""
     if "valid" not in df:
         return df
     ok = df["valid"].map(lambda v: str(v).strip().lower() not in ("false", "0", "0.0"))

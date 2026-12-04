@@ -1,7 +1,7 @@
-"""Довідник метрик і колонок, пошук прогонів, кешовані метрики (для viewer.py і export.py).
+"""Reference of metrics and columns, run search, cached metrics (for viewer.py and export.py).
 
-Модуль без залежності від Qt. Формули метрик -- analysis/metrics.py, опис -- docs/METRICS.md.
-Тут лише назви, одиниці й пояснення, щоб показувати й експортувати метрики зрозуміло.
+A module without a Qt dependency. Metric formulas -- analysis/metrics.py, description -- docs/METRICS.md.
+Only names, units and explanations are here, to show and export metrics clearly.
 """
 
 import json
@@ -15,94 +15,94 @@ from .io import find_runs, load_run
 from .latency import fit_actuation, flash_samples, stats
 from .metrics import DEFAULT_CENTER_DEG, METRICS_VERSION, frame_errors, run_metrics
 
-# ---------------------------------------------------------------- довідник метрик
-# ключ summary.json -> (назва, одиниці, пояснення). Порядок -- порядок показу.
+# ---------------------------------------------------------------- metric reference
+# summary.json key -> (name, units, explanation). The order is the display order.
 METRIC_INFO = {
-    "e_rms": ("Похибка утримання, СКЗ", "°", "√mean(e²), e = ∠(напрям на ціль φ_ref, вісь камери θ) -- кутова відстань по сфері; головна метрика (2.1)"),
-    "e_mean_abs": ("Середня похибка", "°", "mean(e)"),
-    "e_p95": ("Похибка, 95-й перцентиль", "°", "95 % кадрів мають меншу похибку"),
-    "e_max": ("Максимальна похибка", "°", "max(e)"),
-    "e_rms_x": ("СКЗ похибки по горизонталі кадру", "°", "√mean(e_x²), e_x = atan2(ціль·r, ціль·d)"),
-    "e_rms_y": ("СКЗ похибки по вертикалі кадру", "°", "√mean(e_y²), e_y = atan2(ціль·u, ціль·d)"),
-    "e_mean_abs_x": ("Середня |e_x|", "°", "по горизонталі кадру"),
-    "e_mean_abs_y": ("Середня |e_y|", "°", "по вертикалі кадру"),
-    "e_p95_x": ("p95 |e_x|", "°", "по горизонталі кадру"),
-    "e_p95_y": ("p95 |e_y|", "°", "по вертикалі кадру"),
-    "e_max_x": ("max |e_x|", "°", "по горизонталі кадру"),
-    "e_max_y": ("max |e_y|", "°", "по вертикалі кадру"),
-    "center_deg": ("Поріг центральної зони", "°", "--center-deg (за замовч. 5°)"),
-    "center_ratio": ("Частка кадрів у центрі", "0–1", "частка кадрів з e ≤ center_deg"),
-    "fov_ratio": ("Частка кадрів з ціллю в кадрі", "0–1", "правда сцени: x_screen_px кадру є (truth.csv); без неї -- |e_x| ≤ HFOV/2 і |e_y| ≤ VFOV/2; лише кадри з видимою ціллю"),
-    "fov_ratio_geom": ("Частка кадрів у полі зору (геометрія)", "0–1", "|e_x| ≤ HFOV/2 і |e_y| ≤ VFOV/2 за θ(t_cap); довідка, відрізняється від fov_ratio на латентність камери і глітчі θ"),
-    "n_losses": ("Втрати цілі", "шт.", "епізоди: ціль поза FOV або не детектується > MAX_MISSED_FRAMES кадрів"),
-    "t_reacq_mean": ("Середня тривалість втрати", "с", "від початку втрати до повторного захоплення"),
-    "n_not_reacquired": ("Втрати без захоплення", "шт.", "епізоди, що тривали до кінця прогону"),
-    "t_reappear_detect_mean": ("Час виявлення після появи", "с", "С5: від visible 0 → 1 до першої детекції"),
-    "pred_err_rms": ("Похибка прогнозу, СКЗ", "°", "√mean(∠(φ_pred(t), φ_ref(t + horizon))²), кут по сфері"),
-    "n_stops": ("Зупинки цілі", "шт.", "С4: ділянки segment = stop ≥ 0.5 с"),
-    "overshoot_deg": ("Перерегулювання, середнє", "°", "після зупинок цілі"),
-    "overshoot_max_deg": ("Перерегулювання, максимум", "°", "після зупинок цілі"),
-    "settle_s": ("Час встановлення ±1°", "с", "середній, після зупинки цілі"),
-    "settle_failed": ("Не встановилась", "шт.", "зупинки, на яких |e| не ввійшла в ±1°"),
-    "n_osc": ("Коливання після зупинки", "шт.", "середня кількість змін знаку e (гістерезис 0.2°)"),
-    "omega_max": ("Гранична кутова швидкість", "°/с", "С1: найбільша ступінь ω, до якої включно жодної втрати цілі (перший цикл C1)"),
-    "omega_max_lf": ("Гранична ω (≤ 5 % без цілі)", "°/с", "С1: найбільша ступінь ω, до якої включно ціль поза кадром ≤ 5 % кадрів ступені (перший цикл)"),
-    "lost_frac_fast": ("Без цілі на 80–90 °/с", "0–1", "С1: середня частка кадрів з втратою на ступенях 80 і 90 °/с"),
-    "e_rms_drift_per_min": ("Дрейф e_rms", "°/хв", "нахил e_rms по хвилинах (прогони ≥ 2 хв)"),
-    "e_img_rms": ("Похибка з детекції, СКЗ", "°", "e_img = √(α² + β²), без еталону"),
-    "e_img_mean": ("Похибка з детекції, середня", "°", "mean(e_img)"),
-    "e_img_p95": ("Похибка з детекції, p95", "°", "95-й перцентиль e_img"),
-    "detect_ratio": ("Частка кадрів з детекцією", "0–1", "detected = 1"),
-    "fps": ("Частота кадрів", "Гц", "(N − 1) / (t_cap,last − t_cap,first)"),
-    "loop_hz": ("Пропускна здатність конвеєра", "Гц", "1 / mean(t_cmd_ready − t_det_start)"),
-    "frame_drops": ("Пропуски кадрів", "шт.", "події frame_drop"),
-    "serial_timeouts": ("Обриви потоку вимірювань", "шт.", "події serial_timeout"),
-    "cmd_rate_hz": ("Частота команд", "Гц", "рядків cmds.csv / тривалість"),
-    "servo_rate_hz": ("Частота вимірювань серво", "Гц", "рядків servo.csv за часом МК"),
-    "cpu_load": ("Завантаження CPU", "частка ядра", "cpu_process_s / duration_s з runtime.json"),
-    "valid": ("Прогін справний", "", "немає зависання серво, втрат кадрів > FRAME_LOSS_MAX, mcu_reset, feedback_fault (analysis/validity.py)"),
-    "invalid_reason": ("Чому зіпсований", "", "stall <осі> <с>; frames <частка>; mcu_reset; feedback_fault"),
-    "stall_s": ("Зависання серво", "с", "сумарна тривалість: |команда − кут| > STALL_GAP_DEG, вал стоїть (servo.csv)"),
-    "n_stalls": ("Зависань серво", "шт.", "епізоди StallDetector по servo.csv"),
-    "frame_loss_ratio": ("Втрачені кадри", "0–1", "за проміжками t_cap: проміжок у k періодів -- k − 1 втрачених"),
-    "tau_det_mean": ("τ_det, середнє", "с", "t_det_end − t_det_start"),
-    "tau_det_p95": ("τ_det, p95", "с", "детекція"),
-    "tau_proc_mean": ("τ_proc, середнє", "с", "t_cmd_ready − t_det_end"),
-    "tau_proc_p95": ("τ_proc, p95", "с", "оцінка стану і регулятор"),
-    "tau_tx_mean": ("τ_tx, середнє", "с", "з echo: t_cmd_mcu − t_cmd_ready"),
-    "tau_tx_p95": ("τ_tx, p95", "с", "передавання команди на МК"),
-    "tau_cap_mean": ("τ_cap, середнє", "с", "identify flash: t_cap_seen − t_flash"),
-    "tau_cap_median": ("τ_cap, медіана", "с", "identify flash"),
-    "tau_cap_p95": ("τ_cap, p95", "с", "identify flash"),
-    "tau_cap_std": ("τ_cap, std", "с", "identify flash"),
-    "tau_cap_N": ("Спалахів", "шт.", "identify flash"),
-    "act_pan_a": ("τ_act pan: стала a", "с", "identify step: t_end − t_cmd = a + b·|Δθ|"),
-    "act_pan_b": ("τ_act pan: нахил b", "с/°", "обернена швидкість серво"),
-    "act_pan_r2": ("τ_act pan: R²", "", "якість апроксимації"),
-    "act_pan_dead_mean": ("Мертвий час pan", "с", "t_start − t_cmd, середнє"),
-    "act_tilt_a": ("τ_act tilt: стала a", "с", "identify step: t_end − t_cmd = a + b·|Δθ|"),
-    "act_tilt_b": ("τ_act tilt: нахил b", "с/°", "обернена швидкість серво"),
-    "act_tilt_r2": ("τ_act tilt: R²", "", "якість апроксимації"),
-    "act_tilt_dead_mean": ("Мертвий час tilt", "с", "t_start − t_cmd, середнє"),
-    "n_steps": ("Кроків", "шт.", "identify step: рядків steps.csv"),
-    "has_truth": ("Є еталон", "", "truth.csv (лише симуляція)"),
-    "metrics_version": ("Версія формул метрик", "", "3 -- ω_max за першим циклом C1, omega_max_lf, справність прогону; 2 -- похибка по сфері, ціль у кадрі з truth.csv (02.12.2026); без ключа -- стара (різниця кутів серво)"),
-    "n_frames": ("Кадрів", "шт.", "рядків frames.csv"),
-    "duration_s": ("Тривалість", "с", "runtime.json або t_cap"),
+    "e_rms": ("Holding error, RMS", "°", "√mean(e²), e = ∠(direction to the target φ_ref, camera axis θ) -- angular distance on the sphere; the main metric (2.1)"),
+    "e_mean_abs": ("Mean error", "°", "mean(e)"),
+    "e_p95": ("Error, 95th percentile", "°", "95 % of frames have a smaller error"),
+    "e_max": ("Maximum error", "°", "max(e)"),
+    "e_rms_x": ("RMS error along the frame horizontal", "°", "√mean(e_x²), e_x = atan2(target·r, target·d)"),
+    "e_rms_y": ("RMS error along the frame vertical", "°", "√mean(e_y²), e_y = atan2(target·u, target·d)"),
+    "e_mean_abs_x": ("Mean |e_x|", "°", "along the frame horizontal"),
+    "e_mean_abs_y": ("Mean |e_y|", "°", "along the frame vertical"),
+    "e_p95_x": ("p95 |e_x|", "°", "along the frame horizontal"),
+    "e_p95_y": ("p95 |e_y|", "°", "along the frame vertical"),
+    "e_max_x": ("max |e_x|", "°", "along the frame horizontal"),
+    "e_max_y": ("max |e_y|", "°", "along the frame vertical"),
+    "center_deg": ("Central zone threshold", "°", "--center-deg (default 5°)"),
+    "center_ratio": ("Fraction of frames in the center", "0–1", "fraction of frames with e ≤ center_deg"),
+    "fov_ratio": ("Fraction of frames with the target in the frame", "0–1", "scene truth: x_screen_px of the frame is present (truth.csv); without it -- |e_x| ≤ HFOV/2 and |e_y| ≤ VFOV/2; only frames with a visible target"),
+    "fov_ratio_geom": ("Fraction of frames in the field of view (geometry)", "0–1", "|e_x| ≤ HFOV/2 and |e_y| ≤ VFOV/2 by θ(t_cap); reference, differs from fov_ratio by the camera latency and θ glitches"),
+    "n_losses": ("Target losses", "pcs", "episodes: the target outside the FOV or not detected > MAX_MISSED_FRAMES frames"),
+    "t_reacq_mean": ("Mean loss duration", "s", "from the start of a loss to the reacquisition"),
+    "n_not_reacquired": ("Losses without reacquisition", "pcs", "episodes that lasted until the end of the run"),
+    "t_reappear_detect_mean": ("Detection time after reappearance", "s", "C5: from visible 0 → 1 to the first detection"),
+    "pred_err_rms": ("Prediction error, RMS", "°", "√mean(∠(φ_pred(t), φ_ref(t + horizon))²), angle on the sphere"),
+    "n_stops": ("Target stops", "pcs", "C4: segments segment = stop ≥ 0.5 s"),
+    "overshoot_deg": ("Overshoot, mean", "°", "after target stops"),
+    "overshoot_max_deg": ("Overshoot, maximum", "°", "after target stops"),
+    "settle_s": ("Settling time ±1°", "s", "mean, after a target stop"),
+    "settle_failed": ("Did not settle", "pcs", "stops at which |e| did not enter ±1°"),
+    "n_osc": ("Oscillations after a stop", "pcs", "mean number of sign changes of e (hysteresis 0.2°)"),
+    "omega_max": ("Limiting angular velocity", "°/s", "C1: the largest ω step up to which, inclusive, there is no target loss (first C1 cycle)"),
+    "omega_max_lf": ("Limiting ω (≤ 5 % without target)", "°/s", "C1: the largest ω step up to which, inclusive, the target is out of the frame in ≤ 5 % of the step frames (first cycle)"),
+    "lost_frac_fast": ("Without target at 80–90 °/s", "0–1", "C1: mean fraction of frames with a loss on the 80 and 90 °/s steps"),
+    "e_rms_drift_per_min": ("e_rms drift", "°/min", "slope of e_rms by minutes (runs ≥ 2 min)"),
+    "e_img_rms": ("Error from detection, RMS", "°", "e_img = √(α² + β²), without ground truth"),
+    "e_img_mean": ("Error from detection, mean", "°", "mean(e_img)"),
+    "e_img_p95": ("Error from detection, p95", "°", "95th percentile of e_img"),
+    "detect_ratio": ("Fraction of frames with a detection", "0–1", "detected = 1"),
+    "fps": ("Frame rate", "Hz", "(N − 1) / (t_cap,last − t_cap,first)"),
+    "loop_hz": ("Pipeline throughput", "Hz", "1 / mean(t_cmd_ready − t_det_start)"),
+    "frame_drops": ("Dropped frames", "pcs", "frame_drop events"),
+    "serial_timeouts": ("Measurement stream interruptions", "pcs", "serial_timeout events"),
+    "cmd_rate_hz": ("Command rate", "Hz", "cmds.csv rows / duration"),
+    "servo_rate_hz": ("Servo measurement rate", "Hz", "servo.csv rows by MCU time"),
+    "cpu_load": ("CPU load", "core fraction", "cpu_process_s / duration_s from runtime.json"),
+    "valid": ("Run is valid", "", "no servo stall, frame loss > FRAME_LOSS_MAX, mcu_reset, feedback_fault (analysis/validity.py)"),
+    "invalid_reason": ("Why invalid", "", "stall <axis> <s>; frames <fraction>; mcu_reset; feedback_fault"),
+    "stall_s": ("Servo stall", "s", "total duration: |command − angle| > STALL_GAP_DEG, the shaft stands still (servo.csv)"),
+    "n_stalls": ("Servo stalls", "pcs", "StallDetector episodes over servo.csv"),
+    "frame_loss_ratio": ("Lost frames", "0–1", "by t_cap intervals: an interval of k periods -- k − 1 lost"),
+    "tau_det_mean": ("τ_det, mean", "s", "t_det_end − t_det_start"),
+    "tau_det_p95": ("τ_det, p95", "s", "detection"),
+    "tau_proc_mean": ("τ_proc, mean", "s", "t_cmd_ready − t_det_end"),
+    "tau_proc_p95": ("τ_proc, p95", "s", "state estimation and controller"),
+    "tau_tx_mean": ("τ_tx, mean", "s", "from echo: t_cmd_mcu − t_cmd_ready"),
+    "tau_tx_p95": ("τ_tx, p95", "s", "command transmission to the MCU"),
+    "tau_cap_mean": ("τ_cap, mean", "s", "identify flash: t_cap_seen − t_flash"),
+    "tau_cap_median": ("τ_cap, median", "s", "identify flash"),
+    "tau_cap_p95": ("τ_cap, p95", "s", "identify flash"),
+    "tau_cap_std": ("τ_cap, std", "s", "identify flash"),
+    "tau_cap_N": ("Flashes", "pcs", "identify flash"),
+    "act_pan_a": ("τ_act pan: constant a", "s", "identify step: t_end − t_cmd = a + b·|Δθ|"),
+    "act_pan_b": ("τ_act pan: slope b", "s/°", "inverse servo speed"),
+    "act_pan_r2": ("τ_act pan: R²", "", "fit quality"),
+    "act_pan_dead_mean": ("Pan dead time", "s", "t_start − t_cmd, mean"),
+    "act_tilt_a": ("τ_act tilt: constant a", "s", "identify step: t_end − t_cmd = a + b·|Δθ|"),
+    "act_tilt_b": ("τ_act tilt: slope b", "s/°", "inverse servo speed"),
+    "act_tilt_r2": ("τ_act tilt: R²", "", "fit quality"),
+    "act_tilt_dead_mean": ("Tilt dead time", "s", "t_start − t_cmd, mean"),
+    "n_steps": ("Steps", "pcs", "identify step: steps.csv rows"),
+    "has_truth": ("Ground truth present", "", "truth.csv (simulation only)"),
+    "metrics_version": ("Metric formula version", "", "3 -- ω_max by the first C1 cycle, omega_max_lf, run validity; 2 -- error on the sphere, target in frame from truth.csv (02.12.2026); no key -- old (servo angle difference)"),
+    "n_frames": ("Frames", "pcs", "frames.csv rows"),
+    "duration_s": ("Duration", "s", "runtime.json or t_cap"),
 }
-# Службові ключі summary.json, що не є метриками.
+# Service keys of summary.json that are not metrics.
 KEY_FIELDS = ("run_id", "scenario", "mode", "horizon_s", "filter", "repeat")
 
-# Формат числа в Excel за одиницями.
-UNIT_FORMATS = {"°": "0.00", "°/с": "0.00", "°/хв": "0.000", "с": "0.000", "с/°": "0.00000", "0–1": "0.000",
-                "Гц": "0.0", "шт.": "0", "частка ядра": "0.00"}
+# Excel number format by units.
+UNIT_FORMATS = {"°": "0.00", "°/s": "0.00", "°/min": "0.000", "s": "0.000", "s/°": "0.00000", "0–1": "0.000",
+                "Hz": "0.0", "pcs": "0", "core fraction": "0.00"}
 
 
 def metric_rows(summary):
-    """Метрики прогону для таблиці: [(ключ, назва, значення, одиниці, пояснення)].
+    """Run metrics for the table: [(key, name, value, units, explanation)].
 
-    Спершу відомі (у порядку METRIC_INFO), далі нові ключі, яких довідник ще не знає
-    (їх додадуть інші гілки) -- з порожніми назвою й одиницями.
+    Known ones first (in METRIC_INFO order), then new keys the reference does not know yet
+    (other branches will add them) -- with an empty name and units.
     """
     rows = []
     for key, (name, unit, note) in METRIC_INFO.items():
@@ -114,14 +114,14 @@ def metric_rows(summary):
     return rows
 
 
-# ---------------------------------------------------------------- колонки CSV
+# ---------------------------------------------------------------- CSV columns
 def column_format(name):
-    """Числовий формат Excel для колонки CSV: час -- 0.000, кути -- 0.00, решта -- None."""
+    """Excel number format for a CSV column: time -- 0.000, angles -- 0.00, the rest -- None."""
     n = name.lower()
     if n == "t_mcu":
-        return "0"  # micros() МК, ціле
+        return "0"  # MCU micros(), integer
     if n == "t_cmd_echo":
-        return None  # ознака 1/0
+        return None  # flag 1/0
     if n in ("t", "t_rel") or n.startswith(("t_", "tau_")) or n.endswith("_s"):
         return "0.000"
     if n.endswith(("_world",)):
@@ -134,7 +134,7 @@ def column_format(name):
     return None
 
 
-# ---------------------------------------------------------------- параметри прогону
+# ---------------------------------------------------------------- run parameters
 def _fmt_params(d):
     if not d:
         return ""
@@ -142,7 +142,7 @@ def _fmt_params(d):
 
 
 def key_params(config):
-    """Основні параметри з config.json: [(назва, значення)]. Відсутні ключі пропускаються."""
+    """Main parameters from config.json: [(name, value)]. Missing keys are skipped."""
     c = config or {}
     flt = c.get("filter") if isinstance(c.get("filter"), dict) else {}
     det = c.get("detector") if isinstance(c.get("detector"), dict) else {}
@@ -150,31 +150,31 @@ def key_params(config):
     pred_cfg = c.get("predictor_cfg") if isinstance(c.get("predictor_cfg"), dict) else {}
     ctrl = c.get("controller") if isinstance(c.get("controller"), dict) else {}
     rows = [
-        ("Прогін", c.get("run_id")),
-        ("Старт", c.get("started")),
-        ("Режим", c.get("mode")),
-        ("Горизонт прогнозу, с", c.get("horizon_s")),
-        ("Фільтр", flt.get("name")),
-        ("Параметри фільтра", _fmt_params({k: v for k, v in flt.items() if k != "name" and v is not None})),
-        ("Сценарій", c.get("scenario")),
-        ("Повтор", c.get("repeat")),
-        ("Детектор", " / ".join(str(x) for x in (det.get("key"), det.get("name")) if x)),
-        ("Параметри детектора", _fmt_params(det.get("params"))),
-        ("Вхід детектора, px", "×".join(str(x) for x in det.get("input_size", []) or [])),
-        ("Селектор", " / ".join(str(x) for x in (sel.get("key"), sel.get("name")) if x)),
-        ("Параметри селектора", _fmt_params(sel.get("params"))),
-        ("Предиктор", " / ".join(str(x) for x in (pred_cfg.get("key"), c.get("predictor")) if x)),
-        ("Параметри предиктора", _fmt_params(pred_cfg.get("params"))),
-        ("Регулятор", _fmt_params(ctrl)),
-        ("Джерело кадрів", c.get("source")),
-        ("Драйвер серво", c.get("driver")),
-        ("Порт", c.get("port")),
-        ("Симуляція", _fmt_params(c.get("sim")) if isinstance(c.get("sim"), dict) else c.get("sim")),
-        ("Тривалість (задана), с", c.get("duration_s")),
-        ("Примітка", c.get("note")),
+        ("Run", c.get("run_id")),
+        ("Start", c.get("started")),
+        ("Mode", c.get("mode")),
+        ("Prediction horizon, s", c.get("horizon_s")),
+        ("Filter", flt.get("name")),
+        ("Filter parameters", _fmt_params({k: v for k, v in flt.items() if k != "name" and v is not None})),
+        ("Scenario", c.get("scenario")),
+        ("Repeat", c.get("repeat")),
+        ("Detector", " / ".join(str(x) for x in (det.get("key"), det.get("name")) if x)),
+        ("Detector parameters", _fmt_params(det.get("params"))),
+        ("Detector input, px", "×".join(str(x) for x in det.get("input_size", []) or [])),
+        ("Selector", " / ".join(str(x) for x in (sel.get("key"), sel.get("name")) if x)),
+        ("Selector parameters", _fmt_params(sel.get("params"))),
+        ("Predictor", " / ".join(str(x) for x in (pred_cfg.get("key"), c.get("predictor")) if x)),
+        ("Predictor parameters", _fmt_params(pred_cfg.get("params"))),
+        ("Controller", _fmt_params(ctrl)),
+        ("Frame source", c.get("source")),
+        ("Servo driver", c.get("driver")),
+        ("Port", c.get("port")),
+        ("Simulation", _fmt_params(c.get("sim")) if isinstance(c.get("sim"), dict) else c.get("sim")),
+        ("Duration (set), s", c.get("duration_s")),
+        ("Note", c.get("note")),
         ("Git", " ".join(str(x) for x in (c.get("git_branch"), (c.get("git_commit") or "")[:10],
-                                         "(незакомічені зміни)" if c.get("git_dirty") else "") if x)),
-        ("Python / ОС", " / ".join(str(x) for x in (c.get("python"), c.get("platform")) if x)),
+                                         "(uncommitted changes)" if c.get("git_dirty") else "") if x)),
+        ("Python / OS", " / ".join(str(x) for x in (c.get("python"), c.get("platform")) if x)),
     ]
     if "identify" in c:
         rows.append(("identify.py", json.dumps(c["identify"], ensure_ascii=False)))
@@ -182,20 +182,20 @@ def key_params(config):
 
 
 def runtime_params(runtime):
-    """Підсумок runtime.json: [(назва, значення)]."""
+    """Summary of runtime.json: [(name, value)]."""
     r = runtime or {}
-    rows = [("Тривалість, с", r.get("duration_s")), ("CPU процесу, с", r.get("cpu_process_s")),
-            ("Завантаження CPU, частка ядра", r.get("cpu_load")), ("Ядер", r.get("cpu_count")),
-            ("Кадрів", r.get("frames")), ("Медіана періоду кадрів, с", r.get("median_frame_period_s"))]
+    rows = [("Duration, s", r.get("duration_s")), ("Process CPU, s", r.get("cpu_process_s")),
+            ("CPU load, core fraction", r.get("cpu_load")), ("Cores", r.get("cpu_count")),
+            ("Frames", r.get("frames")), ("Median frame period, s", r.get("median_frame_period_s"))]
     if isinstance(r.get("rows"), dict):
-        rows.append(("Рядків у файлах", _fmt_params(r["rows"])))
+        rows.append(("Rows in files", _fmt_params(r["rows"])))
     if isinstance(r.get("clock_sync"), dict):
-        rows.append(("Синхронізація годинників", _fmt_params(r["clock_sync"])))
+        rows.append(("Clock synchronization", _fmt_params(r["clock_sync"])))
     return [(k, v) for k, v in rows if v is not None]
 
 
 def flatten(d, prefix=""):
-    """Вкладений dict -> [(шлях.ключа, значення)]; списки -- JSON-рядком."""
+    """Nested dict -> [(key.path, value)]; lists -- as a JSON string."""
     out = []
     for k, v in (d or {}).items():
         key = f"{prefix}.{k}" if prefix else str(k)
@@ -208,17 +208,17 @@ def flatten(d, prefix=""):
     return out
 
 
-# ---------------------------------------------------------------- метрики з кешем
+# ---------------------------------------------------------------- metrics with a cache
 @dataclass
 class RunData:
-    """Прогін разом з метриками і похибками по кадрах (для перегляду й експорту)."""
+    """A run together with metrics and per-frame errors (for viewing and export)."""
 
     run: object
     summary: dict = field(default_factory=dict)
-    err: pd.DataFrame = None  # frame_errors(run) або None
+    err: pd.DataFrame = None  # frame_errors(run) or None
     tables: dict = field(default_factory=dict)  # omega, drift
-    source: str = ""  # звідки метрики: summary.json / пораховано / помилка
-    errors: list = field(default_factory=list)  # повідомлення про м'які помилки
+    source: str = ""  # where the metrics come from: summary.json / computed / error
+    errors: list = field(default_factory=list)  # soft error messages
 
     @property
     def path(self):
@@ -226,14 +226,14 @@ class RunData:
 
 
 def _newest_input(path):
-    """Найпізніший час зміни вхідних файлів прогону (CSV від логера, config/runtime)."""
+    """The latest modification time of the run input files (CSV from the logger, config/runtime)."""
     names = ("config.json", "runtime.json", "frames.csv", "servo.csv", "truth.csv", "events.csv", "cmds.csv")
     times = [os.path.getmtime(os.path.join(path, n)) for n in names if os.path.exists(os.path.join(path, n))]
     return max(times) if times else 0.0
 
 
 def cached_summary(path):
-    """summary.json, якщо він є, не старший за файли прогону і тієї ж версії формул; інакше None."""
+    """summary.json if it exists, is not older than the run files and has the same formula version; otherwise None."""
     p = os.path.join(path, "summary.json")
     if not os.path.exists(p) or os.path.getmtime(p) < _newest_input(path):
         return None
@@ -242,14 +242,14 @@ def cached_summary(path):
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    # Пораховано старими формулами (до METRICS_VERSION) -- перерахувати.
+    # Computed with old formulas (before METRICS_VERSION) -- recompute.
     if data.get("has_truth") and data.get("metrics_version") != METRICS_VERSION:
         return None
     return data
 
 
 def identify_summary(run):
-    """Підсумок прогону identify.py: τ_cap (flash.csv) і апроксимація τ_act (steps.csv)."""
+    """Summary of an identify.py run: τ_cap (flash.csv) and the τ_act fit (steps.csv)."""
     out = {}
     flash = run.extra.get("flash")
     if flash is not None and len(flash) and "tau_cap" in flash:
@@ -266,10 +266,10 @@ def identify_summary(run):
 
 
 def load_run_data(path, center_deg=DEFAULT_CENTER_DEG, use_cache=True):
-    """Завантажує прогін і рахує метрики; помилки не прокидаються, а збираються в errors.
+    """Loads a run and computes the metrics; errors are not raised but collected in errors.
 
-    Метрики беруться з summary.json, якщо він свіжий (і use_cache), інакше
-    рахуються run_metrics (у файли нічого не пишеться -- переглядач лише читає).
+    Metrics are taken from summary.json if it is fresh (and use_cache), otherwise
+    computed by run_metrics (nothing is written to files -- the viewer only reads).
     """
     run = load_run(path)
     data = RunData(run=run)
@@ -281,8 +281,8 @@ def load_run_data(path, center_deg=DEFAULT_CENTER_DEG, use_cache=True):
             ident = {}
             data.errors.append(f"identify: {type(exc).__name__}: {exc}")
         data.summary.update(ident)
-        data.source = ("прогін identify.py (flash.csv / steps.csv)" if ident
-                       else "немає кадрів (frames.csv порожній або відсутній)")
+        data.source = ("identify.py run (flash.csv / steps.csv)" if ident
+                       else "no frames (frames.csv empty or missing)")
         return data
     cached = cached_summary(path) if use_cache else None
     if cached is not None:
@@ -293,17 +293,17 @@ def load_run_data(path, center_deg=DEFAULT_CENTER_DEG, use_cache=True):
                 data.tables[name] = pd.read_csv(p)
         try:
             data.err = frame_errors(run)
-        except Exception as exc:  # нові колонки/формати -- не валимо переглядач
+        except Exception as exc:  # new columns/formats -- do not crash the viewer
             data.errors.append(f"frame_errors: {type(exc).__name__}: {exc}")
         return data
     try:
         summary, tables = run_metrics(run, center_deg)
-        data.summary, data.source = summary, "пораховано зараз (run_metrics)"
+        data.summary, data.source = summary, "computed now (run_metrics)"
         data.err = tables.pop("frame_errors", None)
         data.tables = tables
     except Exception as exc:
         data.errors.append(f"run_metrics: {type(exc).__name__}: {exc}")
-        data.summary, data.source = {"run_id": run.run_id}, "помилка розрахунку метрик"
+        data.summary, data.source = {"run_id": run.run_id}, "metrics computation error"
         try:
             data.err = frame_errors(run)
         except Exception as exc2:
@@ -312,7 +312,7 @@ def load_run_data(path, center_deg=DEFAULT_CENTER_DEG, use_cache=True):
 
 
 def summaries_table(datas):
-    """Таблиця метрик кількох прогонів: рядок на прогін, ключі групи спершу."""
+    """Metrics table of several runs: a row per run, group keys first."""
     rows = []
     for d in datas:
         s = dict(d.summary)
@@ -329,10 +329,10 @@ def summaries_table(datas):
     return df[first + rest + (["path"] if "path" in df else [])]
 
 
-# ---------------------------------------------------------------- пошук прогонів
+# ---------------------------------------------------------------- run search
 @dataclass
 class RunNode:
-    """Вузол дерева runs/: серія (папка з прогонами) або прогін (папка з config.json)."""
+    """A node of the runs/ tree: a series (a folder with runs) or a run (a folder with config.json)."""
 
     path: str
     kind: str  # "series" | "run"
@@ -345,7 +345,7 @@ class RunNode:
 
 
 def run_info(path):
-    """Швидкі поля прогону для дерева (без читання CSV)."""
+    """Quick run fields for the tree (without reading CSV)."""
     cfg, rt = {}, {}
     try:
         with open(os.path.join(path, "config.json"), encoding="utf-8") as fh:
@@ -378,9 +378,9 @@ def run_info(path):
 
 
 def scan_runs(root, max_depth=4):
-    """Дерево прогонів у root: серії (папки без config.json, що містять прогони) і прогони.
+    """Run tree in root: series (folders without config.json that contain runs) and runs.
 
-    Службові папки (_report, _latency, figures) пропускаються. Повертає RunNode серії root.
+    Service folders (_report, _latency, figures) are skipped. Returns the RunNode of the root series.
     """
     def walk(path, depth):
         node = RunNode(path=path, kind="series",
@@ -405,16 +405,16 @@ def scan_runs(root, max_depth=4):
 
 
 def iter_runs(node):
-    """Усі прогони під вузлом (рекурсивно)."""
+    """All runs under a node (recursively)."""
     if node.kind == "run":
         yield node
     for ch in node.children:
         yield from iter_runs(ch)
 
 
-# ---------------------------------------------------------------- звіт серії
+# ---------------------------------------------------------------- series report
 def read_report(series_dir):
-    """Файли _report/ серії (після analyze.py all): dict таблиць, тексту й картинок."""
+    """Files of the series _report/ (after analyze.py all): a dict of tables, text and images."""
     rep = os.path.join(series_dir, "_report")
     out = {"dir": rep, "tables": {}, "markdown": None, "hypotheses": None, "latency": None, "figures": []}
     if not os.path.isdir(rep):
@@ -445,7 +445,7 @@ def read_report(series_dir):
 
 
 def hypotheses_table(items):
-    """hypotheses.json -> DataFrame: id, scenario, verdict і решта ключів (dict -- рядком)."""
+    """hypotheses.json -> DataFrame: id, scenario, verdict and other keys (dict -- as a string)."""
     rows = []
     for it in items or []:
         row = {}
@@ -458,7 +458,7 @@ def hypotheses_table(items):
 
 
 def finite(x):
-    """True для скінченного числа (не None, не NaN)."""
+    """True for a finite number (not None, not NaN)."""
     try:
         return x is not None and np.isfinite(float(x))
     except (TypeError, ValueError):

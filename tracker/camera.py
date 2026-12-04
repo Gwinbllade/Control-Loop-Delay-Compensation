@@ -1,4 +1,4 @@
-"""Джерело кадрів."""
+"""Frame source."""
 
 import cv2
 import numpy as np
@@ -7,22 +7,22 @@ from . import clock, config
 
 
 class FrameDeduper:
-    """Відкидає повтори того самого кадру, які віддає cap.read().
+    """Discards repeats of the same frame returned by cap.read().
 
-    Що відбувається (живі прогони 29.11.2026, детектор облич YuNet 7 мс і YOLO на GPU):
-    веб-камера в кімнаті реально дає ~8 нових кадрів/с (довга експозиція), а
-    cap.read() повертає той самий кадр 3–4 рази поспіль -- 50–74 % «кадрів» були
-    повторами, і за слабкого, і за яскравого світла. Конвеєр вважав кожен повтор
-    новим кадром з новим часом t_cap, тож для 2–4-ї копії кадр насправді старший на
-    30–100 мс, ніж CAMERA_DELAY_S: рух самої камери потрапляв у положення людини
-    (φ стрибав на 10–20°), а фільтр брав ту саму рамку за кілька незалежних вимірювань.
-    Камера смикалась і губила людину.
+    What happens (live runs 29.11.2026, YuNet face detector 7 ms and YOLO on GPU):
+    a webcam in a room really gives ~8 new frames/s (long exposure), and
+    cap.read() returns the same frame 3–4 times in a row -- 50–74 % of the "frames" were
+    repeats, both in dim and bright light. The pipeline treated each repeat as
+    a new frame with a new time t_cap, so for the 2nd–4th copy the frame is actually older by
+    30–100 ms than CAMERA_DELAY_S: the camera's own motion got into the person's position
+    (φ jumped by 10–20°), and the filter took the same box as several independent measurements.
+    The camera jerked and lost the person.
 
-    Повтор -- кадр, що відрізняється від попереднього нового кадру в середньому менше
-    ніж на max_diff рівня яскравості (0–255) на проріджених у step разів пікселях
-    (≈ 20 мкс). Справжній новий кадр навіть нерухомої сцени відрізняється шумом сенсора;
-    якщо ж нового кадру немає довше max_wait_s, повертається і повтор (нерухома
-    сцена без шуму не «завішує» конвеєр).
+    A repeat is a frame that differs from the previous new frame on average by less
+    than max_diff brightness levels (0–255) on pixels subsampled by step
+    (≈ 20 µs). A real new frame even of a still scene differs by sensor noise;
+    if there is no new frame for longer than max_wait_s, a repeat is returned too (a still
+    noiseless scene does not "hang" the pipeline).
     """
 
     def __init__(self, max_diff=None, max_wait_s=None, step=8):
@@ -31,11 +31,11 @@ class FrameDeduper:
         self.step = step
         self._sig = None
         self._t_new = None
-        self.duplicates = 0  # скільки повторів відкинуто (runtime.json)
-        self.frames = 0  # скільки нових кадрів повернуто
+        self.duplicates = 0  # how many repeats were discarded (runtime.json)
+        self.frames = 0  # how many new frames were returned
 
     def is_duplicate(self, frame, t):
-        """True -- кадр повторює попередній новий (його треба пропустити)."""
+        """True -- the frame repeats the previous new one (it must be skipped)."""
         sig = frame[::self.step, ::self.step].astype(np.int16)
         if (self._sig is not None and sig.shape == self._sig.shape and t - self._t_new < self.max_wait_s
                 and float(np.abs(sig - self._sig).mean()) <= self.max_diff):
@@ -47,20 +47,20 @@ class FrameDeduper:
 
 
 class Camera:
-    """USB-камера через OpenCV. read() повертає (кадр, час отримання).
+    """USB camera via OpenCV. read() returns (frame, time of receipt).
 
-    Повтори того самого кадру (FrameDeduper, config.CAMERA_DEDUP) пропускаються:
-    read() чекає справді нового кадру, і його час -- момент, коли він прийшов уперше.
+    Repeats of the same frame (FrameDeduper, config.CAMERA_DEDUP) are skipped:
+    read() waits for a really new frame, and its time is the moment it first arrived.
     """
 
     def __init__(self, index=0, width=config.FRAME_WIDTH, height=config.FRAME_HEIGHT, dedup=None):
         self._cap = cv2.VideoCapture(index)
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        # Не накопичувати старі кадри -- інакше бачимо об'єкт із запізненням.
+        # Do not accumulate old frames -- otherwise we see the object with a delay.
         self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self._cap.isOpened():
-            raise RuntimeError("Не вдалося відкрити камеру.")
+            raise RuntimeError("Failed to open the camera.")
         dedup = config.CAMERA_DEDUP if dedup is None else dedup
         self.dedup = FrameDeduper() if dedup else None
 
@@ -69,7 +69,7 @@ class Camera:
         return 0 if self.dedup is None else self.dedup.duplicates
 
     def read(self):
-        """Повертає (frame, timestamp) або (None, timestamp), якщо кадр не прочитано."""
+        """Returns (frame, timestamp) or (None, timestamp) if the frame was not read."""
         while True:
             ok, frame = self._cap.read()
             timestamp = clock.now()

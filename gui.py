@@ -1,17 +1,17 @@
-"""Графічний інтерфейс: віртуальна сцена і супровід цілі поворотною камерою (PySide6).
+"""Graphical interface: a virtual scene and target tracking by a pan-tilt camera (PySide6).
 
-Запуск: python gui.py
+Run: python gui.py
 
-Ліва панель -- джерело кадрів (реальна камера / симуляція), серво (Arduino),
-компоненти конвеєра (детектор, прогноз -- списки з реєстрів tracker/registry.py;
-детектори людей і облич, предиктор box і селектор memory в інтерфейс не виводяться,
-вони лишаються в main.py), параметри симуляції, Старт/Стоп, режим тесту.
-Ціль у GUI обирає селектор primary (найбільша/найвпевненіша детекція).
-Головне поле -- оглядова 3D-сцена з вільної камери (ЛКМ -- орбіта, колесо --
-зум, ПКМ -- зсув), вставка "Кадр камери" -- кадр трекера з накладками.
+Left panel -- frame source (real camera / simulation), servos (Arduino),
+pipeline components (detector, prediction -- lists from the registries of tracker/registry.py;
+person and face detectors, the box predictor and the memory selector are not shown in the interface,
+they remain in main.py), simulation parameters, Start/Stop, test mode.
+The target in the GUI is chosen by the primary selector (the largest/most confident detection).
+The main area -- an overview 3D scene from a free camera (LMB -- orbit, wheel --
+zoom, RMB -- pan), the "Camera frame" inset -- the tracker frame with overlays.
 
-Конвеєр (tracker.pipeline) працює в окремому потоці; кадри приходять у GUI
-сигналом Qt, оглядова сцена перемальовується таймером (~30 кадр/с).
+The pipeline (tracker.pipeline) runs in a separate thread; frames come to the GUI
+via a Qt signal, the overview scene is redrawn by a timer (~30 fps).
 """
 
 import inspect
@@ -37,59 +37,59 @@ from tracker.sim.trajectory import MAX_SPEED_VAR
 from tracker.sim.overview import (COLOR_AXIS, COLOR_CMD, COLOR_EST, COLOR_TRUE, OrbitCamera,
                                   OverviewRenderer, estimate_direction)
 
-TITLE = "Віртуальна сцена: супровід цілі поворотною камерою"
+TITLE = "Virtual scene: target tracking by a pan-tilt camera"
 
 SCENARIO_NAMES = {
-    "complex": "Складна 3D-траєкторія по всій сфері",
-    "complex_front": "Складна траєкторія в передній півсфері",
-    "C1": "C1 — дуга, ω ступенями",
-    "C2": "C2 — гармонічний рух",
-    "C3": "C3 — різка зміна напрямку",
-    "C4": "C4 — рух із зупинками",
-    "C5": "C5 — зникнення цілі",
-    "sweep": "Горизонтальний проліт (pan 5–175°)",
-    "overhead": "Проліт через зеніт (tilt 20–178°)",
-    "dome": "Обліт усього купола",
-    "random": "Випадкові точки по всьому полю",
+    "complex": "Complex 3D trajectory over the whole sphere",
+    "complex_front": "Complex trajectory in the front hemisphere",
+    "C1": "C1 — arc, ω in steps",
+    "C2": "C2 — harmonic motion",
+    "C3": "C3 — abrupt direction change",
+    "C4": "C4 — motion with stops",
+    "C5": "C5 — target disappearance",
+    "sweep": "Horizontal pass (pan 5–175°)",
+    "overhead": "Pass over the zenith (tilt 20–178°)",
+    "dome": "Flight over the whole dome",
+    "random": "Random points over the whole field",
 }
-# Підказки до сценаріїв (показуються в списку і на самому списку).
+# Scenario tooltips (shown in the list and on the list itself).
 SCENARIO_TIPS = {
-    "complex": "Складна неперіодична 3D-траєкторія по всій сфері, яку бачить камера: спереду від горизонту "
-               "до зеніту, через зеніт позаду установки, з краю до краю по pan;\nрозмахи різної тривалості, "
-               "петлі-маневри, ціль то ближче, то далі. Чим довший прогін і більша швидкість, тим більше "
-               "сфери пройдено (2 м/с: ~45 % за 1 хв, ~90 % за 4 хв).",
-    "complex_front": "Та сама складна неперіодична траєкторія, що й «по всій сфері», але лише перед установкою: "
-                     "pan 5–175° (±85° від напрямку вперед), висота від 2° до 70° над горизонтом —\nбез зеніту "
-                     "і без ділянки позаду, камера ніколи не перевертається. Середня лінійна швидкість та сама, "
-                     "що задана.",
-    "C1": "Рух по дузі з кутовою швидкістю, що росте ступенями 10, 20, … 90 °/с по 6 с — для ω_max. "
-          "Швидкість об'єкта не використовує.",
-    "C2": "Гармонічні коливання по горизонталі і вертикалі з різними періодами.",
-    "C3": "Рух по ламаній з постійною швидкістю: різка зміна напрямку у вершинах.",
-    "C4": "3D-«вісімка» перед установкою: 3 с рух, 2 с зупинка — перерегулювання і час встановлення.",
-    "C5": "3D-«вісімка», ціль періодично зникає на 3–10 кадрів — повторне захоплення.",
-    "sweep": "Проліт від лівого до правого краю (pan 5–175°) низько над горизонтом.",
-    "overhead": "Проліт спереду через зеніт назад і знову вперед (tilt 178° → 90° → 20°): "
-                "камера переходить через зеніт і дивиться назад догори ногами.",
-    "dome": "Ліссажу по pan і tilt: за кілька циклів ціль проходить усі допустимі кути — "
-            "спереду, згори і позаду.",
-    "random": "Випадкові точки по всьому діапазону кутів, рух між ними по прямих: "
-              "різкі зміни напрямку в будь-якій частині поля.",
+    "complex": "A complex non-periodic 3D trajectory over the whole sphere the camera sees: in front from the horizon "
+               "to the zenith, over the zenith behind the rig, from edge to edge in pan;\nswings of different duration, "
+               "maneuver loops, the target now closer, now farther. The longer the run and the higher the speed, the more "
+               "of the sphere is covered (2 m/s: ~45 % in 1 min, ~90 % in 4 min).",
+    "complex_front": "The same complex non-periodic trajectory as \"over the whole sphere\", but only in front of the rig: "
+                     "pan 5–175° (±85° from the forward direction), elevation from 2° to 70° above the horizon —\nno zenith "
+                     "and no segment behind, the camera never turns upside down. The mean linear speed is the same "
+                     "as set.",
+    "C1": "Motion along an arc with the angular velocity growing in steps 10, 20, … 90 °/s, 6 s each — for ω_max. "
+          "Does not use the object speed.",
+    "C2": "Harmonic oscillations horizontally and vertically with different periods.",
+    "C3": "Motion along a polyline at constant speed: abrupt direction change at the vertices.",
+    "C4": "A 3D \"figure eight\" in front of the rig: 3 s of motion, 2 s stop — overshoot and settling time.",
+    "C5": "A 3D \"figure eight\", the target periodically disappears for 3–10 frames — reacquisition.",
+    "sweep": "A pass from the left to the right edge (pan 5–175°) low above the horizon.",
+    "overhead": "A pass from the front over the zenith to the back and forward again (tilt 178° → 90° → 20°): "
+                "the camera goes over the zenith and looks backward upside down.",
+    "dome": "Lissajous in pan and tilt: within a few cycles the target passes all allowed angles — "
+            "in front, above and behind.",
+    "random": "Random points over the whole angle range, straight-line motion between them: "
+              "abrupt direction changes in any part of the field.",
 }
-MAX_SPEED_M_S = 30.0  # максимальна швидкість цілі в інтерфейсі, м/с
-# Не показуються в інтерфейсі (лишаються в main.py: --detector, --mode/--filter, --selector):
-# усе, що стосується людей і облич.
+MAX_SPEED_M_S = 30.0  # maximum target speed in the interface, m/s
+# Not shown in the interface (remain in main.py: --detector, --mode/--filter, --selector):
+# everything related to people and faces.
 HIDDEN_DETECTORS = ("yolo_person", "yolox_person", "hog_person", "yunet_face")
 HIDDEN_PREDICTORS = ("box",)
 SPEED_VAR_TIP = (
-    "Зміна швидкості цілі в процесі руху: кожні 1.5–4 с ціль плавно розганяється або гальмує до нової "
-    "швидкості з діапазону «швидкість × (1 ± N %)».\nФорма шляху та сама, змінюється темп руху по ньому; "
-    "середня швидкість ≈ задана. Розклад однаковий у всіх прогонах (порівняння предикторів на одному русі).\n"
-    "0 % — сталий темп; 100 % — від зупинки до подвійної швидкості. C1 не використовує.")
+    "Target speed change during the motion: every 1.5–4 s the target smoothly accelerates or decelerates to a new "
+    "speed from the range \"speed × (1 ± N %)\".\nThe path shape is the same, the pace along it changes; "
+    "the mean speed ≈ the set one. The schedule is the same in all runs (comparison of predictors on the same motion).\n"
+    "0 % — constant pace; 100 % — from a stop to double speed. C1 does not use it.")
 RESOLUTIONS = [(640, 480), (800, 600), (1280, 720)]
-MAX_RENDER_WIDTH = 1400  # ширше -- рендеримо менше і масштабуємо
-PANEL_WIDTH = 350  # ширина лівої панелі (разом зі смугою прокрутки), px
-WINDOW_SIZE = (1440, 860)  # бажаний розмір вікна; на меншому екрані -- під доступну площу
+MAX_RENDER_WIDTH = 1400  # wider -- render smaller and scale
+PANEL_WIDTH = 350  # width of the left panel (including the scroll bar), px
+WINDOW_SIZE = (1440, 860)  # desired window size; on a smaller screen -- fit to the available area
 
 STYLE = """
 QWidget { background: #1c2027; color: #d6dbe3; font-size: 13px; }
@@ -132,13 +132,13 @@ QRadioButton:disabled, QCheckBox:disabled { color: #5d6573; }
 
 
 def segment_label(seg):
-    """Мітка фази сценарію (trajectory.py) -> підпис у плашці."""
-    names = {"visible": "ціль видно", "hidden": "ціль зникла", "move": "рух", "stop": "зупинка",
-             "front": "спереду", "zenith": "біля зеніту", "back": "позаду"}
+    """Scenario phase label (trajectory.py) -> caption in the plaque."""
+    names = {"visible": "target visible", "hidden": "target hidden", "move": "moving", "stop": "stop",
+             "front": "in front", "zenith": "near zenith", "back": "behind"}
     if isinstance(seg, str) and seg.startswith("leg"):
-        return f"відрізок {int(seg[3:]) + 1}"
+        return f"segment {int(seg[3:]) + 1}"
     if isinstance(seg, str) and seg.startswith("wp"):
-        return f"до точки {int(seg[2:]) + 2}"
+        return f"to point {int(seg[2:]) + 2}"
     return names.get(seg, str(seg))
 
 
@@ -153,8 +153,8 @@ def qcolor_bgr(bgr):
 
 
 def compact_combo(cb, min_chars=8):
-    """Список не розтягує панель під найдовший пункт: сам віджет вужчий (текст
-    обрізається), а розкритий список -- на всю ширину пунктів."""
+    """The list does not stretch the panel to the longest item: the widget itself is narrower (the text
+    is clipped), and the popup list is as wide as the items."""
     cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     cb.setMinimumContentsLength(min_chars)
     cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -165,13 +165,13 @@ def compact_combo(cb, min_chars=8):
     return cb
 
 
-# ---------------------------------------------------------------- конвеєр у потоці
+# ---------------------------------------------------------------- pipeline in a thread
 class PipelineWorker(QObject):
-    """Збирає і крутить TrackingPipeline у фоновому потоці.
+    """Builds and runs TrackingPipeline in a background thread.
 
-    frame_ready(dict) -- стан кожного кадру (кадр з накладками, кути, ціль,
-    стан сцени); status(str) -- повідомлення; finished(str) -- текст помилки
-    або порожній рядок.
+    frame_ready(dict) -- the state of each frame (frame with overlays, angles, target,
+    scene state); status(str) -- messages; finished(str) -- error text
+    or an empty string.
     """
 
     frame_ready = Signal(object)
@@ -181,7 +181,7 @@ class PipelineWorker(QObject):
     def __init__(self, opts, log_dir=None):
         super().__init__()
         self.opts = opts
-        self.log_dir = log_dir  # None -- прогін не записується, інакше папка прогонів (runs)
+        self.log_dir = log_dir  # None -- the run is not recorded, otherwise the runs folder (runs)
         self.logger = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="Pipeline", daemon=True)
@@ -203,7 +203,7 @@ class PipelineWorker(QObject):
     def _run(self):
         error = ""
         try:
-            self.status.emit("Запуск…")
+            self.status.emit("Starting…")
             self.pipeline = build_pipeline(self.opts, log=self.status.emit)
             if self.log_dir:
                 o = self.opts
@@ -217,11 +217,11 @@ class PipelineWorker(QObject):
                                  note="gui", opts=o)
                 self.logger = start_run_logging(self.pipeline, self.log_dir, cfg)
             if not self._stop.is_set():
-                self.status.emit("Камера їде в домашню позицію…")
-                self.pipeline.home(details="старт")
-                delay = (f" · затримка камери {config.CAMERA_DELAY_S * 1000:.0f} мс"
+                self.status.emit("The camera is moving to the home position…")
+                self.pipeline.home(details="start")
+                delay = (f" · camera delay {config.CAMERA_DELAY_S * 1000:.0f} ms"
                          if self.opts.source == "camera" else "")
-                self.status.emit("Працює" + delay + (f" · запис: {self.logger.path}" if self.logger else ""))
+                self.status.emit("Running" + delay + (f" · recording: {self.logger.path}" if self.logger else ""))
                 self.pipeline.run(self._stop, on_frame=self._on_frame)
         except Exception as exc:
             traceback.print_exc()
@@ -229,8 +229,8 @@ class PipelineWorker(QObject):
         finally:
             p = self.pipeline
             if p is not None:
-                # Як у main.py: додому (без очікування), закрити лог, драйвер і камеру.
-                for action in (lambda: p.home(wait=False, details="вихід"),
+                # As in main.py: home (without waiting), close the log, the driver and the camera.
+                for action in (lambda: p.home(wait=False, details="exit"),
                                lambda: finish_run_logging(p, self.logger), p.driver.close, p.camera.close):
                     try:
                         action()
@@ -247,8 +247,8 @@ class PipelineWorker(QObject):
                                           state["detections"], ctx=state["ctx"],
                                           searching=state.get("searching", False))
         payload["scene"] = p.camera.scene_state() if hasattr(p.camera, "scene_state") else None
-        # Кут камери для оглядової сцени: виміряний на момент, який показує кадр
-        # (у симуляції -- t_display), інакше зараз.
+        # Camera angle for the overview scene: measured at the moment the frame shows
+        # (in simulation -- t_display), otherwise now.
         t = truth["t_display"] if truth else clock.now()
         payload["meas_scene"] = p.driver.angles_at(t)
         payload["frame_angles"] = ((truth["cam_pan"], truth["cam_tilt"]) if truth
@@ -265,25 +265,25 @@ class PipelineWorker(QObject):
         return True
 
 
-# ---------------------------------------------------------------- вставка "Кадр камери"
+# ---------------------------------------------------------------- "Camera frame" inset
 from gui_testmode import ResultsDialog, TestDialog, TestPlan, make_series_worker  # noqa: E402
 
-# Режим тесту: серія прогонів на штучних сценах (gui_testmode.py).
+# Test mode: a series of runs on synthetic scenes (gui_testmode.py).
 SeriesWorker = make_series_worker(PipelineWorker)
 
 
 class InsetView(QWidget):
-    """Кадр трекера в синій заокругленій рамці; клік -- збільшити/зменшити."""
+    """The tracker frame in a blue rounded border; click -- enlarge/shrink."""
 
     clicked = Signal()
-    CAPTION_H = 22  # висота вкладки-підпису над рамкою
+    CAPTION_H = 22  # height of the caption tab above the border
 
     def __init__(self, parent):
         super().__init__(parent)
         self._image = None
         self.enlarged = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Клік — збільшити / зменшити")
+        self.setToolTip("Click — enlarge / shrink")
 
     def set_image(self, image):
         self._image = image
@@ -314,16 +314,16 @@ class InsetView(QWidget):
             p.restore()
         else:
             p.setPen(QColor("#8a94a3"))
-            p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, "Немає кадру")
+            p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, "No frame")
         p.setPen(QPen(QColor("#3b82f6"), 3))
         p.drawPath(path)
-        # Підпис-вкладка над рамкою.
+        # Caption tab above the border.
         font = QFont(self.font())
         font.setPointSizeF(9.5)
         font.setBold(True)
         p.setFont(font)
-        text = "Кадр камери" + ("  (клік — зменшити)" if self.enlarged else "")
-        # Вкладка не ширша за рамку: на вузькій вставці текст обрізається.
+        text = "Camera frame" + ("  (click — shrink)" if self.enlarged else "")
+        # The tab is not wider than the border: on a narrow inset the text is clipped.
         max_tw = max(self.width() - 20, 30)
         text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max_tw - 18)
         tw = min(p.fontMetrics().horizontalAdvance(text) + 18, max_tw)
@@ -336,23 +336,23 @@ class InsetView(QWidget):
         p.end()
 
 
-# ---------------------------------------------------------------- оглядова сцена
+# ---------------------------------------------------------------- overview scene
 class SceneView(QWidget):
-    """Оглядова 3D-сцена: зображення рендерера + плашки, легенда, кнопки, вставка.
+    """Overview 3D scene: the renderer image + plaques, legend, buttons, inset.
 
-    Розкладка (layout_children) не дає накладкам перекриватися за будь-якого розміру:
-    кнопки -- ліворуч унизу; легенда -- праворуч унизу, а якщо поруч із кнопками не
-    вміщується -- над ними; вставка -- праворуч угорі, не нижче легенди і не ширша, ніж
-    дозволяє плашка зліва (PLAQUE_MIN_W); плашка переносить рядки по своїй ширині.
+    The layout (layout_children) keeps the overlays from overlapping at any size:
+    buttons -- bottom left; legend -- bottom right, and if it does not fit next to the buttons --
+    above them; inset -- top right, not below the legend and not wider than
+    the plaque on the left allows (PLAQUE_MIN_W); the plaque wraps lines to its width.
     """
 
     view_changed = Signal()
 
-    LEGEND = [(COLOR_TRUE, "Напрям на ціль"), (COLOR_AXIS, "Вісь камери (виміряний кут)"),
-              (COLOR_CMD, "Уставка на MCU (команда)"), (COLOR_EST, "Оцінка фільтра")]
+    LEGEND = [(COLOR_TRUE, "Direction to target"), (COLOR_AXIS, "Camera axis (measured angle)"),
+              (COLOR_CMD, "Setpoint on MCU (command)"), (COLOR_EST, "Filter estimate")]
     MARGIN = 12
-    PLAQUE_MIN_W = 220  # плашці «t = …» лишається щонайменше стільки ліворуч від вставки
-    INSET_MIN_H = 70  # менша вставка не показується
+    PLAQUE_MIN_W = 220  # the "t = …" plaque keeps at least this much to the left of the inset
+    INSET_MIN_H = 70  # a smaller inset is not shown
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -360,8 +360,8 @@ class SceneView(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.orbit = OrbitCamera("back")
         self._image = None
-        self.time_text = "t = 0.0 с"
-        self.mode_text = "Очікування"
+        self.time_text = "t = 0.0 s"
+        self.mode_text = "Waiting"
         self.extra_text = ""
         self._drag = None
         self._legend_rect = QRectF()
@@ -369,8 +369,8 @@ class SceneView(QWidget):
         self.inset = InsetView(self)
         self.inset.clicked.connect(self._toggle_inset)
         self._buttons = []
-        for text, slot in (("Ззаду", lambda: self._preset("back")), ("Зверху", lambda: self._preset("top")),
-                           ("Збоку", lambda: self._preset("side")), ("+", lambda: self._zoom(1 / 1.25)),
+        for text, slot in (("Back", lambda: self._preset("back")), ("Top", lambda: self._preset("top")),
+                           ("Side", lambda: self._preset("side")), ("+", lambda: self._zoom(1 / 1.25)),
                            ("−", lambda: self._zoom(1.25))):
             b = QPushButton(text, self)
             b.setObjectName("view")
@@ -409,7 +409,7 @@ class SceneView(QWidget):
     def layout_children(self):
         m = self.MARGIN
         w, h = self.width(), self.height()
-        # Кнопки вигляду -- ліворуч унизу.
+        # View buttons -- bottom left.
         x, bh = m, 0
         for b in self._buttons:
             hint = b.sizeHint()
@@ -418,13 +418,13 @@ class SceneView(QWidget):
             x += bw + 6
             bh = max(bh, hint.height())
         buttons_right, buttons_top = x - 6, h - bh - m
-        # Легенда -- праворуч унизу; якщо налазить на кнопки -- над ними.
+        # Legend -- bottom right; if it overlaps the buttons -- above them.
         lw, lh = self._legend_size()
         top = h - lh - m
         if w - lw - m < buttons_right + m:
             top = buttons_top - 6 - lh
         self._legend_rect = QRectF(w - lw - m, top, lw, lh)
-        # Вставка -- праворуч угорі, між верхом і легендою, ліворуч лишається місце плашці.
+        # Inset -- top right, between the top and the legend, room left for the plaque on the left.
         cap = InsetView.CAPTION_H
         aspect = self.inset.aspect()
         frac = 0.62 if self.inset.enlarged else 0.33
@@ -454,7 +454,7 @@ class SceneView(QWidget):
         tw = max(fm.horizontalAdvance(t) for _, t in self.LEGEND)
         return tw + 64, row_h * len(self.LEGEND) + 14
 
-    # ---- миша: ЛКМ -- орбіта, ПКМ -- зсув, колесо -- зум ----
+    # ---- mouse: LMB -- orbit, RMB -- pan, wheel -- zoom ----
     def mousePressEvent(self, event):
         self._drag = (event.button(), event.position())
 
@@ -479,7 +479,7 @@ class SceneView(QWidget):
         self.orbit.zoom(0.88 ** steps)
         self.view_changed.emit()
 
-    # ---- малювання ----
+    # ---- drawing ----
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -507,8 +507,8 @@ class SceneView(QWidget):
         if self.extra_text:
             lines.append((small, self.extra_text, QColor("#9fb0c6")))
         pad_x, pad_y = 14, 9
-        # Ширина -- за найдовшим рядком, але не більше місця ліворуч від вставки;
-        # довші рядки переносяться по словах.
+        # Width -- by the longest line, but not more than the room left of the inset;
+        # longer lines are wrapped by words.
         text_w = max(QFontMetricsF(f).horizontalAdvance(t) for f, t, _ in lines) + 2
         text_w = max(min(text_w, self._plaque_max_w - 2 * pad_x), 60)
         flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop) | int(Qt.TextFlag.TextWordWrap)
@@ -537,7 +537,7 @@ class SceneView(QWidget):
             y += row_h
 
 
-# ---------------------------------------------------------------- головне вікно
+# ---------------------------------------------------------------- main window
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -547,9 +547,9 @@ class MainWindow(QMainWindow):
         self._payload = None
         self._dirty = True
         self._run_t0 = None
-        self._test_plan = TestPlan()  # останній план режиму тесту (заповнює вікно наступного разу)
-        self._series_dir = None  # папка завершеної серії -- показати результати після finished
-        self._preview_key = self._preview_path = None  # кеш траєкторії для попереднього перегляду
+        self._test_plan = TestPlan()  # the last test mode plan (fills the window next time)
+        self._series_dir = None  # folder of a finished series -- show the results after finished
+        self._preview_key = self._preview_path = None  # trajectory cache for the preview
 
         self.scene = Scene()
         self.renderer = Renderer(self.scene.ground)
@@ -565,15 +565,15 @@ class MainWindow(QMainWindow):
         right.setSpacing(6)
         title = QLabel(TITLE)
         title.setObjectName("title")
-        title.setWordWrap(True)  # на вузькому вікні -- у два рядки, а не розпирає ширину
+        title.setWordWrap(True)  # on a narrow window -- in two lines instead of widening
         right.addWidget(title)
         self.view = SceneView()
         self.view.view_changed.connect(self._mark_dirty)
         right.addWidget(self.view, 1)
-        caption = QLabel("Позначки: червона — напрям на ціль (правда сцени); синя — вісь камери за "
-                         "виміряним кутом серво; фіолетова — уставка, надіслана на MCU; зелена — оцінка "
-                         "фільтра (Target предиктора в кутах); синій каркас — поле зору камери трекера; "
-                         "рожева крива — слід цілі. Миша: ЛКМ — обертати, колесо — зум, ПКМ — зсув.")
+        caption = QLabel("Marks: red — direction to the target (scene truth); blue — camera axis by the "
+                         "measured servo angle; violet — setpoint sent to the MCU; green — filter "
+                         "estimate (predictor Target in angles); blue wireframe — tracker camera field of view; "
+                         "pink curve — target trail. Mouse: LMB — orbit, wheel — zoom, RMB — pan.")
         caption.setObjectName("caption")
         caption.setWordWrap(True)
         right.addWidget(caption)
@@ -588,12 +588,12 @@ class MainWindow(QMainWindow):
         self.timer.start(33)
 
     def show_fitted(self):
-        """Показати вікно в межах доступної площі екрана (без панелі задач).
+        """Show the window within the available screen area (without the taskbar).
 
-        Бажаний розмір WINDOW_SIZE на ноутбуці (1366×768, або 1920×1080 з масштабом
-        150 % -- 1280×720 логічних) більший за екран, і низ вікна з кнопками сцени й
-        підписом опинявся б за краєм. Якщо екран менший за мінімальний розмір вікна --
-        розгорнути на весь екран (ліва панель і так прокручується).
+        The desired size WINDOW_SIZE on a laptop (1366×768, or 1920×1080 at 150 %
+        scaling -- 1280×720 logical) is larger than the screen, and the bottom of the window with the scene buttons and
+        the caption would end up beyond the edge. If the screen is smaller than the minimum window size --
+        maximize it (the left panel scrolls anyway).
         """
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
@@ -605,14 +605,14 @@ class MainWindow(QMainWindow):
         if avail.width() < min_hint.width() + 40 or avail.height() < min_hint.height() + 60:
             self.showMaximized()
             return
-        # Рамка й заголовок вікна ОС не входять у resize -- запас ~40 px по висоті.
+        # The OS window frame and title are not included in resize -- a margin of ~40 px in height.
         w = min(WINDOW_SIZE[0], avail.width() - 20)
         h = min(WINDOW_SIZE[1], avail.height() - 50)
         self.resize(w, h)
         self.move(avail.x() + (avail.width() - w) // 2, avail.y() + max(0, (avail.height() - h - 40) // 2))
         self.show()
 
-    # ---- ліва панель ----
+    # ---- left panel ----
     def _build_panel(self):
         panel = QWidget()
         panel.setObjectName("panel")
@@ -620,13 +620,13 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(8, 4, 8, 8)
         v.setSpacing(6)
 
-        g = QGroupBox("Джерело відео")
+        g = QGroupBox("Video source")
         f = QFormLayout(g)
-        self.rb_camera = QRadioButton("Реальна камера")
-        self.rb_camera.setToolTip("Кадри з USB-камери на установці. Параметри симуляції неактивні.")
-        self.rb_sim = QRadioButton("Симуляція (віртуальна камера)")
-        self.rb_sim.setToolTip("Кадри рендеряться у віртуальній 3D-сцені з кутів, які виміряли "
-                               "потенціометри справжніх серво (режим HIL). Ціль літає за обраним сценарієм.")
+        self.rb_camera = QRadioButton("Real camera")
+        self.rb_camera.setToolTip("Frames from the USB camera on the rig. Simulation parameters are inactive.")
+        self.rb_sim = QRadioButton("Simulation (virtual camera)")
+        self.rb_sim.setToolTip("Frames are rendered in a virtual 3D scene from the angles measured by "
+                               "the potentiometers of the real servos (HIL mode). The target flies by the chosen scenario.")
         self.rb_sim.setChecked(True)
         self.source_group = QButtonGroup(self)
         for rb in (self.rb_camera, self.rb_sim):
@@ -635,55 +635,55 @@ class MainWindow(QMainWindow):
             rb.toggled.connect(self._on_options_changed)
         self.sp_camera = QSpinBox()
         self.sp_camera.setRange(0, 9)
-        self.sp_camera.setToolTip("Номер USB-камери в системі (0 — перша). Якщо не відкривається, спробуйте 1.")
-        f.addRow("Індекс камери", self.sp_camera)
+        self.sp_camera.setToolTip("USB camera number in the system (0 — the first). If it does not open, try 1.")
+        f.addRow("Camera index", self.sp_camera)
         self.sp_cam_delay = QSpinBox()
         self.sp_cam_delay.setRange(0, 500)
         self.sp_cam_delay.setSingleStep(10)
-        self.sp_cam_delay.setSuffix(" мс")
+        self.sp_cam_delay.setSuffix(" ms")
         self.sp_cam_delay.setValue(int(round(config.REAL_CAMERA_DELAY_S * 1000)))
         self.sp_cam_delay.setToolTip(
-            "На скільки кадр реальної камери знято раніше, ніж отримано (CAMERA_DELAY_S, як --camera-delay).\n"
-            f"За замовчуванням {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс — оцінка з живих прогонів. Замале "
-            "значення розгойдує камеру навколо цілі, що стоїть;\nзавелике лише трохи сповільнює наведення. "
-            "Перевірити за своїми прогонами: python analyze.py camdelay runs/<прогони> (docs/REAL_CAMERA.md).\n"
-            "У симуляції не діє — там «Латентність камери».")
-        f.addRow("Затримка камери", self.sp_cam_delay)
+            "How much earlier the real camera frame was captured than received (CAMERA_DELAY_S, as --camera-delay).\n"
+            f"Default {config.REAL_CAMERA_DELAY_S * 1000:.0f} ms — an estimate from live runs. A too small "
+            "value makes the camera oscillate around a standing target;\na too large one only slightly slows the aiming. "
+            "Check with your own runs: python analyze.py camdelay runs/<runs> (docs/REAL_CAMERA.md).\n"
+            "Has no effect in simulation — there it is \"Camera latency\".")
+        f.addRow("Camera delay", self.sp_cam_delay)
         self.sp_cam_delay.valueChanged.connect(self._on_options_changed)
         v.addWidget(g)
 
-        g = QGroupBox("Сервоприводи (Arduino)")
-        g.setToolTip("Завжди справжні серво: Arduino з pan_tilt_control.ino по Serial.")
+        g = QGroupBox("Servos (Arduino)")
+        g.setToolTip("Always real servos: Arduino with pan_tilt_control.ino over Serial.")
         f = QFormLayout(g)
         row = QHBoxLayout()
         self.cb_port = compact_combo(QComboBox())
         self.cb_port.setEditable(True)
-        self.cb_port.setToolTip("Serial-порт Arduino (COM3 тощо). Можна вписати вручну. "
-                                "Закрийте Serial Monitor в Arduino IDE — інакше порт зайнятий.")
+        self.cb_port.setToolTip("Arduino serial port (COM3 etc.). Can be typed manually. "
+                                "Close the Serial Monitor in the Arduino IDE — otherwise the port is busy.")
         self.bt_ports = QToolButton()
         self.bt_ports.setText("⟳")
-        self.bt_ports.setToolTip("Оновити список портів")
+        self.bt_ports.setToolTip("Refresh the port list")
         self.bt_ports.clicked.connect(self._refresh_ports)
         row.addWidget(self.cb_port)
         row.addWidget(self.bt_ports)
-        f.addRow("COM-порт", row)
-        self.ch_calibrate = QCheckBox("Калібрувати потенціометри при старті")
-        self.ch_calibrate.setToolTip("Серво по черзі повільно пройдуть свої межі (~10–20 с), калібрування "
-                                     "збережеться в EEPROM. Потрібно один раз і після зміни меж "
-                                     "або перестановки кронштейна.\nСерія «🧪 Тест…» калібрує на старті "
-                                     "завжди, незалежно від цього прапорця.")
+        f.addRow("COM port", row)
+        self.ch_calibrate = QCheckBox("Calibrate potentiometers at start")
+        self.ch_calibrate.setToolTip("The servos slowly go through their limits one by one (~10–20 s), the calibration "
+                                     "is saved in EEPROM. Needed once and after changing the limits "
+                                     "or remounting the bracket.\nThe \"🧪 Test…\" series always calibrates at start, "
+                                     "regardless of this checkbox.")
         f.addRow(self.ch_calibrate)
-        self.ch_log = QCheckBox("Записувати прогін у runs/")
+        self.ch_log = QCheckBox("Record the run in runs/")
         self.ch_log.setChecked(True)
-        self.ch_log.setToolTip("Записати прогін у runs/<дата>_<сценарій>_<режим>/: frames/servo/truth/"
-                               "events/cmds.csv і config.json (опис — docs/METRICS.md).\n"
-                               "Метрики: python analyze.py run <папка> --plot")
+        self.ch_log.setToolTip("Record the run in runs/<date>_<scenario>_<mode>/: frames/servo/truth/"
+                               "events/cmds.csv and config.json (description — docs/METRICS.md).\n"
+                               "Metrics: python analyze.py run <folder> --plot")
         f.addRow(self.ch_log)
         v.addWidget(g)
 
         v.addWidget(self._build_pipeline_group())
 
-        g = QGroupBox("Параметри симуляції")
+        g = QGroupBox("Simulation parameters")
         self.sim_group = g
         f = QFormLayout(g)
         f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -691,8 +691,8 @@ class MainWindow(QMainWindow):
         self.cb_res = QComboBox()
         for w, h in RESOLUTIONS:
             self.cb_res.addItem(f"{w}×{h}", (w, h))
-        self.cb_res.setToolTip("Роздільність кадру віртуальної камери. Більша — точніше, але повільніший рендер.")
-        f.addRow("Роздільність", self.cb_res)
+        self.cb_res.setToolTip("Virtual camera frame resolution. Larger — more accurate, but slower rendering.")
+        f.addRow("Resolution", self.cb_res)
         self.cb_scenario = QComboBox()
         for key in settings.SCENARIOS:
             self.cb_scenario.addItem(SCENARIO_NAMES[key], key)
@@ -703,56 +703,56 @@ class MainWindow(QMainWindow):
         self.cb_scenario.setToolTip(SCENARIO_TIPS[self.cb_scenario.currentData()])
         compact_combo(self.cb_res)
         compact_combo(self.cb_scenario)
-        f.addRow("Сценарій", self.cb_scenario)
-        self.sp_speed = self._dspin(0.2, MAX_SPEED_M_S, settings.DEFAULT_SPEED_M_S, 0.5, " м/с",
-                                    f"Середня лінійна швидкість цілі вздовж траєкторії, 0.2–{MAX_SPEED_M_S:.0f} м/с.\n"
-                                    "Кутова швидкість ≈ лінійна / відстань: 8 м/с на 8 м ≈ 57 °/с. "
-                                    "Серво повертається до ~150 °/с (обмеження регулятора), тож на великих "
-                                    "швидкостях ціль вилітатиме з кадру.\n"
-                                    "Сценарій C1 її не використовує: там кутова швидкість росте "
-                                    "ступенями 10, 20, … 90 °/с.")
-        f.addRow("Швидкість об'єкта", self.sp_speed)
+        f.addRow("Scenario", self.cb_scenario)
+        self.sp_speed = self._dspin(0.2, MAX_SPEED_M_S, settings.DEFAULT_SPEED_M_S, 0.5, " m/s",
+                                    f"Mean linear target speed along the trajectory, 0.2–{MAX_SPEED_M_S:.0f} m/s.\n"
+                                    "Angular velocity ≈ linear / distance: 8 m/s at 8 m ≈ 57 °/s. "
+                                    "The servo turns up to ~150 °/s (controller limit), so at high "
+                                    "speeds the target will leave the frame.\n"
+                                    "Scenario C1 does not use it: there the angular velocity grows "
+                                    "in steps 10, 20, … 90 °/s.")
+        f.addRow("Object speed", self.sp_speed)
         self.sp_speed_var = QSpinBox()
         self.sp_speed_var.setRange(0, int(round(MAX_SPEED_VAR * 100)))
         self.sp_speed_var.setSingleStep(10)
         self.sp_speed_var.setSuffix(" %")
         self.sp_speed_var.setValue(0)
         self.sp_speed_var.setToolTip(SPEED_VAR_TIP)
-        f.addRow("Зміна швидкості ±", self.sp_speed_var)
-        self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " м",
-                                       "Середня відстань від установки до цілі. Ближче — та сама швидкість "
-                                       "дає більшу кутову швидкість, а ціль у кадрі більша.")
-        f.addRow("Відстань до цілі", self.sp_distance)
-        # Не нижче 2.5 м: траєкторії коливаються по висоті на ±1.2 м, а камера (на 1.2 м)
-        # нижче горизонту не опускається (tilt 180° -- горизонт, це межа TILT_MAX).
-        self.sp_height = self._dspin(2.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " м",
-                                     "Висота центру траєкторії над землею (камера — на 1.2 м і нижче "
-                                     "горизонту не дивиться, тому не менше 2.5 м).\n"
-                                     "Сценарії complex, complex_front, sweep, overhead, dome, random її не використовують: "
-                                     "висоту в них задає кут tilt.")
-        f.addRow("Висота траєкторії", self.sp_height)
+        f.addRow("Speed change ±", self.sp_speed_var)
+        self.sp_distance = self._dspin(3.0, 40.0, settings.DEFAULT_DISTANCE_M, 0.5, " m",
+                                       "Mean distance from the rig to the target. Closer — the same speed "
+                                       "gives a higher angular velocity, and the target in the frame is larger.")
+        f.addRow("Distance to target", self.sp_distance)
+        # Not below 2.5 m: trajectories oscillate in height by ±1.2 m, and the camera (at 1.2 m)
+        # does not go below the horizon (tilt 180° -- the horizon, this is the TILT_MAX limit).
+        self.sp_height = self._dspin(2.5, 10.0, settings.DEFAULT_HEIGHT_M, 0.5, " m",
+                                     "Height of the trajectory center above the ground (the camera is at 1.2 m and does not "
+                                     "look below the horizon, so not less than 2.5 m).\n"
+                                     "Scenarios complex, complex_front, sweep, overhead, dome, random do not use it: "
+                                     "the height there is set by the tilt angle.")
+        f.addRow("Trajectory height", self.sp_height)
         self.sp_hfov = self._dspin(20.0, 100.0, settings.DEFAULT_HFOV_DEG, 1.0, "°",
-                                   "Горизонтальний кут огляду віртуальної камери; вертикальний рахується з "
-                                   "пропорції кадру.\nДля порівняння з реальною камерою поставте її кут огляду "
-                                   "(CAMERA_HFOV_DEG у config.py).")
-        f.addRow("Кут огляду HFOV", self.sp_hfov)
+                                   "Horizontal field of view of the virtual camera; the vertical one is computed from "
+                                   "the frame aspect ratio.\nFor comparison with the real camera set its field of view "
+                                   "(CAMERA_HFOV_DEG in config.py).")
+        f.addRow("Field of view HFOV", self.sp_hfov)
         self.lb_vfov = QLabel()
         self.lb_vfov.setObjectName("status")
-        self.lb_vfov.setToolTip("Вертикальний кут огляду пінхол-камери з тією самою фокусною відстанню")
+        self.lb_vfov.setToolTip("Vertical field of view of a pinhole camera with the same focal length")
         f.addRow(self.lb_vfov)
-        self.sp_size = self._dspin(0.2, 3.0, settings.DEFAULT_TARGET_SIZE_M, 0.1, " м",
-                                   "Розмах цілі-дрона (від пропелера до пропелера). Замала далеко — "
-                                   "детектор її не побачить (MIN_CONTOUR_AREA).")
-        f.addRow("Розмір цілі", self.sp_size)
+        self.sp_size = self._dspin(0.2, 3.0, settings.DEFAULT_TARGET_SIZE_M, 0.1, " m",
+                                   "Span of the drone target (from propeller to propeller). Too small at a distance — "
+                                   "the detector will not see it (MIN_CONTOUR_AREA).")
+        f.addRow("Target size", self.sp_size)
         self.sp_latency = QSpinBox()
         self.sp_latency.setRange(0, 500)
         self.sp_latency.setSingleStep(10)
-        self.sp_latency.setSuffix(" мс")
+        self.sp_latency.setSuffix(" ms")
         self.sp_latency.setValue(int(round(settings.DEFAULT_LATENCY_S * 1000)))
-        self.sp_latency.setToolTip("Імітована затримка камери: кадр показує сцену такою, якою вона "
-                                   "була стільки мілісекунд тому.\nРегулятор вважає її рівною CAMERA_DELAY_S "
-                                   "(50 мс); інше значення перевіряє вплив помилки цієї оцінки.")
-        f.addRow("Латентність камери", self.sp_latency)
+        self.sp_latency.setToolTip("Simulated camera delay: the frame shows the scene as it "
+                                   "was that many milliseconds ago.\nThe controller assumes it equal to CAMERA_DELAY_S "
+                                   "(50 ms); another value tests the effect of an error in this estimate.")
+        f.addRow("Camera latency", self.sp_latency)
         for w in (self.cb_res, self.cb_scenario):
             w.currentIndexChanged.connect(self._on_options_changed)
         for w in (self.sp_speed, self.sp_speed_var, self.sp_distance, self.sp_height, self.sp_hfov,
@@ -761,29 +761,29 @@ class MainWindow(QMainWindow):
         v.addWidget(g)
 
         row = QHBoxLayout()
-        self.bt_start = QPushButton("▶  Старт")
+        self.bt_start = QPushButton("▶  Start")
         self.bt_start.setObjectName("start")
         self.bt_start.clicked.connect(self.start)
-        self.bt_start.setToolTip("Відкрити порт Arduino, (за потреби) відкалібрувати, повести камеру "
-                                 "в домашню позицію і почати стеження")
-        self.bt_stop = QPushButton("■  Стоп")
+        self.bt_start.setToolTip("Open the Arduino port, calibrate (if needed), move the camera "
+                                 "to the home position and start tracking")
+        self.bt_stop = QPushButton("■  Stop")
         self.bt_stop.setObjectName("stop")
         self.bt_stop.clicked.connect(self.stop)
-        self.bt_stop.setToolTip("Зупинити стеження, повільно повернути камеру додому, закрити запис прогону")
+        self.bt_stop.setToolTip("Stop tracking, slowly return the camera home, close the run recording")
         self.bt_stop.setEnabled(False)
         row.addWidget(self.bt_start)
         row.addWidget(self.bt_stop)
         v.addLayout(row)
-        self.bt_test = QPushButton("🧪  Тест…")
+        self.bt_test = QPushButton("🧪  Test…")
         self.bt_test.clicked.connect(self.open_test)
-        self.bt_test.setToolTip("Режим тесту: серія прогонів на штучних сценах -- кілька сценаріїв, "
-                                "предикторів, швидкостей, зміни швидкості і параметрів траєкторії.\n"
-                                "Параметри -- у вікні, що відкриється; результати -- зведення метрик після серії.")
+        self.bt_test.setToolTip("Test mode: a series of runs on synthetic scenes -- several scenarios, "
+                                "predictors, speeds, speed changes and trajectory parameters.\n"
+                                "Parameters -- in the window that opens; results -- a metric summary after the series.")
         v.addWidget(self.bt_test)
-        self.lb_status = QLabel("Готово до запуску")
+        self.lb_status = QLabel("Ready to start")
         self.lb_status.setObjectName("status")
         self.lb_status.setWordWrap(True)
-        # Шлях прогону -- одне довге «слово»: без Ignored він розпирав би панель.
+        # The run path is one long "word": without Ignored it would widen the panel.
         self.lb_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lb_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.lb_status)
@@ -794,21 +794,21 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setFixedWidth(PANEL_WIDTH)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # Смуга прокрутки завжди на місці: інакше при її появі ширина вмісту стрибає.
+        # The scroll bar is always in place: otherwise the content width jumps when it appears.
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        # Горизонтально панель не прокручується ніколи. Інакше, якщо вміст хоч трохи
-        # ширший, QScrollArea при переході фокуса (Старт -> Стоп) підсуває до нього
-        # вміст убік, і панель «їде».
+        # The panel never scrolls horizontally. Otherwise, if the content is even slightly
+        # wider, QScrollArea shifts the content sideways toward it on a focus change (Start -> Stop),
+        # and the panel "drifts".
         hbar = scroll.horizontalScrollBar()
         hbar.valueChanged.connect(lambda v: v and hbar.setValue(0))
         self.panel_scroll = scroll
         return scroll
 
     def _fit_panel_width(self):
-        """Ширина лівої панелі -- не менше за мінімальну ширину вмісту.
+        """The left panel width -- not less than the minimum width of the content.
 
-        Мінімум вмісту залежить від шрифту системи і масштабу (стилі застосовуються
-        під час показу), тому рахується в showEvent, а не під час створення.
+        The content minimum depends on the system font and scaling (styles are applied
+        when shown), so it is computed in showEvent, not at creation.
         """
         scroll = self.panel_scroll
         panel = scroll.widget()
@@ -824,8 +824,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _registry_combo(registry, default, exclude=(), **where):
-        """Список компонентів з реєстру: текст -- meta title, дані -- ім'я, підказка -- meta tip.
-        exclude -- імена, які не показувати."""
+        """A component list from a registry: text -- meta title, data -- the name, tooltip -- meta tip.
+        exclude -- names not to show."""
         cb = QComboBox()
         for name in registry.names(**where):
             if name in exclude:
@@ -845,45 +845,45 @@ class MainWindow(QMainWindow):
         return cb
 
     def _build_pipeline_group(self):
-        """Детектор, прогноз руху і горизонт -- з реєстрів (нові з'являються самі)."""
-        g = QGroupBox("Конвеєр")
-        g.setToolTip("Компоненти обробки кадру. Списки заповнюються з реєстрів (tracker/registry.py): "
-                     "новий детектор чи предиктор з'являється тут без змін у GUI.\n"
-                     "Ціль серед кількох детекцій -- найбільша/найвпевненіша (селектор primary).")
+        """Detector, motion prediction and horizon -- from the registries (new ones appear by themselves)."""
+        g = QGroupBox("Pipeline")
+        g.setToolTip("Frame processing components. The lists are filled from the registries (tracker/registry.py): "
+                     "a new detector or predictor appears here without changes in the GUI.\n"
+                     "The target among several detections -- the largest/most confident (primary selector).")
         self.pipe_group = g
         f = QFormLayout(g)
         f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.cb_detector = self._registry_combo(DETECTORS, "red_blob", exclude=HIDDEN_DETECTORS)
-        f.addRow("Детектор", self.cb_detector)
+        f.addRow("Detector", self.cb_detector)
         self.cb_predictor = self._registry_combo(PREDICTORS, "ema", exclude=HIDDEN_PREDICTORS)
-        f.addRow("Прогноз руху", self.cb_predictor)
+        f.addRow("Motion prediction", self.cb_predictor)
         self.sp_horizon = QSpinBox()
         self.sp_horizon.setRange(0, 1000)
         self.sp_horizon.setSingleStep(10)
-        self.sp_horizon.setSuffix(" мс")
+        self.sp_horizon.setSuffix(" ms")
         self.sp_horizon.setValue(250)
-        self.sp_horizon.setToolTip("Горизонт прогнозу: на скільки вперед предиктор зсуває ціль, щоб "
-                                   "компенсувати затримку контуру (≈ τ_Σ з analyze.py latency).\n"
-                                   "Для режиму без прогнозу не використовується.")
-        f.addRow("Горизонт", self.sp_horizon)
+        self.sp_horizon.setToolTip("Prediction horizon: how far ahead the predictor shifts the target to "
+                                   "compensate the loop delay (≈ τ_Σ from analyze.py latency).\n"
+                                   "Not used for the mode without prediction.")
+        f.addRow("Horizon", self.sp_horizon)
 
-        self.ch_imm = QCheckBox("IMM: модель маневру (TA-IMM-FF)")
+        self.ch_imm = QCheckBox("IMM: maneuver model (TA-IMM-FF)")
         self.ch_imm.setChecked(bool(config.TAIMM_IMM))
         self.ch_imm.setToolTip(
-            "TA-IMM-FF з двома моделями руху (стала швидкість + маневр Зінгера). Без неї -- лише стала "
-            "швидкість (imm=false):\nкамера рухається спокійніше, але повільніше реагує на розвороти. "
-            "Лише для TA-IMM-FF.")
+            "TA-IMM-FF with two motion models (constant velocity + Singer maneuver). Without it -- only constant "
+            "velocity (imm=false):\nthe camera moves more calmly but reacts more slowly to reversals. "
+            "Only for TA-IMM-FF.")
         f.addRow(self.ch_imm)
         self.ch_imm.toggled.connect(self._on_options_changed)
 
-        self.ch_search = QCheckBox("Шукати ціль після втрати (радар)")
+        self.ch_search = QCheckBox("Search for the target after a loss (radar)")
         self.ch_search.setChecked(bool(config.SEARCH_ENABLED))
         self.ch_search.setToolTip(
-            f"Якщо ціль не видно довше {config.SEARCH_DELAY_S:g} с, камера оглядає передню півсферу змійкою: "
-            f"pan {config.SEARCH_PAN_MIN:g}–{config.SEARCH_PAN_MAX:g}° на кількох поясах tilt\n"
-            f"від горизонту до {180 - config.SEARCH_TILT_MIN:g}° над ним, {config.SEARCH_SPEED_DEG_S:g} °/с, "
-            "поки ціль знову не з'явиться в кадрі. Без прапорця камера стоїть на місці.\n"
-            "Діє і в серії «🧪 Тест…».")
+            f"If the target is not visible for longer than {config.SEARCH_DELAY_S:g} s, the camera scans the front hemisphere in a zigzag: "
+            f"pan {config.SEARCH_PAN_MIN:g}–{config.SEARCH_PAN_MAX:g}° on several tilt bands\n"
+            f"from the horizon up to {180 - config.SEARCH_TILT_MIN:g}° above it, {config.SEARCH_SPEED_DEG_S:g} °/s, "
+            "until the target appears in the frame again. Without the checkbox the camera stands still.\n"
+            "Also applies in the \"🧪 Test…\" series.")
         f.addRow(self.ch_search)
 
         self.lb_pipe_warn = QLabel()
@@ -895,15 +895,15 @@ class MainWindow(QMainWindow):
         return g
 
     def pipeline_warning(self):
-        """Попередження про несумісний вибір (детектор лише для реальної камери в симуляції)."""
+        """Warning about an incompatible choice (a real-camera-only detector in simulation)."""
         meta = DETECTORS.meta(self.cb_detector.currentData())
         if not self.rb_sim.isChecked() and self.sp_cam_delay.value() < 100:
-            return (f"⚠ Затримка камери {self.sp_cam_delay.value()} мс замала: реальна — 120–220 мс "
-                    f"(analyze.py camdelay). З меншою камера розгойдується і губить ціль; "
-                    f"рекомендовано {config.REAL_CAMERA_DELAY_S * 1000:.0f} мс.")
+            return (f"⚠ Camera delay {self.sp_cam_delay.value()} ms is too small: the real one is 120–220 ms "
+                    f"(analyze.py camdelay). With a smaller one the camera oscillates and loses the target; "
+                    f"recommended {config.REAL_CAMERA_DELAY_S * 1000:.0f} ms.")
         if self.rb_sim.isChecked() and not meta.get("sim_ok", True):
-            return (f"⚠ «{meta['title']}» працює лише з реальною камерою: у віртуальній сцені "
-                    "таких об'єктів немає, камера стоятиме.")
+            return (f"⚠ \"{meta['title']}\" works only with a real camera: there are no such objects "
+                    "in the virtual scene, the camera will stand still.")
         return ""
 
     @staticmethod
@@ -927,7 +927,7 @@ class MainWindow(QMainWindow):
         except Exception:
             ports = []
         self.cb_port.addItems(ports)
-        compact_combo(self.cb_port)  # ширина розкритого списку -- під нові пункти
+        compact_combo(self.cb_port)  # popup list width -- for the new items
         if current:
             self.cb_port.setCurrentText(current)
 
@@ -959,7 +959,7 @@ class MainWindow(QMainWindow):
         self.bt_stop.setEnabled(running)
         w, h = self.cb_res.currentData()
         self.lb_vfov.setText(f"VFOV = {settings.vfov_from_hfov(self.sp_hfov.value(), w, h):.1f}° "
-                             f"— з пропорції кадру {w}×{h}")
+                             f"— from the frame aspect ratio {w}×{h}")
         self.sp_speed_var.setEnabled(self.cb_scenario.currentData() != "C1")
 
     def sim_params(self):
@@ -971,32 +971,32 @@ class MainWindow(QMainWindow):
 
     def mode_text(self):
         if self.worker is not None and getattr(self.worker, "current_text", None):
-            return self.worker.current_text  # режим тесту: поточний прогін серії
+            return self.worker.current_text  # test mode: the current run of the series
         if self.rb_sim.isChecked():
-            src = f"Симуляція · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
+            src = f"Simulation · {SCENARIO_NAMES[self.cb_scenario.currentData()]}"
             if self.sp_speed_var.value() and self.cb_scenario.currentData() != "C1":
-                src += f" · швидкість ±{self.sp_speed_var.value()} %"
+                src += f" · speed ±{self.sp_speed_var.value()} %"
         else:
-            src = f"Реальна камера #{self.sp_camera.value()}"
+            src = f"Real camera #{self.sp_camera.value()}"
         return (f"{src} · {self.cb_detector.currentText()} · "
-                f"{self.cb_predictor.currentText()} · серво {self.cb_port.currentText().strip() or '—'}")
+                f"{self.cb_predictor.currentText()} · servo {self.cb_port.currentText().strip() or '—'}")
 
-    # ---- старт / стоп ----
+    # ---- start / stop ----
     def _predictor_accepts(self):
-        """Імена параметрів конструктора обраного предиктора."""
+        """Constructor parameter names of the chosen predictor."""
         try:
             return set(inspect.signature(PREDICTORS.factory(self.cb_predictor.currentData())).parameters)
         except (TypeError, ValueError, KeyError):
             return set()
 
     def predictor_params(self):
-        """Параметри предиктора з панелі (як --predictor-param), лише ті, які він приймає."""
+        """Predictor parameters from the panel (as --predictor-param), only those it accepts."""
         params = {"imm": self.ch_imm.isChecked()}
         accepted = self._predictor_accepts()
         return {k: v for k, v in params.items() if k in accepted}
 
     def options(self):
-        """PipelineOptions з панелі -- ті самі, що збирає main.py з аргументів."""
+        """PipelineOptions from the panel -- the same ones main.py builds from the arguments."""
         sim = self.rb_sim.isChecked()
         return PipelineOptions(source="sim" if sim else "camera", driver="serial",
                                port=self.cb_port.currentText().strip() or None,
@@ -1008,7 +1008,7 @@ class MainWindow(QMainWindow):
                                predictor=self.cb_predictor.currentData(),
                                predictor_params=self.predictor_params(),
                                horizon_s=self.sp_horizon.value() / 1000.0,
-                               # Як --camera-delay: для симуляції None -- CAMERA_DELAY_S з config.py.
+                               # As --camera-delay: for simulation None -- CAMERA_DELAY_S from config.py.
                                camera_delay_s=None if sim else self.sp_cam_delay.value() / 1000.0,
                                search=self.ch_search.isChecked())
 
@@ -1016,7 +1016,7 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             return
         if not self.cb_port.currentText().strip():
-            self.lb_status.setText("Вкажіть COM-порт Arduino.")
+            self.lb_status.setText("Specify the Arduino COM port.")
             return
         opts = self.options()
         self.overview.set_target_size(self.sp_size.value())
@@ -1032,7 +1032,7 @@ class MainWindow(QMainWindow):
 
     def stop(self):
         if self.worker is not None:
-            self.lb_status.setText("Зупинка…")
+            self.lb_status.setText("Stopping…")
             self.bt_stop.setEnabled(False)
             self.worker.stop()
 
@@ -1044,12 +1044,12 @@ class MainWindow(QMainWindow):
             saved = self.worker.logger.path if self.worker.logger else None
             series = self.worker if hasattr(self.worker, "series_dir") else None
         self.worker = None
-        text = f"Помилка: {error}" if error else "Зупинено"
+        text = f"Error: {error}" if error else "Stopped"
         if saved:
-            text += f". Прогін: {saved} (python analyze.py run {saved} --plot)"
+            text += f". Run: {saved} (python analyze.py run {saved} --plot)"
         if series is not None:
-            text = (f"{'Помилка: ' + error + '. ' if error else ''}Тест: виконано {len(series.done_runs)} з "
-                    f"{series.total} прогонів · {series.series_dir}")
+            text = (f"{'Error: ' + error + '. ' if error else ''}Test: completed {len(series.done_runs)} of "
+                    f"{series.total} runs · {series.series_dir}")
         self.lb_status.setText(text)
         self._update_enabled()
         self._mark_dirty()
@@ -1057,9 +1057,9 @@ class MainWindow(QMainWindow):
             path, self._series_dir = self._series_dir, None
             ResultsDialog(self, path).exec()
 
-    # ---- режим тесту ----
+    # ---- test mode ----
     def open_test(self):
-        """Модальне вікно плану серії; «Запустити» -- серія у фоновому потоці."""
+        """Modal series plan window; "Run" -- the series in a background thread."""
         if self.worker is not None:
             return
         port = self.cb_port.currentText().strip()
@@ -1067,18 +1067,18 @@ class MainWindow(QMainWindow):
         if dlg.exec() != TestDialog.DialogCode.Accepted or dlg.result_plan() is None:
             return
         if dlg.resume_dir():
-            # Продовження перерваної серії: план -- з її plan.json, поточний план вікна не змінюється.
+            # Resuming an interrupted series: the plan comes from its plan.json, the current window plan does not change.
             self.start_series(dlg.result_plan(), resume_dir=dlg.resume_dir())
             return
         self._test_plan = dlg.result_plan()
         self.start_series(self._test_plan)
 
     def start_series(self, plan, resume_dir=None):
-        """Запуск серії тестів за планом (порт, роздільність, кут огляду, затримка, розмір цілі -- з панелі)."""
+        """Start a test series by the plan (port, resolution, field of view, delay, target size -- from the panel)."""
         if self.worker is not None:
             return
         if not self.cb_port.currentText().strip():
-            self.lb_status.setText("Вкажіть COM-порт Arduino.")
+            self.lb_status.setText("Specify the Arduino COM port.")
             return
         base = self.options()
         self.overview.set_target_size(self.sp_size.value())
@@ -1103,7 +1103,7 @@ class MainWindow(QMainWindow):
             self.worker.join(3.0)
         super().closeEvent(event)
 
-    # ---- оновлення сцени ----
+    # ---- scene update ----
     def _on_frame(self, payload):
         self._payload = payload
         self._dirty = True
@@ -1124,7 +1124,7 @@ class MainWindow(QMainWindow):
             self.view.layout_children()
 
     def _scene_state(self):
-        """Стан для оглядової сцени: з останнього кадру конвеєра або попередній перегляд."""
+        """State for the overview scene: from the last pipeline frame or the preview."""
         payload = self._payload if self.worker is not None else None
         self.view.mode_text = self.mode_text()
         if payload is None:
@@ -1142,26 +1142,26 @@ class MainWindow(QMainWindow):
             t = scene["t_scen"]
             seg = scene["segment"]
             if isinstance(seg, (int, float)):
-                extra = f"ω = {seg} °/с"
+                extra = f"ω = {seg} °/s"
             else:
                 plain = ("harmonic", "sweep", "overhead", "dome")
-                extra = f"v = {scene.get('speed_m_s', 0.0):.1f} м/с"
+                extra = f"v = {scene.get('speed_m_s', 0.0):.1f} m/s"
                 if seg not in plain:
-                    extra += f" · фаза: {segment_label(seg)}"
+                    extra += f" · phase: {segment_label(seg)}"
         else:
             if self._run_t0 is None:
                 self._run_t0 = payload["t_cap"]
             t = payload["t_cap"] - self._run_t0
             extra = ""
-        det = "ціль знайдено" if payload["detection"] is not None else "ціль не знайдено"
-        self.view.time_text = f"t = {t:.1f} с"
-        self.view.extra_text = f"{extra}{' · ' if extra else ''}{det} · {payload['fps']:.0f} кадр/с"
+        det = "target found" if payload["detection"] is not None else "target not found"
+        self.view.time_text = f"t = {t:.1f} s"
+        self.view.extra_text = f"{extra}{' · ' if extra else ''}{det} · {payload['fps']:.0f} fps"
         return state, payload
 
     def _preview_state(self):
-        """До старту: установка в домашній позиції і (для симуляції) ціль у момент t = 0."""
-        self.view.time_text = "t = 0.0 с"
-        self.view.extra_text = "Натисніть «Старт»"
+        """Before start: the rig in the home position and (for simulation) the target at t = 0."""
+        self.view.time_text = "t = 0.0 s"
+        self.view.extra_text = "Press \"Start\""
         w, h = self.cb_res.currentData()
         state = {"cmd": settings.SIM_HOME, "meas": settings.SIM_HOME, "hfov": self.sp_hfov.value(),
                  "aspect": h / w}
@@ -1169,7 +1169,7 @@ class MainWindow(QMainWindow):
             p = self.sim_params()
             key = (self.cb_scenario.currentData(), p.distance_m, p.speed_m_s, p.height_m, p.speed_var)
             if self._preview_key != key:
-                # Траєкторія будується з оцінкою довжини (complex -- 12 тис. точок): лише коли змінились параметри.
+                # The trajectory is built with a length estimate (complex -- 12k points): only when the parameters changed.
                 traj = make_trajectory(*key)
                 self._preview_key = key
                 self._preview_path = (np.array(traj.sample(0.0, 0).pos),

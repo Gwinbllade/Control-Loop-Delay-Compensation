@@ -1,13 +1,13 @@
-"""Матриця експериментів (п. 5 ТЗ): послідовно запускає main.py для кожної комбінації.
+"""Experiment matrix (item 5 of the spec): runs main.py sequentially for each combination.
 
-  python experiments.py --tau 0.25 --main-args "--port COM3" --dry-run   показати план
-  python experiments.py --tau 0.25 --main-args "--port COM3"             виконати
+  python experiments.py --tau 0.25 --main-args "--port COM3" --dry-run   show the plan
+  python experiments.py --tau 0.25 --main-args "--port COM3"             run
 
-Кожен прогін -- окремий процес main.py з --duration і --no-display у
-runs/<серія>/<сценарій>_<режим>_h<горизонт>_<фільтр>_rNN. Вже завершені
-прогони (є runtime.json) пропускаються, тож серію можна перервати й
-продовжити. Пари (режим, фільтр), для яких немає предиктора в
-tracker.prediction.PREDICTORS, пропускаються з попередженням. Після серії: python analyze.py all runs/<серія> --tau <τ>.
+Each run is a separate main.py process with --duration and --no-display in
+runs/<series>/<scenario>_<mode>_h<horizon>_<filter>_rNN. Already completed
+runs (runtime.json present) are skipped, so a series can be interrupted and
+continued. Pairs (mode, filter) that have no predictor in
+tracker.prediction.PREDICTORS are skipped with a warning. After the series: python analyze.py all runs/<series> --tau <τ>.
 """
 
 import argparse
@@ -20,24 +20,24 @@ from tracker.prediction import implemented_filters, predictor_for
 
 SCENARIOS = ["C1", "C2", "C3", "C4", "C5"]
 MODES = ["reactive", "pred_img", "pred_ang"]
-HORIZON_FACTORS = [0.0, 0.5, 1.0, 1.5]  # частки τ для pred_ang
-# Для pred_ang з горизонтом τ: фільтри з ТЗ плюс усі інші, зареєстровані для pred_ang
-# (власні методи з tracker/prediction/ потрапляють у матрицю автоматично).
+HORIZON_FACTORS = [0.0, 0.5, 1.0, 1.5]  # fractions of τ for pred_ang
+# For pred_ang with horizon τ: the filters from the spec plus all others registered for pred_ang
+# (custom methods from tracker/prediction/ get into the matrix automatically).
 FILTERS = list(dict.fromkeys(["ema", "ab", "kalman"] + implemented_filters("pred_ang")))
-# C1: ступені ω по 5 с -- тривалість задає, до якої ω дійде сценарій.
+# C1: ω steps of 5 s each -- the duration determines which ω the scenario reaches.
 DURATIONS = {"C1": 90.0, "C2": 60.0, "C3": 60.0, "C4": 60.0, "C5": 60.0, "complex": 60.0,
              "complex_front": 60.0}
 LONG_RUN = {"scenario": "C2", "mode": "pred_ang", "duration": 30 * 60.0}
-# Фільтр для pred_img, розгортки горизонту pred_ang і тривалого прогону (--pred-filter).
+# Filter for pred_img, the pred_ang horizon sweep and the long run (--pred-filter).
 PRED_FILTER = "kalman"
 
 
 def plan(tau, repeats, scenarios, long_run=True, default_filter=PRED_FILTER):
-    """Список прогонів: dict(scenario, mode, horizon, filter, repeat, duration).
+    """List of runs: dict(scenario, mode, horizon, filter, repeat, duration).
 
-    reactive -- завжди з ema (базова лінія); pred_img і розгортка горизонту
-    pred_ang -- з default_filter (фільтр зі швидкістю, інакше горизонт ні на що
-    не впливає); решта фільтрів -- pred_ang з горизонтом τ.
+    reactive -- always with ema (baseline); pred_img and the pred_ang horizon
+    sweep -- with default_filter (a filter with velocity, otherwise the horizon affects
+    nothing); the remaining filters -- pred_ang with horizon τ.
     """
     runs = []
     for scenario in scenarios:
@@ -60,20 +60,20 @@ def run_id(r):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Матриця експериментів")
-    parser.add_argument("--tau", type=float, required=True, help="Сумарна затримка τ_Σ, с (analyze.py latency)")
+    parser = argparse.ArgumentParser(description="Experiment matrix")
+    parser.add_argument("--tau", type=float, required=True, help="Total latency τ_Σ, s (analyze.py latency)")
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--scenarios", nargs="+", default=SCENARIOS,
-                        help="Сценарії симуляції (tracker/sim/settings.SCENARIOS: complex, complex_front, "
-                             "C1–C5, sweep, overhead, dome, random); за замовч. C1–C5")
-    parser.add_argument("--series", default="matrix", help="Назва серії (підпапка runs/)")
+                        help="Simulation scenarios (tracker/sim/settings.SCENARIOS: complex, complex_front, "
+                             "C1–C5, sweep, overhead, dome, random); default C1–C5")
+    parser.add_argument("--series", default="matrix", help="Series name (subfolder of runs/)")
     parser.add_argument("--runs-dir", default="runs")
-    parser.add_argument("--main-args", default="", help='Додаткові аргументи main.py, напр. "--port COM3"')
-    parser.add_argument("--duration", type=float, default=None, help="Перевизначити тривалість кожного прогону, с")
-    parser.add_argument("--no-long", action="store_true", help="Без 30-хвилинного прогону")
-    parser.add_argument("--dry-run", action="store_true", help="Лише показати план")
+    parser.add_argument("--main-args", default="", help='Additional main.py arguments, e.g. "--port COM3"')
+    parser.add_argument("--duration", type=float, default=None, help="Override the duration of each run, s")
+    parser.add_argument("--no-long", action="store_true", help="Without the 30-minute run")
+    parser.add_argument("--dry-run", action="store_true", help="Only show the plan")
     parser.add_argument("--pred-filter", default=PRED_FILTER,
-                        help=f"Фільтр pred_img і розгортки горизонту pred_ang (за замовч. {PRED_FILTER})")
+                        help=f"Filter of pred_img and of the pred_ang horizon sweep (default {PRED_FILTER})")
     args = parser.parse_args(argv)
 
     series_dir = os.path.join(args.runs_dir, args.series)
@@ -88,9 +88,9 @@ def main(argv=None):
             r["duration"] = args.duration
         todo.append(r)
     for key, n in skipped.items():
-        print(f"Пропущено {n} прогонів {key}: такого предиктора ще немає (tracker/prediction).")
-    total_s = sum(r["duration"] + 8 for r in todo)  # + старт, home, закриття
-    print(f"До виконання: {len(todo)} прогонів, ~{total_s / 3600:.1f} год. Серія: {series_dir}")
+        print(f"Skipped {n} runs {key}: no such predictor yet (tracker/prediction).")
+    total_s = sum(r["duration"] + 8 for r in todo)  # + start, home, closing
+    print(f"To run: {len(todo)} runs, ~{total_s / 3600:.1f} h. Series: {series_dir}")
 
     for i, r in enumerate(todo, 1):
         rid = run_id(r)
@@ -100,20 +100,20 @@ def main(argv=None):
                "--filter", r["filter"], "--repeat", str(r["repeat"]), "--duration", str(r["duration"]),
                "--no-display", "--runs-dir", series_dir, "--run-id", rid]
         if args.dry_run:
-            print(f"[{i}/{len(todo)}] {'(готово) ' if done else ''}{' '.join(cmd[1:])}")
+            print(f"[{i}/{len(todo)}] {'(done) ' if done else ''}{' '.join(cmd[1:])}")
             continue
         if done:
             continue
         if os.path.exists(os.path.join(series_dir, rid)):
-            print(f"[{i}/{len(todo)}] {rid}: незавершений прогін -- перейменуйте або видаліть папку, пропускаю.")
+            print(f"[{i}/{len(todo)}] {rid}: unfinished run -- rename or delete the folder, skipping.")
             continue
         print(f"[{i}/{len(todo)}] {rid}")
         result = subprocess.run(cmd)
         if result.returncode != 0:
-            print(f"  main.py завершився з кодом {result.returncode} -- зупиняю серію.")
+            print(f"  main.py exited with code {result.returncode} -- stopping the series.")
             return result.returncode
     if not args.dry_run:
-        print(f"Готово. Аналіз: python analyze.py all {series_dir} --tau {args.tau}")
+        print(f"Done. Analysis: python analyze.py all {series_dir} --tau {args.tau}")
     return 0
 
 

@@ -1,53 +1,53 @@
-"""Предиктор рамки box: ціль частково в кадрі або крупним планом (насамперед людина).
+"""Box predictor box: a target partially in the frame or in close-up (primarily a person).
 
-Чому камера «бігає» за людиною (видно з прогонів live_* з yolox_person):
-1. Рамку обрізає край кадру (людина ближче за 2–3 м: голова або ноги поза кадром,
-   у живих прогонах верх обрізано в 50–100 % кадрів, низ -- у 30–100 %). Центр
-   такої рамки -- середина ВИДИМОЇ частини, а не людини: камера повертається, видима
-   частина зсувається разом з нею, і центр знову не в центрі кадру. По вертикалі це
-   розбіжний процес: наведення на центр видимої частини опускає камеру, доки голова
-   не вийде за верх кадру, далі рамка обрізана з обох боків і стрибає.
-2. Рамка нейромережі «дихає» (руки, нахил) на 5–15 % свого розміру. Для людини
-   крупним планом це 3–10° -- фільтр зі швидкістю (kalman, taimm) бачить у цьому
-   швидкість 20–60 °/с.
-3. Детекції часто немає (40–60 % кадрів), кадрів мало (≈ 7 кадр/с на CPU), і
-   ведення наосліп за цією хибною швидкістю (PRED_MAX_MISSED -- у кадрах, тобто
-   1.4 с при 7 кадр/с) заносить камеру на 60–75° до межі pan.
+Why the camera "runs" after a person (seen in the live_* runs with yolox_person):
+1. The box is clipped by the frame edge (a person closer than 2–3 m: the head or legs are outside the frame,
+   in live runs the top was clipped in 50–100 % of frames, the bottom -- in 30–100 %). The center
+   of such a box is the middle of the VISIBLE part, not of the person: the camera turns, the visible
+   part shifts with it, and the center is again not in the center of the frame. Vertically this is
+   a diverging process: aiming at the center of the visible part lowers the camera until the head
+   leaves the top of the frame, then the box is clipped on both sides and jumps.
+2. The neural network box "breathes" (arms, leaning) by 5–15 % of its size. For a person
+   in close-up this is 3–10° -- a filter with velocity (kalman, taimm) sees in it a
+   velocity of 20–60 °/s.
+3. A detection is often missing (40–60 % of frames), there are few frames (≈ 7 fps on the CPU), and
+   coasting by this false velocity (PRED_MAX_MISSED -- in frames, i.e.
+   1.4 s at 7 fps) carries the camera 60–75° to the pan limit.
 
-Метод (докладно -- docs/BOX_PREDICTOR.md):
-* Краї рамки, а не центр. Для кожної осі окремо фільтр Калмана зі станом
-  (c, ω, s) -- центр, кутова швидкість, піврозмір цілі -- в абсолютних кутах
-  φ = θ + (α, β) (як pred_ang: поворот камери не є рухом цілі). Вимірювання --
-  кути країв: lo = c − s, hi = c + s.
-* Обрізаний край (ближче за clip_margin до краю кадру) не вимірюється: справжній
-  край десь за кадром. Тоді центр визначає протилежний край і оцінений розмір s,
-  а s не менший за половину видимої частини і пам'ятається з моментів, коли рамку
-  було видно повністю (і з попереднього треку -- size_memory_s). Обидва краї
-  обрізані (ціль більша за кадр) -- вимірюється лише центр з дисперсією
-  (s − s_вид)²/3 (рівномірно в межах можливого зсуву), швидкість затухає.
-* Точка наведення по вертикалі -- не центр, а aim_frac висоти від верху цілі
-  (для людини 0.3 -- груди/плечі). Якщо низ обрізано, а розмір невідомий, точка
-  лежить на aim_frac видимої висоти від верху -- нерухома точка контуру тоді
-  тримає голову на ≈ 0.2 висоти кадру нижче верху, а не за кадром. Зсув від центру
-  цілі обмежено aim_max_fov пів кута огляду: крупним планом камера не задирається
-  до голови так, що решта тіла (і детекція) зникає.
-* Шум краю R = (r0 + r_rel·2s)²: що більша рамка, то менше їй віримо. Край з
-  нев'язкою > gate_sigma·σ відкидається (рука, злиття з сусідом); якщо всі краї
-  відкидаються довше reinit_s -- трек заново (інший об'єкт або стрибок).
-* Утримання з гістерезисом: вісь стоїть, поки точка наведення відходить від
-  заданої позиції не більше ніж на e_out ∝ розміру цілі (крупний план -- велика
-  зона, далека людина -- мала), і рушає, лише коли вийде за неї; рух триває до
-  settle_frac·e_out; утримання знімається одразу, якщо ціль справді рушила
-  (|ω| > release_omega і значуща). Тремтіння рамки людини, що стоїть, камеру не рухає.
-* Без детекції -- оцінка тримається coast_s секунд (час, а не кадри), швидкість
-  затухає з vel_tau_s, тобто камера стоїть, а не їде за хибною швидкістю. Після
-  різкої зміни освітлення (ctx.light_t, tracker/lighting.py) -- light_hold_s секунд:
-  автоекспозиція підлаштовується, а людина нікуди не ділась.
-* Прогноз на горизонт (ctx.horizon_s) -- лише якщо швидкість значуща
-  (|ω| > lead_sigma·σ_ω), і не більше lead_frac піврозміру цілі.
+Method (in detail -- docs/BOX_PREDICTOR.md):
+* Box edges, not the center. For each axis separately a Kalman filter with the state
+  (c, ω, s) -- center, angular velocity, half-size of the target -- in absolute angles
+  φ = θ + (α, β) (as in pred_ang: camera rotation is not target motion). Measurements --
+  the angles of the edges: lo = c − s, hi = c + s.
+* A clipped edge (closer than clip_margin to the frame edge) is not measured: the real
+  edge is somewhere outside the frame. Then the center is determined by the opposite edge and the estimated size s,
+  and s is no smaller than half the visible part and is remembered from the moments when the box
+  was fully visible (and from the previous track -- size_memory_s). Both edges
+  clipped (target larger than the frame) -- only the center is measured with the variance
+  (s − s_vis)²/3 (uniform within the possible shift), the velocity decays.
+* The vertical aim point is not the center but aim_frac of the height from the top of the target
+  (for a person 0.3 -- chest/shoulders). If the bottom is clipped and the size is unknown, the point
+  lies at aim_frac of the visible height from the top -- the fixed point of the loop then
+  keeps the head ≈ 0.2 of the frame height below the top, not outside the frame. The shift from the target
+  center is limited by aim_max_fov of the half field of view: in close-up the camera does not tilt up
+  to the head so much that the rest of the body (and the detection) disappears.
+* Edge noise R = (r0 + r_rel·2s)²: the larger the box, the less we trust it. An edge with
+  an innovation > gate_sigma·σ is rejected (an arm, merging with a neighbor); if all edges
+  are rejected for longer than reinit_s -- a new track (another object or a jump).
+* Holding with hysteresis: an axis stands still while the aim point deviates from
+  the commanded position by no more than e_out ∝ the target size (close-up -- a large
+  zone, a distant person -- a small one), and starts moving only when it leaves it; the motion continues down to
+  settle_frac·e_out; the holding is released immediately if the target really started moving
+  (|ω| > release_omega and significant). The box jitter of a standing person does not move the camera.
+* Without a detection -- the estimate is held for coast_s seconds (time, not frames), the velocity
+  decays with vel_tau_s, i.e. the camera stands still rather than driving on a false velocity. After
+  an abrupt lighting change (ctx.light_t, tracker/lighting.py) -- light_hold_s seconds:
+  auto exposure adapts, and the person has not gone anywhere.
+* Prediction over the horizon (ctx.horizon_s) -- only if the velocity is significant
+  (|ω| > lead_sigma·σ_ω), and no more than lead_frac of the target half-size.
 
-Для логування: omega = (ω_p, ω_t), phi_pred = (φ_p, φ_t) прогнозованої точки
-наведення (до утримання), diag -- обрізані краї, утримання, розміри.
+For logging: omega = (ω_p, ω_t), phi_pred = (φ_p, φ_t) of the predicted aim
+point (before holding), diag -- clipped edges, holding, sizes.
 """
 
 import math
@@ -68,7 +68,7 @@ def _clamp(value, lo, hi):
 
 
 class _BoxAxis:
-    """Фільтр Калмана однієї осі: стан (c, ω, s) -- центр, швидкість, піврозмір, °."""
+    """Kalman filter of one axis: state (c, ω, s) -- center, velocity, half-size, °."""
 
     H_LO = np.array([1.0, 0.0, -1.0])
     H_HI = np.array([1.0, 0.0, 1.0])
@@ -80,7 +80,7 @@ class _BoxAxis:
         self.x = None
         self.P = None
         self.t = None
-        self.full_s = None  # піврозмір, коли ціль останній раз було видно повністю
+        self.full_s = None  # half-size when the target was last fully visible
 
     @property
     def initialized(self):
@@ -99,7 +99,7 @@ class _BoxAxis:
         return self.x[2]
 
     def init(self, m, t, sigma, s_prior=None):
-        """Початковий стан з вимірювання m (dict: lo, hi, clip_lo, clip_hi)."""
+        """Initial state from the measurement m (dict: lo, hi, clip_lo, clip_hi)."""
         lo, hi = m["lo"], m["hi"]
         s_vis = max((hi - lo) / 2, 1e-3)
         clipped = m["clip_lo"] or m["clip_hi"]
@@ -108,14 +108,14 @@ class _BoxAxis:
         var_s = se2 if not clipped else max((0.5 * s) ** 2, se2)
         P = np.diag([se2, self.v0 ** 2, var_s])
         if m["clip_lo"] and not m["clip_hi"]:
-            c = hi - s  # відомий лише верхній край: c = hi − s
+            c = hi - s  # only the upper edge is known: c = hi − s
             P[0, 0], P[0, 2] = se2 + var_s, -var_s
         elif m["clip_hi"] and not m["clip_lo"]:
             c = lo + s
             P[0, 0], P[0, 2] = se2 + var_s, var_s
         else:
             c = (lo + hi) / 2
-            if clipped:  # обидва краї за кадром: центр десь у межах ±(s − s_vis)
+            if clipped:  # both edges outside the frame: the center is somewhere within ±(s − s_vis)
                 P[0, 0] = se2 + (s - s_vis) ** 2 / 3
         P[2, 0] = P[0, 2]
         self.x = np.array([c, 0.0, s])
@@ -125,7 +125,7 @@ class _BoxAxis:
             self.full_s = s
 
     def predict(self, t, decay=False):
-        """Переносить стан на момент t; decay -- швидкість затухає (руху не видно)."""
+        """Propagates the state to moment t; decay -- the velocity decays (no motion visible)."""
         dt = t - self.t
         if dt <= 0:
             return
@@ -145,7 +145,7 @@ class _BoxAxis:
         self.t = t
 
     def _row(self, h, z, r):
-        """Скалярне оновлення з відкиданням викиду. True -- вимірювання прийнято."""
+        """Scalar update with outlier rejection. True -- the measurement is accepted."""
         y = z - h @ self.x
         Ph = self.P @ h
         S = h @ Ph + r
@@ -158,7 +158,7 @@ class _BoxAxis:
         return True
 
     def update(self, m, sigma):
-        """Оновлення за краями рамки. Повертає (прийнято, усього) вимірювань."""
+        """Update by the box edges. Returns (accepted, total) measurements."""
         lo, hi = m["lo"], m["hi"]
         s_vis = (hi - lo) / 2
         se2 = sigma(self.s) ** 2
@@ -168,12 +168,12 @@ class _BoxAxis:
         if not m["clip_hi"]:
             rows.append((self.H_HI, hi, se2))
         if not rows:
-            # Ціль ширша за кадр: її центр -- у межах ±(s − s_vis) від центру видимої частини.
+            # The target is wider than the frame: its center is within ±(s − s_vis) of the center of the visible part.
             rows.append((self.H_C, (lo + hi) / 2, se2 + max(self.s - s_vis, 0.0) ** 2 / 3))
         accepted = sum(self._row(h, z, r) for h, z, r in rows)
         self.x[1] = _clamp(self.x[1], -self.max_omega, self.max_omega)
         if m["clip_lo"] or m["clip_hi"]:
-            # Ціль не менша за свою видиму частину.
+            # The target is no smaller than its visible part.
             self.x[2] = max(self.x[2], s_vis)
         elif accepted == len(rows):
             self.full_s = self.x[2]
@@ -183,36 +183,36 @@ class _BoxAxis:
 
 @PREDICTORS.register(
     "box", mode="pred_ang", filter="box",
-    title="Рамка з обрізаними краями + утримання (людина)",
-    tip="Для людини частково в кадрі або крупним планом: фільтр Калмана країв рамки в абсолютних кутах, "
-        "обрізані краєм кадру краї не використовуються, розмір цілі пам'ятається, наведення на груди "
-        "(aim_frac), камера стоїть, поки точка наведення в межах частини рамки (гістерезис), без "
-        "детекції -- стоїть, а не їде за швидкістю.")
+    title="Box with clipped edges + holding (person)",
+    tip="For a person partially in the frame or in close-up: a Kalman filter of the box edges in absolute angles, "
+        "edges clipped by the frame edge are not used, the target size is remembered, aiming at the chest "
+        "(aim_frac), the camera stands still while the aim point is within a part of the box (hysteresis), without "
+        "a detection -- it stands still rather than driving on the velocity.")
 class BoxAwarePredictor(Predictor):
-    """Предиктор box (параметри за замовчуванням -- група BOX_* у config.py).
+    """Box predictor (default parameters -- the BOX_* group in config.py).
 
-    clip_margin   -- частка кадру: край рамки ближче до краю кадру вважається обрізаним;
-    aim_frac      -- точка наведення по вертикалі, частка висоти цілі від верху; None --
-                     BOX_AIM_FRAC_PERSON для label="person", інакше BOX_AIM_FRAC;
-    aim_max_fov   -- зсув точки наведення від центру цілі ≤ цієї частки пів вертикального кута огляду;
-    q             -- шум прискорення центру, °²/с³ (--filter-q);
-    size_q        -- відносна швидкість зміни розміру, 1/√с;
-    r0, r_rel     -- СКВ краю: r0 + r_rel·розмір, ° (--filter-r задає r0² -- як дисперсію);
-    v0            -- СКВ початкової швидкості, °/с;
-    gate_sigma    -- поріг відкидання краю, σ;
-    reinit_s      -- через стільки секунд відкидання всіх країв трек починається заново;
-    coast_s       -- тримати оцінку без детекції, с;
-    light_hold_s  -- те саме протягом LIGHT_HOLD_S після різкої зміни освітлення (ctx.light_t), с;
-    vel_tau_s     -- стала затухання швидкості без інформації про рух, с;
-    size_memory_s -- скільки секунд розмір старого треку -- апріорний для нового;
-    max_omega     -- обмеження швидкості, °/с;
-    lead_frac, lead_sigma -- обмеження прогнозу на горизонт;
-    sigma_tau     -- невизначеність моменту зйомки, с: шум виміру += (σ_τ·θ̇)² (BOX_SIGMA_TAU_S);
-    hold, hold_frac, hold_min_deg, hold_max_fov, settle_frac, release_omega -- утримання (див. config);
-    max_horizon_s -- найбільший горизонт; camera_delay_s -- затримка кадру (CAMERA_DELAY_S).
+    clip_margin   -- fraction of the frame: a box edge closer to the frame edge is considered clipped;
+    aim_frac      -- vertical aim point, fraction of the target height from the top; None --
+                     BOX_AIM_FRAC_PERSON for label="person", otherwise BOX_AIM_FRAC;
+    aim_max_fov   -- shift of the aim point from the target center ≤ this fraction of the half vertical field of view;
+    q             -- center acceleration noise, °²/s³ (--filter-q);
+    size_q        -- relative rate of size change, 1/√s;
+    r0, r_rel     -- edge std: r0 + r_rel·size, ° (--filter-r sets r0² -- as a variance);
+    v0            -- std of the initial velocity, °/s;
+    gate_sigma    -- edge rejection threshold, σ;
+    reinit_s      -- after this many seconds of rejecting all edges the track starts over;
+    coast_s       -- hold the estimate without a detection, s;
+    light_hold_s  -- the same during LIGHT_HOLD_S after an abrupt lighting change (ctx.light_t), s;
+    vel_tau_s     -- velocity decay time constant without motion information, s;
+    size_memory_s -- for how many seconds the size of the old track is the prior for a new one;
+    max_omega     -- velocity limit, °/s;
+    lead_frac, lead_sigma -- limits of the prediction over the horizon;
+    sigma_tau     -- uncertainty of the capture moment, s: measurement noise += (σ_τ·θ̇)² (BOX_SIGMA_TAU_S);
+    hold, hold_frac, hold_min_deg, hold_max_fov, settle_frac, release_omega -- holding (see config);
+    max_horizon_s -- the largest horizon; camera_delay_s -- frame latency (CAMERA_DELAY_S).
     """
 
-    event_listener = None  # callable(type, details) -- події в events.csv
+    event_listener = None  # callable(type, details) -- events into events.csv
 
     def __init__(self, clip_margin=config.BOX_CLIP_MARGIN, aim_frac=None, aim_max_fov=config.BOX_AIM_MAX_FOV,
                  q=config.BOX_Q,
@@ -240,41 +240,41 @@ class BoxAwarePredictor(Predictor):
         self.release_omega = float(release_omega)
         self.light_hold_s = float(light_hold_s)
         self.sigma_tau = float(sigma_tau)
-        self._rate = (0.0, 0.0)  # швидкість камери θ̇ на момент зйомки кадру, °/с
+        self._rate = (0.0, 0.0)  # camera velocity θ̇ at the moment of capture, °/s
         self.max_horizon_s = float(max_horizon_s)
         self.camera_delay_s = config.CAMERA_DELAY_S if camera_delay_s is None else float(camera_delay_s)
         self._axis_args = (float(q), float(size_q), float(v0), float(max_omega), float(vel_tau_s),
                            float(gate_sigma))
         self._axes = None
-        self._size_prior = [None, None]  # (s, t) -- піврозмір попереднього треку
+        self._size_prior = [None, None]  # (s, t) -- half-size of the previous track
         self._moving = [False, False]
         self._track_id = None
-        self._t_det = None  # остання детекція
-        self._t_ok = None  # останнє прийняте вимірювання
+        self._t_det = None  # the last detection
+        self._t_ok = None  # the last accepted measurement
         self._label = None
         self.omega = None
         self.phi_pred = None
         self.diag = {}
         self.reset()
 
-    # ---- допоміжне ----
+    # ---- helpers ----
 
     def _event(self, type_, details):
         if self.event_listener is not None:
             self.event_listener(type_, details)
 
     def _sigma(self, axis, tilt):
-        """СКВ краю рамки як функція піврозміру s (у шкалі серво осі).
+        """Box edge std as a function of the half-size s (on the axis servo scale).
 
-        r0 + r_rel·розмір -- «дихання» рамки детектора; σ_τ·θ̇ -- похибка прив'язки кадру
-        до кута камери, поки камера повертається (BOX_SIGMA_TAU_S).
+        r0 + r_rel·size -- the "breathing" of the detector box; σ_τ·θ̇ -- the error of aligning the frame
+        to the camera angle while the camera turns (BOX_SIGMA_TAU_S).
         """
         k = abs(pan_scale(tilt)) if axis == PAN else 1.0
         motion = self.sigma_tau * self._rate[axis]
         return lambda s: math.hypot(self.r0 * k + self.r_rel * 2 * s, motion)
 
     def _measure(self, det, size, theta):
-        """Detection -> для кожної осі dict(lo, hi, clip_lo, clip_hi) у кутах серво."""
+        """Detection -> for each axis dict(lo, hi, clip_lo, clip_hi) in servo angles."""
         w, h = size
         mx, my = self.clip_margin * w, self.clip_margin * h
         x1, x2, y1, y2 = det.x, det.x + det.w, det.y, det.y + det.h
@@ -300,7 +300,7 @@ class BoxAwarePredictor(Predictor):
         self._t_ok = now
 
     def _forget(self, now):
-        """Скидає трек, але пам'ятає розмір цілі для наступного."""
+        """Resets the track, but remembers the target size for the next one."""
         if self._axes is not None:
             for axis, ax in enumerate(self._axes):
                 s = ax.full_s if ax.full_s is not None else ax.s
@@ -317,7 +317,7 @@ class BoxAwarePredictor(Predictor):
             return self.aim_frac
         return config.BOX_AIM_FRAC_PERSON if self._label == "person" else config.BOX_AIM_FRAC
 
-    # ---- інтерфейс Predictor ----
+    # ---- Predictor interface ----
 
     def update(self, detection, timestamp, ctx=None) -> Optional[Target]:
         size = (config.FRAME_WIDTH, config.FRAME_HEIGHT)
@@ -339,13 +339,13 @@ class BoxAwarePredictor(Predictor):
         if detection is None:
             if self._axes is None:
                 return self._none()
-            # Після різкої зміни освітлення камера підлаштовує експозицію, і детектор
-            # тимчасово не бачить людину -- тримаємо оцінку довше (камера стоїть).
+            # After an abrupt lighting change the camera adapts the exposure, and the detector
+            # temporarily does not see the person -- hold the estimate longer (the camera stands still).
             limit = self.coast_s
             if ctx is not None and ctx.light_recent(timestamp, self.light_hold_s):
                 limit = max(limit, self.light_hold_s)
             if timestamp - self._t_det > limit:
-                self._event("pred_reset", f"ціль не знайдено {timestamp - self._t_det:.2f} с")
+                self._event("pred_reset", f"target not found for {timestamp - self._t_det:.2f} s")
                 self._forget(timestamp)
                 return self._none()
             for ax in self._axes:
@@ -358,7 +358,7 @@ class BoxAwarePredictor(Predictor):
                 self._forget(timestamp)
             self._track_id = detection.track_id
             meas = self._measure(detection, size, theta)
-            # Обрізані краї останньої детекції -- діють і на кадрах без неї (ведення наосліп).
+            # Clipped edges of the last detection -- they also act on frames without it (coasting).
             self._clip = [meas[PAN]["clip_lo"], meas[PAN]["clip_hi"], meas[TILT]["clip_lo"], meas[TILT]["clip_hi"]]
             if self._axes is None:
                 self._init_axes(meas, t_meas, theta[1], timestamp)
@@ -370,7 +370,7 @@ class BoxAwarePredictor(Predictor):
                 if accepted:
                     self._t_ok = timestamp
                 elif timestamp - self._t_ok > self.reinit_s:
-                    self._event("track_reinit", f"усі краї рамки поза стробом {timestamp - self._t_ok:.2f} с")
+                    self._event("track_reinit", f"all box edges outside the gate for {timestamp - self._t_ok:.2f} s")
                     self._forget(timestamp)
                     self._init_axes(meas, t_meas, theta[1], timestamp)
                     self._track_id = detection.track_id
@@ -388,23 +388,23 @@ class BoxAwarePredictor(Predictor):
         limits = ((config.PAN_MIN, config.PAN_MAX), (config.TILT_MIN, config.TILT_MAX))
         pred, out, e_outs = [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]
         for axis, ax in enumerate(self._axes):
-            # Ціль більша за кадр по цій осі (обидва краї обрізані): де саме груди, не видно,
-            # і зсув точки наведення від центру штовхав би камеру крок за кроком («храповик»).
-            # Тоді наводимо на оцінку центру -- вісь стоїть, доки один край не з'явиться.
+            # The target is larger than the frame along this axis (both edges clipped): where exactly the chest is, is not visible,
+            # and the shift of the aim point from the center would push the camera step by step (a "ratchet").
+            # Then aim at the center estimate -- the axis stands still until one edge appears.
             covered = clip[2 * axis] and clip[2 * axis + 1]
             shift = 0.0
             if axis == TILT and not covered:
                 lim = self.aim_max_fov * half_fov[TILT]
                 shift = _clamp(sign_t * (2 * f - 1) * ax.s, -lim, lim)
             aim = ax.c + shift
-            # Швидкість у прогнозі -- лише значуща, і зсув не більший за частку розміру цілі.
+            # Velocity in the prediction -- only a significant one, and the shift is no more than a fraction of the target size.
             significant = abs(ax.omega) > self.lead_sigma * math.sqrt(max(ax.P[1, 1], 0.0))
             w = ax.omega if significant else 0.0
             m = self.lead_frac * ax.s
             p = _clamp(aim + _clamp(w * h, -m, m), *limits[axis])
             pred[axis] = p
-            # Утримання з гістерезисом: вісь рушає, коли точка наведення вийшла за e_out від
-            # заданої позиції, і зупиняється, коли наблизилась на settle_frac·e_out.
+            # Holding with hysteresis: the axis starts moving when the aim point goes beyond e_out from
+            # the commanded position, and stops when it comes within settle_frac·e_out.
             e_out = _clamp(self.hold_frac * ax.s, self.hold_min_deg, self.hold_max_fov * half_fov[axis])
             e_outs[axis] = e_out
             err = p - ref[axis]
@@ -415,9 +415,9 @@ class BoxAwarePredictor(Predictor):
                     self._moving[axis] = False
             elif abs(err) > e_out or (significant and abs(ax.omega) > self.release_omega
                                       and abs(err) > self.settle_frac * e_out):
-                # Вийшла із зони або справді рушила (людина пішла) -- вісь рушає.
+                # Left the zone or really started moving (the person walked away) -- the axis moves.
                 self._moving[axis] = True
-            # Стоїть -- точка в центрі кадру (регулятор не рухає вісь).
+            # Standing still -- the point is in the center of the frame (the controller does not move the axis).
             out[axis] = p if self._moving[axis] else theta[axis]
         self.phi_pred = (pred[0], pred[1])
         self.omega = (self._axes[PAN].omega, self._axes[TILT].omega)

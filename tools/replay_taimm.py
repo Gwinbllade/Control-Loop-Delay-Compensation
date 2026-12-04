@@ -1,17 +1,17 @@
-"""Офлайн-переграш TA-IMM-FF на записаному прогоні (симуляція з правдою truth.csv).
+"""Offline replay of TA-IMM-FF on a recorded run (simulation with ground truth truth.csv).
 
-Предиктор отримує те саме, що й наживо: детекції з frames.csv (рамка), історію виміряних кутів драйвера
-(servo.csv: t_pc_recv, theta_*_filt -- те, що повертав angles_at), моменти clock.now() (t_det_end) і задані
-кути. Відтворює живий прогін (перезапуски трека -- 1:1, docs/LATENCY_COMPENSATION.md, розділ 5.10), але
-розімкнено: камера рухається так, як у записі, тож порівнюються лише оцінки предиктора з правдою.
-Для порівняння версій методу без серво: однакові вхідні дані, різні параметри.
+The predictor receives the same as live: detections from frames.csv (box), the history of the driver's measured angles
+(servo.csv: t_pc_recv, theta_*_filt -- what angles_at returned), the clock.now() moments (t_det_end) and the commanded
+angles. It reproduces the live run (track restarts -- 1:1, docs/LATENCY_COMPENSATION.md, section 5.10), but
+open-loop: the camera moves as in the recording, so only the predictor's estimates are compared with the truth.
+For comparing versions of the method without servos: the same input data, different parameters.
 
-  python tools/replay_taimm.py runs/<серія> [--glob "*taimm*"] [--param k=v ...]
-  python tools/replay_taimm.py runs/<серія> --param align_interval=False reinit_max_sd=none cam_memory=8  # як до 03.12.2026
+  python tools/replay_taimm.py runs/<series> [--glob "*taimm*"] [--param k=v ...]
+  python tools/replay_taimm.py runs/<series> --param align_interval=False reinit_max_sd=none cam_memory=8  # as before 03.12.2026
 
-Виводить по профілях затримки (за назвою прогону _lp<профіль>) середні після 10-ї секунди:
-reinit -- перезапусків трека на прогін, e_est -- похибка оцінки φ на момент вимірювання, °,
-e_pred / e_pred_med -- похибка прогнозу φ на t_cap + 0.25 с (середня / медіана), °, tau_err_ms -- |τ̂ − L|, мс.
+Prints, per latency profile (by run name _lp<profile>), the averages after the 10th second:
+reinit -- track restarts per run, e_est -- error of the φ estimate at the measurement moment, °,
+e_pred / e_pred_med -- error of the φ prediction at t_cap + 0.25 s (mean / median), °, tau_err_ms -- |τ̂ − L|, ms.
 """
 import argparse
 import glob

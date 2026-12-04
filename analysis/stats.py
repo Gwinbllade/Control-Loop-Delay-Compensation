@@ -1,4 +1,4 @@
-"""Агрегація прогонів (п. 6 ТЗ) і перевірка гіпотез H1–H4 (п. 7)."""
+"""Aggregation of runs (item 6 of the spec) and testing of hypotheses H1–H4 (item 7)."""
 
 import math
 
@@ -33,7 +33,7 @@ def ci95(x):
 
 
 def group_table(results, metrics=MAIN_METRICS):
-    """mean, std, 95 % CI (t-розподіл), N для кожної групи (scenario, mode, horizon, filter)."""
+    """mean, std, 95 % CI (t-distribution), N for each group (scenario, mode, horizon, filter)."""
     df = _key(results)
     rows = []
     for key, part in df.groupby(GROUP_KEYS, dropna=False):
@@ -54,7 +54,7 @@ def group_table(results, metrics=MAIN_METRICS):
 
 
 def paired(results, scenario, a_sel, b_sel, metric="e_rms"):
-    """Пари повторів (repeat) двох конфігурацій одного сценарію -> (a, b)."""
+    """Pairs of repeats (repeat) of two configurations of one scenario -> (a, b)."""
     df = _key(results)
     df = df[df["scenario"] == scenario]
 
@@ -72,7 +72,7 @@ def paired(results, scenario, a_sel, b_sel, metric="e_rms"):
 
 
 def wilcoxon(a, b, alternative="less"):
-    """Парний тест Вілкоксона: H_alt -- a < b (alternative='less')."""
+    """Paired Wilcoxon test: H_alt -- a < b (alternative='less')."""
     if len(a) < 2:
         return None
     d = a - b
@@ -85,13 +85,13 @@ def wilcoxon(a, b, alternative="less"):
 
 
 def _configs(df, mode):
-    """Усі (horizon, filter) режиму в сценарії."""
+    """All (horizon, filter) of a mode in a scenario."""
     part = df[df["mode"] == mode]
     return sorted({(h, f) for h, f in zip(part["horizon_s"], part["filter"])})
 
 
 def comparison_table(results, metric="e_rms", baselines=("reactive", "pred_img")):
-    """pred_ang (кожен горизонт і фільтр) проти reactive і pred_img: Δ %, Вілкоксон."""
+    """pred_ang (each horizon and filter) vs reactive and pred_img: Δ %, Wilcoxon."""
     df = _key(results)
     rows = []
     for scenario in sorted(df["scenario"].unique()):
@@ -115,18 +115,18 @@ def comparison_table(results, metric="e_rms", baselines=("reactive", "pred_img")
 
 def _verdict(ok, p):
     if ok is None:
-        return "немає даних"
+        return "no data"
     if ok and p is not None and p < ALPHA:
-        return "підтверджено"
+        return "confirmed"
     if ok:
-        return "тенденція є, статистично не значуща"
-    return "не підтверджено"
+        return "trend present, not statistically significant"
+    return "not confirmed"
 
 
 def _main_filter(part):
-    """Фільтр розгортки горизонту pred_ang: той, що має найбільше різних горизонтів
-    (при рівності -- найбільше прогонів). Інші фільтри матриця має лише на h = τ,
-    тому змішувати їх з розгорткою в H1–H4 не можна."""
+    """Filter of the pred_ang horizon sweep: the one with the most distinct horizons
+    (on a tie -- the most runs). The matrix has other filters only at h = τ,
+    so they must not be mixed with the sweep in H1–H4."""
     if part.empty:
         return None
     counts = part.groupby("filter")["horizon_s"].agg(["nunique", "size"])
@@ -134,8 +134,8 @@ def _main_filter(part):
 
 
 def _best_horizon(df, scenario, tau):
-    """Горизонт pred_ang, найближчий до τ (для H1–H3, щоб не перебирати всі);
-    фільтр -- фільтр розгортки горизонту (_main_filter)."""
+    """pred_ang horizon nearest to τ (for H1–H3, so as not to iterate over all);
+    filter -- the filter of the horizon sweep (_main_filter)."""
     part = df[(df["scenario"] == scenario) & (df["mode"] == "pred_ang")]
     if part.empty:
         return None, None
@@ -147,7 +147,7 @@ def _best_horizon(df, scenario, tau):
 
 
 def hypotheses(results, omega_tables=None, tau=None):
-    """Вердикти H1–H4. Повертає список dict (для hypotheses.md і JSON)."""
+    """Verdicts H1–H4. Returns a list of dicts (for hypotheses.md and JSON)."""
     df = _key(results)
     out = []
 
@@ -156,7 +156,7 @@ def hypotheses(results, omega_tables=None, tau=None):
         h, f = _best_horizon(df, scenario, tau)
         base = _configs(df[df["scenario"] == scenario], "reactive")
         if h is None or not base:
-            out.append({"id": "H1", "scenario": scenario, "verdict": "немає даних"})
+            out.append({"id": "H1", "scenario": scenario, "verdict": "no data"})
             continue
         a, b = paired(results, scenario, {"mode": "pred_ang", "horizon_s": h, "filter": f},
                       {"mode": "reactive", "horizon_s": base[0][0], "filter": base[0][1]})
@@ -166,14 +166,14 @@ def hypotheses(results, omega_tables=None, tau=None):
                     "pred_ang_e_rms": a.mean() if len(a) else None,
                     "reactive_e_rms": b.mean() if len(b) else None, "p": p, "verdict": _verdict(ok, p)})
 
-    # H2: e_rms і pred_err_rms pred_ang < pred_img; різниця зростає з ω (C1).
+    # H2: e_rms and pred_err_rms pred_ang < pred_img; the difference grows with ω (C1).
     for scenario in sorted(df["scenario"].unique()):
         h, f = _best_horizon(df, scenario, tau)
         img = _configs(df[df["scenario"] == scenario], "pred_img")
         if h is None or not img:
-            out.append({"id": "H2", "scenario": scenario, "verdict": "немає даних"})
+            out.append({"id": "H2", "scenario": scenario, "verdict": "no data"})
             continue
-        same = [c for c in img if c[1] == f]  # pred_img з тим самим фільтром, якщо є
+        same = [c for c in img if c[1] == f]  # pred_img with the same filter, if present
         img = same or img
         res = {"id": "H2", "scenario": scenario}
         verdicts = []
@@ -191,7 +191,7 @@ def hypotheses(results, omega_tables=None, tau=None):
     if omega_tables:
         growth = omega_growth(_c1_tables(df, omega_tables, tau), tau)
         if growth is not None:
-            out.append({"id": "H2", "scenario": "C1 (ріст з ω)", **growth})
+            out.append({"id": "H2", "scenario": "C1 (growth with ω)", **growth})
 
     # H3: omega_max pred_ang > reactive (C1).
     c1 = df[df["scenario"].astype(str).str.upper() == "C1"]
@@ -207,31 +207,31 @@ def hypotheses(results, omega_tables=None, tau=None):
                         "pred_ang_omega_max": a.mean() if len(a) else None,
                         "reactive_omega_max": b.mean() if len(b) else None, "p": p, "verdict": _verdict(ok, p)})
         else:
-            out.append({"id": "H3", "scenario": "C1", "verdict": "немає даних"})
+            out.append({"id": "H3", "scenario": "C1", "verdict": "no data"})
     else:
-        out.append({"id": "H3", "scenario": "C1", "verdict": "немає даних"})
+        out.append({"id": "H3", "scenario": "C1", "verdict": "no data"})
 
-    # H4: мінімум e_rms(horizon) біля τ.
+    # H4: minimum of e_rms(horizon) near τ.
     for scenario in sorted(df["scenario"].unique()):
         part = df[(df["scenario"] == scenario) & (df["mode"] == "pred_ang")]
         part = part[part["filter"] == _main_filter(part)]
         curve = part.groupby("horizon_s")["e_rms"].mean().dropna()
         if len(curve) < 3 or tau is None:
-            out.append({"id": "H4", "scenario": scenario, "verdict": "немає даних"
-                        + ("" if tau is not None else " (не задано τ: --latency)")})
+            out.append({"id": "H4", "scenario": scenario, "verdict": "no data"
+                        + ("" if tau is not None else " (τ not given: --latency)")})
             continue
         h_min = float(curve.idxmin())
         nearest = float(min(curve.index, key=lambda x: abs(x - tau)))
         ok = h_min == nearest or abs(h_min - tau) <= 0.25 * tau
         out.append({"id": "H4", "scenario": scenario, "tau_s": tau, "horizon_argmin_s": h_min,
                     "curve": {f"{k:g}": float(v) for k, v in curve.items()},
-                    "verdict": "підтверджено" if ok else "не підтверджено"})
+                    "verdict": "confirmed" if ok else "not confirmed"})
     return out
 
 
 def _c1_tables(df, omega_tables, tau):
-    """Таблиці ω лише тих прогонів pred_ang / pred_img, що порівнюються в H2
-    (pred_ang -- горизонт, найближчий до τ, фільтр розгортки; pred_img -- той самий фільтр)."""
+    """ω tables of only those pred_ang / pred_img runs that are compared in H2
+    (pred_ang -- the horizon nearest to τ, the sweep filter; pred_img -- the same filter)."""
     c1 = df[df["scenario"].astype(str).str.upper() == "C1"]
     if c1.empty or "run_id" not in c1:
         return omega_tables
@@ -246,7 +246,7 @@ def _c1_tables(df, omega_tables, tau):
 
 
 def omega_growth(omega_tables, tau=None):
-    """C1: різниця e_rms(pred_img) − e_rms(pred_ang) по ступенях ω і її кореляція Спірмена з ω."""
+    """C1: difference e_rms(pred_img) − e_rms(pred_ang) per ω step and its Spearman correlation with ω."""
     df = pd.concat(omega_tables, ignore_index=True) if omega_tables else pd.DataFrame()
     if df.empty or not {"pred_ang", "pred_img"} <= set(df["mode"]):
         return None
@@ -263,13 +263,13 @@ def omega_growth(omega_tables, tau=None):
 
 def hypotheses_markdown(items):
     names = {"H1": "e_rms pred_ang < reactive",
-             "H2": "e_rms і pred_err_rms pred_ang < pred_img, різниця зростає з ω",
+             "H2": "e_rms and pred_err_rms pred_ang < pred_img, the difference grows with ω",
              "H3": "omega_max pred_ang > reactive",
-             "H4": "мінімум e_rms(горизонт) біля τ"}
-    lines = ["# Перевірка гіпотез", "",
-             f"Рівень значущості α = {ALPHA}; парний тест Вілкоксона за повторами одного сценарію.", ""]
+             "H4": "minimum of e_rms(horizon) near τ"}
+    lines = ["# Hypothesis testing", "",
+             f"Significance level α = {ALPHA}; paired Wilcoxon test over repeats of one scenario.", ""]
     for hid in ("H1", "H2", "H3", "H4"):
-        lines += [f"## {hid}: {names[hid]}", "", "| сценарій | вердикт | деталі |", "|---|---|---|"]
+        lines += [f"## {hid}: {names[hid]}", "", "| scenario | verdict | details |", "|---|---|---|"]
         for it in (i for i in items if i["id"] == hid):
             details = ", ".join(f"{k}={_fmt(v)}" for k, v in it.items() if k not in ("id", "scenario", "verdict"))
             lines.append(f"| {it['scenario']} | {it['verdict']} | {details} |")

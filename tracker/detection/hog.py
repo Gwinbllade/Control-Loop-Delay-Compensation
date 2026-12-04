@@ -1,15 +1,15 @@
-"""Детектор людей HOG + лінійний SVM (Dalal, Triggs, 2005) з OpenCV -- без моделей і нейромереж.
+"""HOG + linear SVM person detector (Dalal, Triggs, 2005) from OpenCV -- no models or neural networks.
 
-Запасний варіант, коли немає ні ultralytics, ні ONNX-файлів: вбудований у
-OpenCV класифікатор пішоходів (вікно 64×128, навчений на INRIA Person).
-Знаходить людей на повний зріст, що стоять вертикально, вищих за ~128 px
-у кадрі (менших -- лише з upscale); на сидячих, частково видимих і людях
-зблизька працює погано. Набагато повільніший і менш точний за YOLO.
+A fallback when there are neither ultralytics nor ONNX files: the pedestrian classifier built into
+OpenCV (64×128 window, trained on INRIA Person).
+Finds full-height people standing upright, taller than ~128 px
+in the frame (smaller ones -- only with upscale); works poorly on sitting, partially visible and
+close-up people. Much slower and less accurate than YOLO.
 
-У OpenCV 5.0 HOGDescriptor перенесено з основного пакета (opencv-python) у
-модуль xobjdetect з opencv_contrib, тому детектор працює з OpenCV 4.x або з
-opencv-contrib-python 5.x. Без нього детектор лишається в списку з позначкою
-«недоступний» і на старті дає зрозумілу помилку.
+In OpenCV 5.0 HOGDescriptor was moved from the main package (opencv-python) to
+the xobjdetect module of opencv_contrib, so the detector works with OpenCV 4.x or with
+opencv-contrib-python 5.x. Without it the detector stays in the list marked
+"unavailable" and gives a clear error on start.
 """
 
 import math
@@ -22,7 +22,7 @@ from ._nn import NNDetector, nms
 
 
 def _hog_api():
-    """(клас HOGDescriptor, функція getDefaultPeopleDetector) або None, якщо їх немає."""
+    """(HOGDescriptor class, getDefaultPeopleDetector function) or None if they are missing."""
     holders = [cv2, getattr(cv2, "xobjdetect", None)]
     for mod in holders:
         if mod is None:
@@ -42,24 +42,24 @@ HOG_AVAILABLE = _hog_api() is not None
 
 @DETECTORS.register(
     "hog_person",
-    title="HOG+SVM: люди" + ("" if HOG_AVAILABLE else " (недоступний у цьому OpenCV)"),
-    tip="Класичний детектор пішоходів OpenCV (HOG + лінійний SVM, вікно 64×128), без моделей "
-        "і нейромереж. Лише люди на повний зріст, вищі за ~128 px; повільніший і гірший за YOLO. "
-        "Потрібен OpenCV 4.x або opencv-contrib-python 5.x (у OpenCV 5.0 HOG -- у contrib). "
-        "Лише для реальної камери.",
+    title="HOG+SVM: people" + ("" if HOG_AVAILABLE else " (unavailable in this OpenCV)"),
+    tip="Classic OpenCV pedestrian detector (HOG + linear SVM, 64×128 window), no models "
+        "or neural networks. Only full-height people taller than ~128 px; slower and worse than YOLO. "
+        "Requires OpenCV 4.x or opencv-contrib-python 5.x (in OpenCV 5.0 HOG is in contrib). "
+        "Real camera only.",
     sim_ok=False)
 class HogPersonDetector(NNDetector):
-    """HOG + SVM з OpenCV. Повертає Detection(label="person").
+    """HOG + SVM from OpenCV. Returns Detection(label="person").
 
-    Параметри:
-        conf       -- мінімальна відстань до розділяючої площини SVM (0.3); confidence
-                      у Detection -- її сигмоїда, тобто (0, 1), але це не ймовірність;
-        iou        -- поріг NMS між рамками різних масштабів (0.4);
-        win_stride -- крок вікна, px (8; 4 -- точніше і вдвічі-вчетверо повільніше);
-        scale      -- крок піраміди масштабів (1.05);
-        upscale    -- у скільки разів збільшити кадр перед пошуком (1.0; 2.0 --
-                      люди від ~64 px, але в ~4 рази повільніше);
-        max_det, aim, upper_frac -- як у NNDetector.
+    Parameters:
+        conf       -- minimum distance to the SVM separating hyperplane (0.3); confidence
+                      in Detection is its sigmoid, i.e. (0, 1), but it is not a probability;
+        iou        -- NMS threshold between boxes of different scales (0.4);
+        win_stride -- window stride, px (8; 4 -- more accurate and 2–4 times slower);
+        scale      -- scale pyramid step (1.05);
+        upscale    -- how many times to enlarge the frame before the search (1.0; 2.0 --
+                      people from ~64 px, but ~4 times slower);
+        max_det, aim, upper_frac -- as in NNDetector.
     """
 
     def __init__(self, conf=0.3, iou=0.4, win_stride=8, scale=1.05, upscale=1.0, max_det=20,
@@ -67,8 +67,8 @@ class HogPersonDetector(NNDetector):
         api = _hog_api()
         if api is None:
             raise RuntimeError(
-                f"у OpenCV {cv2.__version__} немає HOGDescriptor (з OpenCV 5.0 він у opencv_contrib). "
-                "Встановіть opencv-contrib-python замість opencv-python або оберіть yolo_person / "
+                f"OpenCV {cv2.__version__} has no HOGDescriptor (since OpenCV 5.0 it is in opencv_contrib). "
+                "Install opencv-contrib-python instead of opencv-python or choose yolo_person / "
                 "yolox_person.")
         super().__init__(conf, iou, None, max_det, aim, upper_frac)
         cls, default = api

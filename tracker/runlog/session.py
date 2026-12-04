@@ -1,4 +1,4 @@
-"""Увімкнення логування для зібраного конвеєра (спільне для main.py і gui.py)."""
+"""Enabling logging for an assembled pipeline (shared by main.py and gui.py)."""
 
 from dataclasses import asdict, is_dataclass
 
@@ -10,9 +10,9 @@ from .run_logger import RunLogger, make_run_id
 def run_config(pipeline, *, source, driver, mode="reactive", horizon_s=0.0, scenario=None,
                repeat=None, filter_name="ema", filter_q=None, filter_r=None, sim_params=None,
                port=None, camera_index=None, duration_s=None, note="", opts=None):
-    """Параметри прогону для config.json (п. «Загальні вимоги» ТЗ).
+    """Run parameters for config.json (the "General requirements" item of the spec).
 
-    opts -- PipelineOptions: імена компонентів у реєстрах і їхні параметри.
+    opts -- PipelineOptions: component names in the registries and their parameters.
     """
     names = {}
     if opts is not None:
@@ -41,11 +41,11 @@ def run_config(pipeline, *, source, driver, mode="reactive", horizon_s=0.0, scen
 
 
 def start_run_logging(pipeline, runs_dir, run_cfg, run_id=None):
-    """Створює RunLogger і TrackingRecorder і під'єднує їх до конвеєра.
+    """Creates RunLogger and TrackingRecorder and attaches them to the pipeline.
 
-    Викликати після build_pipeline (у симуляції config уже містить
-    роздільність і кут огляду віртуальної камери -- вони потраплять у
-    знімок config.json) і до controller.home(). Повертає logger.
+    Call after build_pipeline (in the simulation config already contains
+    the resolution and field of view of the virtual camera -- they go into
+    the config.json snapshot) and before controller.home(). Returns logger.
     """
     run_id = run_id or make_run_id(run_cfg.get("mode", "reactive"),
                                    run_cfg.get("scenario"), run_cfg.get("repeat"))
@@ -53,8 +53,8 @@ def start_run_logging(pipeline, runs_dir, run_cfg, run_id=None):
     pipeline.recorder = TrackingRecorder(logger, pipeline.driver, pipeline.camera,
                                          run_cfg.get("mode"), run_cfg.get("horizon_s"),
                                          frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT))
-    # Події від компонентів (напр. селектор з пам'яттю: track_locked, track_lost):
-    # будь-який компонент з атрибутом event_listener отримує запис у events.csv.
+    # Events from components (e.g. the selector with memory: track_locked, track_lost):
+    # any component with the event_listener attribute gets a writer to events.csv.
     if logger.enabled:
         for part in (pipeline.detector, pipeline.selector, pipeline.predictor, pipeline.controller):
             if hasattr(part, "event_listener"):
@@ -64,7 +64,7 @@ def start_run_logging(pipeline, runs_dir, run_cfg, run_id=None):
 
 
 def finish_run_logging(pipeline, logger):
-    """Підсумки прогону (runtime.json) і закриття файлів. Безпечно викликати двічі."""
+    """Run totals (runtime.json) and closing the files. Safe to call twice."""
     if pipeline is not None and pipeline.recorder is not None:
         pipeline.recorder.close()
         pipeline.recorder = None

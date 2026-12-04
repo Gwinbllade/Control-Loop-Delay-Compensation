@@ -1,11 +1,11 @@
-"""Оглядова сцена для GUI: вільна (орбітальна) камера навколо установки.
+"""Overview scene for the GUI: a free (orbital) camera around the rig.
 
-Малює ту саму сцену тим самим рендерером, плюс установку з поточними
-кутами, фрустум камери трекера, ціль, її слід і чотири напрямки:
-    червоний     -- справжній напрям на ціль;
-    синій        -- вісь камери (виміряний кут);
-    фіолетовий   -- уставка, надіслана на MCU (задані кути);
-    зелений      -- оцінка фільтра (Target предиктора, переведений у кути).
+Draws the same scene with the same renderer, plus the rig with the current
+angles, the tracker camera frustum, the target, its trail and four directions:
+    red          -- true direction to the target;
+    blue         -- camera axis (measured angle);
+    purple       -- setpoint sent to the MCU (commanded angles);
+    green        -- filter estimate (the predictor's Target converted to angles).
 """
 
 import math
@@ -16,7 +16,7 @@ from . import settings
 from .render import Mesh, PinholeCamera, basis
 from .scene import disc, drone_mesh, rig_meshes
 
-# Кольори ліній (BGR).
+# Line colors (BGR).
 COLOR_TRUE = (40, 40, 225)
 COLOR_AXIS = (225, 120, 30)
 COLOR_CMD = (200, 60, 170)
@@ -27,7 +27,7 @@ COLOR_DROP = (90, 100, 100)
 SHADOW = (88, 140, 122)
 
 PRESETS = {
-    # (yaw, pitch, відстань, фокус)
+    # (yaw, pitch, distance, focus)
     "back": (0.0, -15.0, 11.5, (0.0, 3.5, 1.4)),
     "top": (0.0, -88.0, 24.0, (0.0, 4.0, 0.0)),
     "side": (90.0, -10.0, 13.0, (0.0, 4.5, 1.6)),
@@ -35,7 +35,7 @@ PRESETS = {
 
 
 class OrbitCamera:
-    """Камера, що обертається навколо точки фокуса (за замовчуванням -- ззаду установки)."""
+    """A camera orbiting around the focus point (by default -- behind the rig)."""
 
     def __init__(self, preset="back"):
         self.set_preset(preset)
@@ -63,20 +63,20 @@ class OrbitCamera:
 
 
 def angles_direction(pan, tilt):
-    """Кути серво -> одиничний напрям осі камери у світі."""
+    """Servo angles -> unit direction of the camera axis in the world."""
     yaw, pitch = settings.map_servo_to_camera(pan, tilt)
     return basis(yaw, pitch)[2]
 
 
 def estimate_direction(target_xy, cam_angles, width, height, hfov):
-    """Точка Target (px) на кадрі, знятому з кутами cam_angles -> напрям у світі."""
+    """A Target point (px) on a frame taken with angles cam_angles -> direction in the world."""
     yaw, pitch = settings.map_servo_to_camera(*cam_angles)
     cam = PinholeCamera(width, height, hfov, settings.pivot_position(), yaw, pitch)
     return cam.pixel_ray(*target_xy)
 
 
 class OverviewRenderer:
-    """Рендер оглядової сцени зі стану симуляції/конвеєра."""
+    """Rendering of the overview scene from the simulation/pipeline state."""
 
     def __init__(self, scene, renderer, target_size=settings.DEFAULT_TARGET_SIZE_M):
         self.scene = scene
@@ -84,15 +84,15 @@ class OverviewRenderer:
         self.set_target_size(target_size)
 
     def set_target_size(self, size):
-        # В оглядовій сцені ціль трохи збільшено, щоб її було видно здалеку.
+        # In the overview scene the target is slightly enlarged to be visible from afar.
         self._size = size
         self._drone = Mesh.merge(drone_mesh(size * 1.5))
         self._shadow = Mesh.merge([disc((0, 0, 0.02), size * 0.6, 16, SHADOW)])
 
     def render(self, orbit, width, height, state):
-        """state: dict з ключами (усі необов'язкові):
+        """state: dict with keys (all optional):
         target_pos (xyz), visible, trail (N×3), meas (pan, tilt), cmd (pan, tilt),
-        est_dir (вектор), hfov, aspect -- кут огляду і пропорція камери трекера.
+        est_dir (vector), hfov, aspect -- field of view and aspect ratio of the tracker camera.
         """
         cam = orbit.camera(width, height)
         pivot = np.array(settings.pivot_position())
@@ -118,8 +118,8 @@ class OverviewRenderer:
         hfov = state.get("hfov", settings.DEFAULT_HFOV_DEG)
         aspect = state.get("aspect", 0.75)
         lines.append((self._frustum(pivot, yaw, pitch, hfov, aspect, min(reach * 0.45, 3.0)), COLOR_FRUSTUM, 1))
-        # Оцінка фільтра зазвичай майже збігається з напрямом на ціль, тому вона
-        # ширша і під низом, а червона лінія -- останньою, поверх усіх.
+        # The filter estimate usually almost coincides with the direction to the target, so it
+        # is wider and underneath, and the red line is drawn last, on top of all.
         if state.get("est_dir") is not None:
             lines.append((np.array([[pivot, pivot + np.asarray(state["est_dir"]) * reach]]), COLOR_EST, 5))
         if cmd is not None:

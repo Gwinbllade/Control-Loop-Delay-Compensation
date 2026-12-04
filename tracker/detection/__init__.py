@@ -1,5 +1,5 @@
-"""Детектори: кадр -> List[Detection]. Реєстр DETECTORS заповнюється автоматично
-з усіх модулів пакета (tracker.registry)."""
+"""Detectors: frame -> List[Detection]. The DETECTORS registry is filled automatically
+from all modules of the package (tracker.registry)."""
 
 from .base import DETECTORS, Detector, pick_primary
 

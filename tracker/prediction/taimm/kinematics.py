@@ -1,35 +1,35 @@
-"""Моделі руху цілі для одного кута (стан x = [φ, ω, a]: кут, °; швидкість, °/с; прискорення, °/с²).
+"""Target motion models for one angle (state x = [φ, ω, a]: angle, °; velocity, °/s; acceleration, °/s²).
 
-Обидві моделі задано в неперервному часі  dx = A·x·dt + G·dw,  E[dw²] = q·dt,
-і дискретизуються на довільний крок T методом Ван Лоана (Van Loan, 1978):
+Both models are defined in continuous time  dx = A·x·dt + G·dw,  E[dw²] = q·dt,
+and are discretized for an arbitrary step T by the Van Loan method (Van Loan, 1978):
 
     M = [[-A, G·q·Gᵀ], [0, Aᵀ]]·T,   E = exp(M),   F = E₂₂ᵀ,   Q = F·E₁₂.
 
-Тому кроки між кадрами можуть бути нерівними, а прогноз робиться на
-будь-який горизонт тією самою формулою.
+So the steps between frames may be uneven, and the prediction is made for
+any horizon with the same formula.
 
-* CV (Constant Velocity, «майже стала швидкість»): білий шум прискорення з
-  інтенсивністю q_cv, °²/с³. Компонента a в цій моделі швидко згасає
-  (стала часу A_DECAY_S), щоб після змішування в IMM прискорення з
-  маневрової моделі не тягнулося в прямолінійний рух.
-* Singer (Singer, 1970): прискорення -- процес Орнштейна--Уленбека зі
-  сталою часу маневру τ_m і СКВ σ_m: ȧ = −a/τ_m + w,  q = 2·σ_m²/τ_m.
-  Прогноз прискорення згасає, тому екстраполяція не «розлітається» на
-  довгому горизонті, як у моделі сталого прискорення.
+* CV (Constant Velocity, "nearly constant velocity"): white noise acceleration with
+  intensity q_cv, °²/s³. The component a in this model decays quickly
+  (time constant A_DECAY_S), so that after mixing in the IMM the acceleration from
+  the maneuver model is not dragged into straight-line motion.
+* Singer (Singer, 1970): acceleration is an Ornstein--Uhlenbeck process with
+  maneuver time constant τ_m and std σ_m: ȧ = −a/τ_m + w,  q = 2·σ_m²/τ_m.
+  The acceleration prediction decays, so the extrapolation does not "fly apart" over
+  a long horizon, as in the constant acceleration model.
 
-numpy без scipy: matrix exponential -- масштабування й піднесення до
-квадрата з рядом Тейлора (матриця 6×6, норма після масштабування < 0.5).
+numpy without scipy: matrix exponential -- scaling and squaring
+with a Taylor series (6×6 matrix, norm after scaling < 0.5).
 """
 
 import math
 
 import numpy as np
 
-A_DECAY_S = 0.02  # стала згасання прискорення в моделі CV, с
+A_DECAY_S = 0.02  # acceleration decay time constant in the CV model, s
 
 
 def expm(m):
-    """exp(m) для невеликої квадратної матриці: scaling-and-squaring + ряд Тейлора."""
+    """exp(m) for a small square matrix: scaling-and-squaring + Taylor series."""
     norm = np.abs(m).sum(axis=1).max()
     s = max(0, int(math.ceil(math.log2(norm / 0.5)))) if norm > 0.5 else 0
     a = m / (2.0 ** s)
@@ -44,11 +44,11 @@ def expm(m):
 
 
 class MotionModel:
-    """Лінійна модель руху  A = [[0, 1, 0], [0, 0, c], [0, 0, −β]],  шум на компоненту g.
+    """Linear motion model  A = [[0, 1, 0], [0, 0, c], [0, 0, −β]],  noise on component g.
 
-    F(T) -- аналітично (потрібна на кожному прогнозі з довільним горизонтом):
+    F(T) -- analytically (needed on every prediction with an arbitrary horizon):
         F = [[1, T, c·(βT − 1 + e^{−βT})/β²], [0, 1, c·(1 − e^{−βT})/β], [0, 0, e^{−βT}]];
-    Q(T) -- методом Ван Лоана, з кешем за кроком (точність 1 мс).
+    Q(T) -- by the Van Loan method, cached by step (1 ms precision).
     """
 
     def __init__(self, name, c, beta, g_index, q):
@@ -87,15 +87,15 @@ class MotionModel:
         return qd
 
     def discretize(self, dt):
-        """(F, Q) на крок dt, с."""
+        """(F, Q) for a step dt, s."""
         return self.transition(dt), self.noise(dt)
 
 
 def cv_model(q_cv):
-    """Майже стала швидкість: φ̇ = ω, ω̇ = w (інтенсивність q_cv, °²/с³), a ≈ 0."""
+    """Nearly constant velocity: φ̇ = ω, ω̇ = w (intensity q_cv, °²/s³), a ≈ 0."""
     return MotionModel("CV", 0.0, 1.0 / A_DECAY_S, 1, q_cv)
 
 
 def singer_model(sigma_m, tau_m):
-    """Модель Зінгера: ȧ = −a/τ_m + w, q = 2σ_m²/τ_m (σ_m, °/с²; τ_m, с)."""
+    """Singer model: ȧ = −a/τ_m + w, q = 2σ_m²/τ_m (σ_m, °/s²; τ_m, s)."""
     return MotionModel("Singer", 1.0, 1.0 / tau_m, 2, 2.0 * sigma_m ** 2 / tau_m)

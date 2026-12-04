@@ -1,22 +1,22 @@
-"""Детектор облич YuNet (OpenCV Zoo, MIT) через cv2.FaceDetectorYN -- для роботи з близької відстані.
+"""YuNet face detector (OpenCV Zoo, MIT) via cv2.FaceDetectorYN -- for working at close range.
 
-Чому обличчя, а не вся людина. Установка працює з людиною за 0.5–3 м: з такої відстані
-людина (1.7 м) займає 30–90° по вертикалі при куті огляду ~47°, і рамку детектора людей
-майже завжди обрізає край кадру (у живих прогонах верх обрізано в 50–100 % кадрів, низ --
-у 30–100 %, docs/BOX_PREDICTOR.md). Обличчя (~0.16 × 0.22 м) за 0.8 м -- це ~11 × 16°,
-тобто цілком у кадрі, рамка тісна й стабільна, а точка наведення -- саме те, що треба
-показувати. Детектори людей (yolo_person, yolox_person, hog_person) лишаються в реєстрі
-для експериментів.
+Why a face and not the whole person. The rig works with a person at 0.5–3 m: at such a distance
+a person (1.7 m) spans 30–90° vertically with a field of view of ~47°, and the person detector box
+is almost always clipped by the frame edge (in live runs the top was clipped in 50–100 % of frames, the bottom --
+in 30–100 %, docs/BOX_PREDICTOR.md). A face (~0.16 × 0.22 m) at 0.8 m is ~11 × 16°,
+i.e. fully in the frame, the box is tight and stable, and the aim point is exactly what should
+be shown. The person detectors (yolo_person, yolox_person, hog_person) remain in the registry
+for experiments.
 
-YuNet: ~75 тис. параметрів, вихід -- рамка, 5 точок обличчя (очі, ніс, кути рота) і бал.
-Модель -- models/face_detection_yunet_2023mar.onnx (python tools/get_models.py yunet).
-Вхід мережі зменшується до input_width (320) зі збереженням пропорцій: на цьому CPU
-5–7 мс замість 17–26 мс на 640×480, бали ті самі, а обличчя на 25–85 % висоти кадру
-(крупний план) знаходяться впевнено (бал 0.8–0.9). Мережа читається з байтів: cv2 у
-Windows не відкриває шляхи з кирилицею.
+YuNet: ~75 k parameters, output -- a box, 5 face landmarks (eyes, nose, mouth corners) and a score.
+Model -- models/face_detection_yunet_2023mar.onnx (python tools/get_models.py yunet).
+The network input is downscaled to input_width (320) preserving the aspect ratio: on this CPU
+5–7 ms instead of 17–26 ms at 640×480, the scores are the same, and faces at 25–85 % of the frame height
+(close-up) are found confidently (score 0.8–0.9). The network is read from bytes: cv2 on
+Windows does not open paths with Cyrillic.
 
-Решту (поріг, слабкі детекції conf_low, корекція експозиції normalize, label="face",
-точка наведення aim) робить NNDetector.
+The rest (threshold, weak detections conf_low, exposure correction normalize, label="face",
+aim point aim) is done by NNDetector.
 """
 
 from pathlib import Path
@@ -31,27 +31,27 @@ DEFAULT_MODEL = "face_detection_yunet_2023mar.onnx"
 
 
 @DETECTORS.register(
-    "yunet_face", title="YuNet: обличчя (MIT)",
-    tip="Обличчя людини (OpenCV Zoo YuNet, ~0.2 МБ, CPU 5–7 мс): з близької відстані обличчя цілком у "
-        "кадрі, коли тіло обрізане краями. Модель: python tools/get_models.py yunet. Параметри: conf (0.6), "
-        "conf_low (0.3), nms (0.3), input_width (320), pad (розширити рамку, частка), max_det. "
-        "Лише для реальної камери: у симуляції облич немає.",
+    "yunet_face", title="YuNet: faces (MIT)",
+    tip="A person's face (OpenCV Zoo YuNet, ~0.2 MB, CPU 5–7 ms): at close range the face is fully in "
+        "the frame when the body is clipped by the edges. Model: python tools/get_models.py yunet. Parameters: conf (0.6), "
+        "conf_low (0.3), nms (0.3), input_width (320), pad (enlarge the box, fraction), max_det. "
+        "Real camera only: there are no faces in the simulation.",
     sim_ok=False)
 class YuNetFaceDetector(NNDetector):
-    """Обличчя (label="face") детектором YuNet.
+    """Faces (label="face") with the YuNet detector.
 
-    model       -- файл ONNX (ім'я без теки шукається в models/);
-    conf        -- поріг бала (0.6; справжні обличчя на фото -- 0.6–0.93, хибні -- 0.33–0.46);
-    conf_low    -- поріг слабких рамок (0.3): лише продовження вже знайденого обличчя;
-    nms         -- поріг IoU придушення немаксимумів;
-    input_width -- ширина входу мережі, px (кадр зменшується зі збереженням пропорцій;
-                   None або ≥ ширини кадру -- без зменшення);
-    top_k       -- скільки рамок до NMS;
-    pad         -- розширити рамку на цю частку з кожного боку (0 -- рамка обличчя як є;
-                   0.3 -- голова з волоссям);
-    max_det, aim, upper_frac, normalize, warmup -- як у NNDetector / інших детекторах.
-    Після detect(): last_landmarks -- [N, 10] точки обличчя (x, y × 5) у пікселях кадру
-    для рамок останнього кадру (у порядку виходу мережі).
+    model       -- ONNX file (a name without a folder is looked up in models/);
+    conf        -- score threshold (0.6; real faces in photos -- 0.6–0.93, false ones -- 0.33–0.46);
+    conf_low    -- threshold of weak boxes (0.3): only a continuation of an already found face;
+    nms         -- IoU threshold of non-maximum suppression;
+    input_width -- network input width, px (the frame is downscaled preserving the aspect ratio;
+                   None or ≥ frame width -- no downscaling);
+    top_k       -- how many boxes before NMS;
+    pad         -- enlarge the box by this fraction on each side (0 -- the face box as is;
+                   0.3 -- the head with hair);
+    max_det, aim, upper_frac, normalize, warmup -- as in NNDetector / other detectors.
+    After detect(): last_landmarks -- [N, 10] face landmarks (x, y × 5) in frame pixels
+    for the boxes of the last frame (in the network output order).
     """
 
     names = ("face",)
@@ -61,7 +61,7 @@ class YuNetFaceDetector(NNDetector):
         super().__init__(conf, nms, None, max_det, aim, upper_frac, conf_low, normalize)
         path = Path(resolve_model(model))
         if not path.is_file():
-            raise FileNotFoundError(f"немає моделі {path}; завантажте: python tools/get_models.py yunet")
+            raise FileNotFoundError(f"no model {path}; download it: python tools/get_models.py yunet")
         self.model_path = str(path)
         self.input_width = None if input_width in (None, 0, "none") else int(input_width)
         self.top_k = int(top_k)
@@ -99,7 +99,7 @@ class YuNetFaceDetector(NNDetector):
         return xyxy.astype(np.float32), faces[:, 14].astype(np.float32), np.zeros(len(faces), np.int64)
 
     def describe(self):
-        return f"{type(self).__name__}: {Path(self.model_path).name}, вхід {self.input_width or 'як кадр'} px, CPU"
+        return f"{type(self).__name__}: {Path(self.model_path).name}, input {self.input_width or 'as frame'} px, CPU"
 
 
 __all__ = ["YuNetFaceDetector", "DEFAULT_MODEL"]

@@ -1,60 +1,60 @@
 /*
-  Зчитування кута серво через внутрішній потенціометр (MG995), дві осі
+  Reading the servo angle via the internal potentiometer (MG995), two axes
   ------------------------------------------------------------------
-  Діагностичний скетч: перевірка пайки повзунків, пошук меж кронштейна,
-  калібрування і вимірювання реакції серво (затримка початку руху, час
-  встановлення). З Python не працює.
+  Diagnostic sketch: checking the wiper soldering, finding the bracket limits,
+  calibration and measuring the servo response (start-of-motion delay, settling
+  time). Does not work with Python.
 
-  Підключення (Arduino Uno/Nano):
-    Серво коричневий   -> GND (спільна з Arduino)
-    Серво червоний     -> 5V (окреме джерело для MG995!)
-    pan  (нижній):  сигнал -> D10, повзунок -> A0
-    tilt (верхній): сигнал -> D9,  повзунок -> A1
-    кожен провід повзунка: 1 кОм послідовно + 100 нФ на GND
+  Wiring (Arduino Uno/Nano):
+    Servo brown   -> GND (common with Arduino)
+    Servo red     -> 5V (separate source for MG995!)
+    pan  (lower):  signal -> D10, wiper -> A0
+    tilt (upper): signal -> D9,  wiper -> A1
+    each wiper wire: 1 kOhm in series + 100 nF to GND
 
-  Калібрування зберігається в EEPROM у тому самому форматі, що і в
-  pan_tilt_control.ino, тому калібрувати можна в будь-якому з двох скетчів.
-  Межі кутів і HOME мають збігатися з pan_tilt_control.ino.
+  Calibration is stored in EEPROM in the same format as in
+  pan_tilt_control.ino, so you can calibrate in either of the two sketches.
+  Angle limits and HOME must match pan_tilt_control.ino.
 
-  Серво ніколи не рухаються стрибком (крім тесту t): на старті скетч
-  починає з виміряного кута, а всі рухи -- повільні, ~50 °/с.
+  Servos never move in a jump (except test t): at startup the sketch
+  starts from the measured angle, and all movements are slow, ~50 deg/s.
 
-  Serial Monitor: 115200, "Новий рядок" (Newline)
+  Serial Monitor: 115200, "Newline"
 
-  Команди:
-    h        - довідка
-    a        - перемкнути активну вісь (pan / tilt)
-    c        - калібрування обох осей у їхніх межах (зберігається в EEPROM)
-    l        - живий показ кута, напрямку і швидкості обертання активної осі
-    m        - ручний режим: активне серво відпущене, крути вал рукою і дивись кут.
-               Так шукають упори кронштейна. Без калібрування показує сирий АЦП.
-    p        - режим для Serial Plotter (графік обох осей)
-    x        - зупинити l / m / p
-    s        - тест розгортки активної осі: команда vs виміряний кут
-    t        - тест ступінчастої реакції активної осі (стрибок від нижньої межі)
-    <число>  - плавно перемістити активне серво на кут (у межах осі)
+  Commands:
+    h        - help
+    a        - switch the active axis (pan / tilt)
+    c        - calibrate both axes within their limits (saved to EEPROM)
+    l        - live display of the angle, direction and rotation speed of the active axis
+    m        - manual mode: the active servo is released, turn the shaft by hand and watch the angle.
+               This is how bracket stops are found. Without calibration it shows the raw ADC.
+    p        - Serial Plotter mode (graph of both axes)
+    x        - stop l / m / p
+    s        - sweep test of the active axis: command vs measured angle
+    t        - step-response test of the active axis (jump from the lower limit)
+    <number> - smoothly move the active servo to an angle (within the axis limits)
 */
 
 #include <EEPROM.h>
 #include <Servo.h>
 
-// ======== Налаштування ========
-// Межі кутів і домашня позиція -- такі самі, як у pan_tilt_control.ino.
+// ======== Settings ========
+// Angle limits and home position -- the same as in pan_tilt_control.ino.
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 15;   // нижня межа: нижче камера не опускається (запас від стіни)
+const int TILT_MIN = 15;   // lower limit: the camera does not go below this (margin from the wall)
 const int TILT_MAX = 180;
 const int HOME_PAN  = 90;
-const int HOME_TILT = 180; // камера прямо вперед на горизонт (TILT_MAX; 90 -- зеніт)
+const int HOME_TILT = 180; // camera straight ahead at the horizon (TILT_MAX; 90 -- zenith)
 
-const int MOVE_DELAY_MS = 20;       // плавний рух: 1° за 20 мс ~ 50 °/с
-const int START_TOLERANCE_DEG = 90; // див. startAngle()
+const int MOVE_DELAY_MS = 20;       // smooth movement: 1° per 20 ms ~ 50 °/s
+const int START_TOLERANCE_DEG = 90; // see startAngle()
 
-const float FILTER_ALPHA   = 0.25;  // згладжування (0..1, менше = плавніше)
-const float CHANGE_THRESH  = 0.5;   // друкувати в режимі l, якщо значення змінилося більше, ніж на стільки
+const float FILTER_ALPHA   = 0.25;  // smoothing (0..1, lower = smoother)
+const float CHANGE_THRESH  = 0.5;   // print in mode l only if the value changed by more than this much
 const unsigned long LIVE_PERIOD_MS = 20;
 
-// ======== Осі ========
+// ======== Axes ========
 const int AXIS_PAN  = 0;
 const int AXIS_TILT = 1;
 
@@ -66,30 +66,30 @@ struct Axis {
   int maxAngle;
   int homeAngle;
   bool attached;
-  int command;  // кут, на який серво зараз виставлено
+  int command;  // angle the servo is currently set to
 };
 
 Axis axes[2] = {
   {"pan",  10, A0, PAN_MIN,  PAN_MAX,  HOME_PAN,  false, HOME_PAN},
   {"tilt",  9, A1, TILT_MIN, TILT_MAX, HOME_TILT, false, HOME_TILT},
 };
-Servo servos[2];  // окремо від Axis: конструктор Servo займає канал бібліотеки
+Servo servos[2];  // separate from Axis: the Servo constructor takes a library channel
 int active = AXIS_PAN;
 
-// ======== Калібрування ========
+// ======== Calibration ========
 const int N_CAL = 7;
 
 struct CalData {
   uint32_t magic;
-  float angle[2][N_CAL];  // [вісь][точка] -- кут, град
-  float raw[2][N_CAL];    // [вісь][точка] -- показ АЦП у цьому куті
+  float angle[2][N_CAL];  // [axis][point] -- angle, deg
+  float raw[2][N_CAL];    // [axis][point] -- ADC reading at this angle
 };
-// 0x...04: після angle і raw у EEPROM можуть лежати ще дані старої версії скетча -- вони ігноруються.
+// 0x...04: after angle and raw in EEPROM there may be data from an old sketch version -- they are ignored.
 const uint32_t CAL_MAGIC = 0x50544604;
 CalData cal;
 bool calibrated = false;
 
-// ======== Стан ========
+// ======== State ========
 enum Mode { MODE_IDLE, MODE_LIVE, MODE_MANUAL, MODE_PLOT };
 Mode mode = MODE_IDLE;
 
@@ -100,24 +100,24 @@ unsigned long prevSpeedTime = 0;
 float speedPerS = 0;
 float plotFilt[2] = {NAN, NAN};
 
-// Тест ступінчастої реакції
+// Step-response test
 const int STEP_SAMPLES   = 200;
 const int STEP_PERIOD_US = 4000;
 uint16_t stepT[STEP_SAMPLES];
 uint16_t stepRaw[STEP_SAMPLES];
 
-// ======== Зчитування ========
+// ======== Reading ========
 
 float readRaw(int axis, int n = 16) {
   uint8_t pin = axes[axis].fbPin;
-  analogRead(pin);  // перше читання після перемикання каналу АЦП неточне
+  analogRead(pin);  // the first read after switching the ADC channel is inaccurate
   long sum = 0;
   for (int i = 0; i < n; i++) sum += analogRead(pin);
   return (float)sum / n;
 }
 
-// Кусково-лінійна інтерполяція; за межами калібрування -- екстраполяція
-// крайнім відрізком (потенціометр лінійний, тому похибка невелика).
+// Piecewise-linear interpolation; outside the calibration range -- extrapolation
+// with the end segment (the potentiometer is linear, so the error is small).
 float rawToAngle(int axis, float raw) {
   if (!calibrated) return NAN;
   const float *r = cal.raw[axis];
@@ -133,9 +133,9 @@ float rawToAngle(int axis, float raw) {
   return NAN;
 }
 
-// Кут, з якого починати: виміряний, обмежений межами осі (якщо вал за
-// межами -- стрибок лише до найближчої межі). Якщо калібрування немає або
-// показ явно неправильний (далі від меж ніж START_TOLERANCE_DEG) -- HOME.
+// Angle to start from: measured, clamped to the axis limits (if the shaft is outside
+// the limits -- a jump only to the nearest limit). If there is no calibration or the
+// reading is clearly wrong (further from the limits than START_TOLERANCE_DEG) -- HOME.
 int startAngle(int axis) {
   const Axis &ax = axes[axis];
   float a = rawToAngle(axis, readRaw(axis, 64));
@@ -145,15 +145,15 @@ int startAngle(int axis) {
   return constrain((int)(a + 0.5), ax.minAngle, ax.maxAngle);
 }
 
-// ======== Серво ========
+// ======== Servo ========
 
-// Вмикає імпульс одразу з кутом startAngle(): без ривка, навіть якщо
-// вал перед цим крутили рукою.
+// Enables the pulse right away at angle startAngle(): no jerk, even if the
+// shaft was turned by hand before.
 void attachServo(int axis) {
   Axis &ax = axes[axis];
   if (ax.attached) return;
   ax.command = startAngle(axis);
-  servos[axis].write(ax.command);  // write() ДО attach() -- перший імпульс уже правильний
+  servos[axis].write(ax.command);  // write() BEFORE attach() -- the first pulse is already correct
   servos[axis].attach(ax.servoPin, 500, 2500);
   servos[axis].write(ax.command);
   ax.attached = true;
@@ -167,7 +167,7 @@ void detachServo(int axis) {
   }
 }
 
-// Плавний блокуючий рух у межах осі.
+// Smooth blocking movement within the axis limits.
 void moveSmooth(int axis, int angle) {
   attachServo(axis);
   Axis &ax = axes[axis];
@@ -179,7 +179,7 @@ void moveSmooth(int axis, int angle) {
   }
 }
 
-// Стрибок -- лише для тесту ступінчастої реакції.
+// Jump -- only for the step-response test.
 void jumpTo(int axis, int angle) {
   attachServo(axis);
   Axis &ax = axes[axis];
@@ -187,15 +187,15 @@ void jumpTo(int axis, int angle) {
   servos[axis].write(ax.command);
 }
 
-// ======== Живий показ ========
+// ======== Live display ========
 
-// Кут активної осі, а без калібрування -- сирий показ АЦП.
+// Angle of the active axis, and without calibration -- the raw ADC reading.
 float readValue(int axis, int n) {
   float raw = readRaw(axis, n);
   return calibrated ? rawToAngle(axis, raw) : raw;
 }
 
-// Згладжене значення активної осі + оновлення швидкості
+// Smoothed value of the active axis + speed update
 float updateValue() {
   float v = readValue(active, 8);
   if (isnan(filtValue)) filtValue = v;
@@ -239,9 +239,9 @@ bool loadCal() {
   return true;
 }
 
-// ======== Вивід ========
+// ======== Output ========
 
-// Шкала типу [=====|-----] 0..180
+// Scale like [=====|-----] 0..180
 void printBar(float angle) {
   const int W = 36;
   int pos = constrain((int)(angle / 180.0 * W + 0.5), 0, W);
@@ -265,7 +265,7 @@ void printLiveLine(float value) {
     Serial.print(value, 1);
   }
 
-  // Без калібрування швидкість у відліках АЦП/с, напрямок -- за знаком.
+  // Without calibration the speed is in ADC counts/s, the direction by sign.
   Serial.print(F("  "));
   if (speedPerS > 5)       Serial.print(F("→ за год. стр."));
   else if (speedPerS < -5) Serial.print(F("← проти год. стр."));
@@ -291,10 +291,10 @@ void printActive() {
   Serial.println(F("°"));
 }
 
-// ======== Калібрування і тести ========
+// ======== Calibration and tests ========
 
-// Калібрує одну вісь: N_CAL точок рівномірно в межах осі.
-// Друга вісь стоїть -- якщо змінюється її показ, а не цієї, проводи A0/A1 переплутані.
+// Calibrates one axis: N_CAL points evenly within the axis limits.
+// The other axis stays still -- if its reading changes instead of this one, the A0/A1 wires are swapped.
 bool calibrateAxis(int axis) {
   const Axis &ax = axes[axis];
   int other = 1 - axis;
@@ -331,7 +331,7 @@ bool calibrateAxis(int axis) {
     return false;
   }
 
-  // Кожен відрізок має бути в один бік і не набагато коротший за середній.
+  // Each segment must go in one direction and not be much shorter than the average.
   bool inc = r[N_CAL - 1] > r[0];
   float minStep = 0.3 * span / (N_CAL - 1);
   for (int i = 1; i < N_CAL; i++) {
@@ -404,7 +404,7 @@ void stepTest() {
   uint8_t pin = ax.fbPin;
   moveSmooth(active, from);
   delay(1000);
-  analogRead(pin);  // перемикаємо канал АЦП до початку вимірювання
+  analogRead(pin);  // switch the ADC channel before starting the measurement
 
   unsigned long t0 = micros();
   jumpTo(active, to);
@@ -459,7 +459,7 @@ bool needCal() {
   return false;
 }
 
-// ======== Основне ========
+// ======== Main ========
 
 void setup() {
   Serial.begin(115200);
@@ -470,7 +470,7 @@ void setup() {
   if (calibrated) Serial.println(F("Калібрування завантажено з EEPROM."));
   else            Serial.println(F("Калібрування немає - виконай c (або m, щоб спершу перевірити повзунки)."));
 
-  // Старт з виміряного кута (без калібрування -- з HOME), далі плавно додому.
+  // Start from the measured angle (without calibration -- from HOME), then smoothly home.
   attachServo(AXIS_PAN);
   attachServo(AXIS_TILT);
   moveSmooth(AXIS_PAN, HOME_PAN);
@@ -485,7 +485,7 @@ void handleCommand(String cmd) {
 
   if (c == 'h') printHelp();
   else if (c == 'a') {
-    attachServo(active);  // вісь, яку відпустили в ручному режимі, знову тримає кут
+    attachServo(active);  // the axis that was released in manual mode holds its angle again
     active = (active == AXIS_PAN) ? AXIS_TILT : AXIS_PAN;
     resetTracking();
     if (mode == MODE_MANUAL) detachServo(active);
@@ -524,7 +524,7 @@ void handleCommand(String cmd) {
       a = constrain(a, ax.minAngle, ax.maxAngle);
       Serial.println(a);
     }
-    if (mode == MODE_MANUAL) mode = MODE_LIVE;   // команда кута повертає контроль
+    if (mode == MODE_MANUAL) mode = MODE_LIVE;   // the angle command returns control
     moveSmooth(active, a);
     if (mode == MODE_IDLE) {
       delay(600);
@@ -553,7 +553,7 @@ void loop() {
   last = millis();
 
   if (mode == MODE_PLOT) {
-    // формат для Serial Plotter: мітка:значення (без калібрування -- сирий АЦП)
+    // format for Serial Plotter: label:value (without calibration -- raw ADC)
     for (int axis = 0; axis < 2; axis++) {
       float v = readValue(axis, 8);
       if (isnan(plotFilt[axis])) plotFilt[axis] = v;
@@ -575,7 +575,7 @@ void loop() {
 
   float value = updateValue();
 
-  // l / m: друк лише коли значення помітно змінилося
+  // l / m: print only when the value has noticeably changed
   if (isnan(lastPrinted) || fabs(value - lastPrinted) >= CHANGE_THRESH) {
     printLiveLine(value);
     lastPrinted = value;

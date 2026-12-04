@@ -1,4 +1,4 @@
-"""Аналіз прогонів: метрики (metrics), затримка (latency), агрегація і гіпотези (stats), графіки (plots).
+"""Run analysis: metrics (metrics), latency (latency), aggregation and hypotheses (stats), plots (plots).
 
-Точка входу -- analyze.py у корені. Опис метрик -- docs/METRICS.md.
+Entry point -- analyze.py in the root. Description of the metrics -- docs/METRICS.md.
 """

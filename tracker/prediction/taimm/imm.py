@@ -1,21 +1,21 @@
-"""IMM-фільтр (Interacting Multiple Model; Blom, Bar-Shalom, 1988) для одного кута.
+"""IMM filter (Interacting Multiple Model; Blom, Bar-Shalom, 1988) for one angle.
 
-Усі моделі мають спільний стан x = [φ, ω, a] (kinematics.py), тому змішування
--- звичайне зважування станів і коваріацій. Вимірюється лише кут: z = φ + v,
+All models share the state x = [φ, ω, a] (kinematics.py), so mixing
+is ordinary weighting of states and covariances. Only the angle is measured: z = φ + v,
 v ~ N(0, R).
 
-Цикл одного кроку (кадру) з інтервалом T:
-  1. ймовірності переходу π_ij(T) = Pr{модель j після кроку | модель i}
-     з інтенсивностей переходів (1/с) -- не залежать від частоти кадрів;
-  2. змішування: c_j = Σ_i π_ij μ_i,  μ_i|j = π_ij μ_i / c_j,
+Cycle of one step (frame) with interval T:
+  1. transition probabilities π_ij(T) = Pr{model j after the step | model i}
+     from the transition rates (1/s) -- independent of the frame rate;
+  2. mixing: c_j = Σ_i π_ij μ_i,  μ_i|j = π_ij μ_i / c_j,
      x0_j = Σ_i μ_i|j x_i,  P0_j = Σ_i μ_i|j [P_i + (x_i − x0_j)(x_i − x0_j)ᵀ];
-  3. прогноз кожної моделі на T і оновлення за вимірюванням;
-  4. μ_j ∝ c_j · N(ν_j; 0, S_j)  (правдоподібність нев'язки).
-Без вимірювання (пропуск детекції) -- лише кроки 1–3 без оновлення, μ_j = c_j.
+  3. prediction of each model over T and update with the measurement;
+  4. μ_j ∝ c_j · N(ν_j; 0, S_j)  (likelihood of the innovation).
+Without a measurement (missed detection) -- only steps 1–3 without the update, μ_j = c_j.
 
-Комбінований прогноз на горизонт H (без нових вимірювань):
-  x̂(t+H) = Σ_j μ_j F_j(H) x_j  -- кожна модель екстраполює по-своєму
-  (CV -- лінійно, Singer -- зі згасанням прискорення).
+Combined prediction over horizon H (without new measurements):
+  x̂(t+H) = Σ_j μ_j F_j(H) x_j  -- each model extrapolates in its own way
+  (CV -- linearly, Singer -- with decaying acceleration).
 """
 
 import math
@@ -26,10 +26,10 @@ H_ROW = np.array([[1.0, 0.0, 0.0]])
 
 
 class AxisImm:
-    """IMM з кількох MotionModel для однієї осі (pan або tilt).
+    """IMM of several MotionModels for one axis (pan or tilt).
 
-    models -- список MotionModel; switch_rates[i][j] -- інтенсивність
-    переходу i -> j, 1/с (діагональ ігнорується); mu0 -- початкові ймовірності.
+    models -- list of MotionModel; switch_rates[i][j] -- rate of
+    transition i -> j, 1/s (the diagonal is ignored); mu0 -- initial probabilities.
     """
 
     def __init__(self, models, switch_rates, r, mu0=None, p0=(1.0, 40.0 ** 2, 200.0 ** 2)):
@@ -39,17 +39,17 @@ class AxisImm:
         self.r = float(r)
         self.mu0 = np.asarray(mu0 if mu0 is not None else [1.0 / self.n] * self.n, float)
         self.p0 = np.diag(p0)
-        self.x = None  # список станів моделей
+        self.x = None  # list of model states
         self.P = None
         self.mu = self.mu0.copy()
-        self.last_nis = 0.0  # нормована нев'язка останнього оновлення (комбінована)
+        self.last_nis = 0.0  # normalized innovation of the last update (combined)
 
     @property
     def ready(self):
         return self.x is not None
 
     def init(self, z, r=None, v=0.0):
-        """Новий трек у куті z (°) зі швидкістю v (°/с; 0 -- невідома, дисперсія p0 та сама)."""
+        """New track at angle z (°) with velocity v (°/s; 0 -- unknown, variance p0 is the same)."""
         p0 = self.p0.copy()
         p0[0, 0] = self.r if r is None else r
         self.x = [np.array([z, float(v), 0.0]) for _ in range(self.n)]
@@ -57,7 +57,7 @@ class AxisImm:
         self.mu = self.mu0.copy()
 
     def _pi(self, dt):
-        """Матриця ймовірностей переходу на крок dt (перше наближення неперервного ланцюга Маркова)."""
+        """Transition probability matrix for a step dt (first-order approximation of a continuous Markov chain)."""
         pi = np.zeros((self.n, self.n))
         for i in range(self.n):
             for j in range(self.n):
@@ -67,7 +67,7 @@ class AxisImm:
         return pi
 
     def step(self, dt, z=None, r=None):
-        """Крок на dt ≥ 0 с; z -- виміряний кут (None -- лише прогноз). Повертає комбінований x."""
+        """Step by dt ≥ 0 s; z -- measured angle (None -- prediction only). Returns the combined x."""
         r = self.r if r is None else r
         dt = max(0.0, dt)
         pi = self._pi(dt)
@@ -103,7 +103,7 @@ class AxisImm:
         return self.estimate()
 
     def innovation(self, dt, z, r=None):
-        """z − прогноз і відповідна СКВ на кроці dt -- для стробування (без зміни стану)."""
+        """z − prediction and the corresponding std at step dt -- for gating (without changing the state)."""
         r = self.r if r is None else r
         pi = self._pi(max(0.0, dt))
         c = pi.T @ self.mu
@@ -117,16 +117,16 @@ class AxisImm:
         return z - x_pred, math.sqrt(var + r)
 
     def estimate(self):
-        """Комбінований стан Σ μ_j x_j."""
+        """Combined state Σ μ_j x_j."""
         return sum(m * x for m, x in zip(self.mu, self.x))
 
     def predict(self, horizon):
-        """Комбінований прогноз [φ, ω, a] на horizon секунд уперед (стан не змінюється)."""
+        """Combined prediction [φ, ω, a] horizon seconds ahead (the state does not change)."""
         h = max(0.0, horizon)
         return sum(m * (model.transition(h) @ x) for m, model, x in zip(self.mu, self.models, self.x))
 
     def std(self):
-        """СКВ кута комбінованої оцінки, °."""
+        """Std of the angle of the combined estimate, °."""
         est = self.estimate()
         var = sum(m * (p[0, 0] + (x[0] - est[0]) ** 2) for m, p, x in zip(self.mu, self.P, self.x))
         return math.sqrt(max(var, 0.0))

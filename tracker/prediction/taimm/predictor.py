@@ -1,32 +1,32 @@
-"""TA-IMM-FF: часоузгоджений IMM-предиктор із самокалібруванням затримок і прямим зв'язком за швидкістю.
+"""TA-IMM-FF: a time-aligned IMM predictor with self-calibration of delays and velocity feedforward.
 
-Ідея (докладно -- docs/LATENCY_COMPENSATION.md, розділ 4):
+Idea (in detail -- docs/LATENCY_COMPENSATION.md, section 4):
 
-1. Абсолютний кут цілі. φ = θ(t_cap − τ̂_cam) + (α, β): кут камери в момент
-   зйомки плюс зміщення цілі в кадрі. φ не залежить від повороту самої
-   камери, тому оцінка швидкості цілі не «бачить» власного руху установки.
-2. Часова прив'язка вимірювання (переприв'язка в часі). φ належить моменту
-   t_s = t_cap − τ̂_cam, а не t_cap: фільтр живе в шкалі часу подій, крок між
-   вимірюваннями -- нерівний, дискретизація -- точна (Ван Лоан).
-3. Самокалібрування затримок. τ̂_cam -- з умови гладкості φ (delays.CameraDelayEstimator),
-   L̂ -- запізнення приводу «команда -> виміряний кут» (delays.ActuatorLagEstimator).
-4. Адаптивний горизонт. Прогноз будується на момент, коли команда,
-   розрахована зараз (t_now), буде відпрацьована приводом: t* = t_now + L̂
-   (без прямого зв'язку -- ще + 1/K регулятора). Сумарна екстраполяція
-   H = t* − t_s = τ̂_cam + τ_обробки + L̂ рахується на кожному кадрі.
-5. IMM (CV + Singer) -- адаптація до маневру: на прямолінійних ділянках
-   переважає CV (мала дисперсія прогнозу), на розворотах -- модель Зінгера.
-6. Прямий зв'язок (feedforward) за кутовою швидкістю цілі ω̂(t*): регулятор
-   додає її до швидкості повороту (Target.omega_p/t, ff_gain), тож стале
-   запізнення пропорційного регулятора ω/K зникає, і горизонт не мусить
-   його покривати.
-7. Ведення наосліп: без детекції фільтр лише прогнозує, камера рухається
-   за прогнозом не довше coast_s і не далі lead-межі від місця, де ціль бачили
-   востаннє (coast_clamp); далі -- скидання.
+1. Absolute target angle. φ = θ(t_cap − τ̂_cam) + (α, β): the camera angle at the moment
+   of capture plus the target offset in the frame. φ does not depend on the rotation of the camera
+   itself, so the target velocity estimate does not "see" the rig's own motion.
+2. Time alignment of the measurement (re-timing). φ belongs to the moment
+   t_s = t_cap − τ̂_cam, not t_cap: the filter lives on the event time scale, the step between
+   measurements is uneven, the discretization is exact (Van Loan).
+3. Self-calibration of delays. τ̂_cam -- from the smoothness condition of φ (delays.CameraDelayEstimator),
+   L̂ -- the actuator lag "command -> measured angle" (delays.ActuatorLagEstimator).
+4. Adaptive horizon. The prediction is built for the moment when the command
+   computed now (t_now) will be executed by the actuator: t* = t_now + L̂
+   (without feedforward -- plus 1/K of the controller). The total extrapolation
+   H = t* − t_s = τ̂_cam + τ_processing + L̂ is computed on every frame.
+5. IMM (CV + Singer) -- adaptation to maneuvers: on straight segments
+   CV dominates (small prediction variance), at reversals -- the Singer model.
+6. Feedforward by the target angular velocity ω̂(t*): the controller
+   adds it to the turning speed (Target.omega_p/t, ff_gain), so the steady
+   lag of the proportional controller ω/K vanishes, and the horizon does not have to
+   cover it.
+7. Coasting: without a detection the filter only predicts, the camera moves
+   by the prediction no longer than coast_s and no farther than the lead limit from the place where the target was
+   last seen (coast_clamp); then -- a reset.
 
-Ціль повертається в пікселях ЦЬОГО кадру відносно ctx.theta: регулятор,
-додавши до виміряного кута зміщення в кадрі, отримує саме прогноз φ*.
-Для логування: omega = ω̂(t*), phi_pred = φ̂(t_cap + ctx.horizon_s), diag -- діагностика.
+The target is returned in pixels of THIS frame relative to ctx.theta: the controller,
+having added the offset in the frame to the measured angle, gets exactly the prediction φ*.
+For logging: omega = ω̂(t*), phi_pred = φ̂(t_cap + ctx.horizon_s), diag -- diagnostics.
 """
 
 import numpy as np
@@ -45,48 +45,51 @@ ALIGN_MODES = ("online", "fixed", "none")
 
 @PREDICTORS.register(
     "taimm", mode="pred_ang", filter="taimm",
-    title="TA-IMM-FF: часоузгоджений IMM + прямий зв'язок",
-    tip="Прогноз в абсолютних кутах φ = θ + (α, β): вимірювання прив'язане до моменту зйомки, "
-        "затримки камери й приводу оцінюються онлайн, горизонт адаптивний, IMM (CV + Зінгер) для "
-        "маневрів, прямий зв'язок за швидкістю цілі в регулятор, ведення наосліп при пропусках.")
+    title="TA-IMM-FF: time-aligned IMM + feedforward",
+    tip="Prediction in absolute angles φ = θ + (α, β): the measurement is tied to the moment of capture, "
+        "the camera and actuator delays are estimated online, the horizon is adaptive, IMM (CV + Singer) for "
+        "maneuvers, feedforward by the target velocity into the controller, coasting through gaps.")
 class TaimmPredictor(Predictor):
-    """Предиктор TA-IMM-FF (параметри за замовчуванням -- група TAIMM_* у config.py).
+    """TA-IMM-FF predictor (default parameters -- the TAIMM_* group in config.py).
 
-    ff        -- прямий зв'язок за швидкістю цілі (Target.omega_*, ff_gain);
-    ff_gain   -- коефіцієнт прямого зв'язку (1 -- повна компенсація запізнення ω/K);
-    align     -- "online" (τ_cam оцінюється), "fixed" (τ_cam = cam_delay),
-                 "none" (вимірювання вважається належним t_cap, θ = ctx.theta);
-    horizon   -- None: адаптивний горизонт t* = t_now + L̂ (+1/K без ff);
-                 число: фіксований горизонт від t_cap, с;
-    lag       -- "online" (L оцінюється) або "fixed" (L = act_lag);
-    imm       -- True: CV + Singer; False: лише CV (звичайний фільтр Калмана);
-    coast_s   -- скільки секунд вести ціль наосліп після останньої детекції;
-    q_cv      -- інтенсивність шуму прискорення моделі CV, °²/с³;
-    sigma_m, tau_m -- СКВ (°/с²) і стала часу (с) маневру моделі Зінгера;
-    r         -- дисперсія вимірювання кута, °²;
-    cam_delay, act_lag -- апріорні τ_cam і L, с (None -- з config);
-    gate_deg  -- нев'язка, після якої трек перезапускається (нова ціль), °;
-    max_omega -- обмеження оцінки кутової швидкості, °/с;
-    sigma_tau -- СКВ похибки часової прив'язки вимірювання, с (R + (σ_τ·θ̇)²);
-    sigma_tau0 -- те саме до збіжності онлайн-оцінки τ_cam (align=online), с;
-    lead_fov  -- найбільше випередження прогнозу відносно поточної оцінки, частка половини кута огляду;
-    coast_clamp -- під час ведення наосліп прогноз не далі lead-межі від останнього виміряного φ,
-                 прямого зв'язку по обмеженій осі немає (зриви на розворотах C1, 02.12.2026);
-    cam_min_frames -- зважених кадрів до першого оновлення онлайн-оцінки τ_cam (TAIMM_CAM_MIN_FRAMES);
-    align_interval -- інтервальна прив'язка: R += (½ розмаху θ на t_cap − τ̂ ± δ)², δ = √(σ_τ² + розкид τ̂²)
-                 (False -- R += (σ_τ·θ̇)², як до 03.12.2026; TAIMM_ALIGN_INTERVAL);
-    cam_memory -- пам'ять критерію онлайн-оцінки τ_cam, с (TAIMM_CAM_MEMORY_S);
-    spread_gain -- швидкість оновлення розкиду τ̂ (TAIMM_SPREAD_GAIN);
-    reinit_max_sd -- швидкість нового трека -- лише по осі, де СКВ похибки прив'язки обох викидів
-                 не більша, °; інакше 0 (TAIMM_REINIT_MAX_SD; None -- без перевірки, як 02.12.2026);
-    q         -- синонім q_cv (--filter-q у main.py); r приходить з --filter-r;
-    people    -- вимірювальний фронтенд для людини/обличчя (tracker/prediction/measure.py):
-                 "auto" (label person/face), "on", "off"; точка наведення з урахуванням
-                 обрізаних країв і розміру, шум рамки ∝ її розміру, вісь без інформації не
-                 оновлюється, онлайн-оцінка τ_cam -- лише за необрізаними рамками;
-    hold      -- утримання людини, що стоїть (measure.HoldStage; None -- BOX_HOLD);
-    meas_r_rel -- шум краю рамки фронтенду, частка розміру (None -- BOX_R_REL).
-    Для дрона (label None) фронтенд і утримання не діють.
+    ff        -- feedforward by the target velocity (Target.omega_*, ff_gain);
+    ff_gain   -- feedforward gain (1 -- full compensation of the ω/K lag);
+    align     -- "online" (τ_cam is estimated), "fixed" (τ_cam = cam_delay),
+                 "none" (the measurement is considered to belong to t_cap, θ = ctx.theta);
+    horizon   -- None: adaptive horizon t* = t_now + L̂ (+1/K without ff);
+                 a number: a fixed horizon from t_cap, s;
+    lag       -- "online" (L is estimated) or "fixed" (L = act_lag);
+    imm       -- True: CV + Singer; False: CV only (a regular Kalman filter);
+    coast_s   -- how many seconds to coast the target after the last detection;
+    q_cv      -- acceleration noise intensity of the CV model, °²/s³;
+    sigma_m, tau_m -- std (°/s²) and time constant (s) of the Singer model maneuver;
+    r         -- angle measurement variance, °²;
+    cam_delay, act_lag -- prior τ_cam and L, s (None -- from config);
+    gate_deg  -- innovation after which the track restarts (a new target), °;
+    max_omega -- limit of the angular velocity estimate, °/s;
+    sigma_tau -- std of the time alignment error of the measurement, s (R + (σ_τ·θ̇)²);
+    sigma_tau0 -- the same before the online τ_cam estimate converges (align=online), s;
+    lead_fov  -- the largest lead of the prediction relative to the current estimate, fraction of the half field of view;
+    coast_clamp -- during coasting the prediction is no farther than the lead limit from the last measured φ,
+                 no feedforward along the limited axis (breakaways at C1 reversals, 02.12.2026);
+    cam_min_frames -- weighted frames before the first update of the online τ_cam estimate (TAIMM_CAM_MIN_FRAMES);
+    align_interval -- interval alignment: R += (½ range of θ on t_cap − τ̂ ± δ)², δ = √(σ_τ² + spread of τ̂²)
+                 (False -- R += (σ_τ·θ̇)², as before 03.12.2026; TAIMM_ALIGN_INTERVAL);
+    cam_memory -- memory of the online τ_cam estimate criterion, s (TAIMM_CAM_MEMORY_S);
+    spread_gain -- update rate of the τ̂ spread (TAIMM_SPREAD_GAIN);
+    reinit_max_sd -- the velocity of a new track -- only along an axis where the std of the alignment error of both outliers
+                 is not larger, °; otherwise 0 (TAIMM_REINIT_MAX_SD; None -- no check, as on 02.12.2026);
+    ff_lo, ff_hi -- feedforward scheduled by the estimated target velocity, per axis: no feedforward below
+                 |ω̂| = ff_lo, full above ff_hi, linear in between, °/s (the horizon covers the rest of ω/K);
+                 ff_hi = None -- full feedforward at any velocity, as before 04.12.2026 (TAIMM_FF_LO, TAIMM_FF_HI);
+    q         -- synonym of q_cv (--filter-q in main.py); r comes from --filter-r;
+    people    -- the measurement front end for a person/face (tracker/prediction/measure.py):
+                 "auto" (label person/face), "on", "off"; the aim point taking into account
+                 clipped edges and size, box noise ∝ its size, an axis without information is not
+                 updated, the online τ_cam estimate -- only from unclipped boxes;
+    hold      -- holding of a standing person (measure.HoldStage; None -- BOX_HOLD);
+    meas_r_rel -- box edge noise of the front end, fraction of the size (None -- BOX_R_REL).
+    For a drone (label None) the front end and holding do not act.
     """
 
     event_listener = None
@@ -102,15 +105,17 @@ class TaimmPredictor(Predictor):
                  coast_clamp=config.TAIMM_COAST_CLAMP, cam_min_frames=config.TAIMM_CAM_MIN_FRAMES,
                  align_interval=config.TAIMM_ALIGN_INTERVAL, cam_memory=config.TAIMM_CAM_MEMORY_S,
                  spread_gain=config.TAIMM_SPREAD_GAIN, reinit_max_sd=config.TAIMM_REINIT_MAX_SD,
-                 q=None, people="auto", hold=None, meas_r_rel=None):
-        if q is not None:  # --filter-q з main.py
+                 q=None, people="auto", hold=None, meas_r_rel=None, ff_lo=config.TAIMM_FF_LO, ff_hi=config.TAIMM_FF_HI):
+        if q is not None:  # --filter-q from main.py
             q_cv = q
-        if align is None:  # parse_params перетворює рядок «none» на None
+        if align is None:  # parse_params converts the string "none" to None
             align = "none"
         if align not in ALIGN_MODES:
-            raise ValueError(f"align має бути одним з {ALIGN_MODES}")
+            raise ValueError(f"align must be one of {ALIGN_MODES}")
         self.ff = bool(ff)
         self.ff_gain = float(ff_gain)
+        self.ff_lo = float(ff_lo)
+        self.ff_hi = None if ff_hi in (None, "", "none") else float(ff_hi)
         self.align = align
         self.horizon = None if horizon in (None, "", "none", "adaptive") else float(horizon)
         self.lag_mode = lag
@@ -124,22 +129,22 @@ class TaimmPredictor(Predictor):
         self.coast_clamp = bool(coast_clamp)
         self.align_interval = bool(align_interval)
         self.reinit_max_sd = None if reinit_max_sd in (None, "", "none") else float(reinit_max_sd)
-        self._align_sd = (0.0, 0.0)  # СКВ похибки прив'язки останнього вимірювання по осях, °
-        self._phi_seen = None  # φ останнього вимірювання (межа ведення наосліп)
-        self._t_seen = None  # момент, якому належить _phi_seen
-        self._seen_v = (0.0, 0.0)  # швидкість, з якою рухається межа наосліп (лише після перезапуску трека)
+        self._align_sd = (0.0, 0.0)  # std of the alignment error of the last measurement per axis, °
+        self._phi_seen = None  # φ of the last measurement (the coasting limit)
+        self._t_seen = None  # the moment _phi_seen belongs to
+        self._seen_v = (0.0, 0.0)  # velocity with which the coasting limit moves (only after a track restart)
         self._outliers = 0
-        self._skipped = None  # (t_s, zs, align_sd) пропущеного викиду -- для швидкості нового трека
+        self._skipped = None  # (t_s, zs, align_sd) of a skipped outlier -- for the velocity of a new track
         self.max_omega = float(max_omega)
         self._params = dict(q_cv=q_cv, sigma_m=sigma_m, tau_m=tau_m,
                             rates=(rate_cv_to_m, rate_m_to_cv))
         self.cam_prior = config.CAMERA_DELAY_S if cam_delay is None else float(cam_delay)
         self.lag_prior = config.TAIMM_ACT_LAG_S if act_lag is None else float(act_lag)
 
-        self.meas = TargetMeasure(people, sigma_tau=0.0, r_rel=meas_r_rel)  # σ_τ·θ̇ TA-IMM додає сам
+        self.meas = TargetMeasure(people, sigma_tau=0.0, r_rel=meas_r_rel)  # TA-IMM adds σ_τ·θ̇ itself
         self.hold = HoldStage(hold)
         self._last_meas = None
-        self._theta_meas = None  # кут камери, з яким пораховано останнє вимірювання
+        self._theta_meas = None  # camera angle with which the last measurement was computed
         self.buf = ThetaBuffer()
         self.cam_est = CameraDelayEstimator(self.cam_prior, min_frames=float(cam_min_frames),
                                             memory_s=float(cam_memory), spread_gain=float(spread_gain))
@@ -151,13 +156,13 @@ class TaimmPredictor(Predictor):
         self._frame_period = 1.0 / 30
         self._last_t_cap = None
         self._last_report = None
-        # Для логування і діагностики.
+        # For logging and diagnostics.
         self.omega = None
         self.phi_pred = None
         self.diag = {}
         self._new_axes()
 
-    # ---- побудова фільтра ----
+    # ---- building the filter ----
     def _new_axes(self):
         p = self._params
         models = [cv_model(p["q_cv"])]
@@ -168,12 +173,12 @@ class TaimmPredictor(Predictor):
             rates = [[0.0, p["rates"][0]], [p["rates"][1], 0.0]]
             mu0 = [0.8, 0.2]
         r = self.r + (config_theta_var() if self.align == "none" else 0.0)
-        # Моделі (лише кеш F, Q) спільні для обох осей; стан у кожної осі свій.
+        # The models (only the F, Q cache) are shared by both axes; each axis has its own state.
         self._axes = [AxisImm(models, rates, r, mu0), AxisImm(models, rates, r, mu0)]
         self._t_filt = None
 
     def reset(self):
-        """Скидає трек (затримки, оцінені онлайн, зберігаються -- це властивість установки)."""
+        """Resets the track (the delays estimated online are kept -- this is a property of the rig)."""
         self._new_axes()
         self.hold.reset()
         self._last_meas = None
@@ -188,13 +193,13 @@ class TaimmPredictor(Predictor):
         self.phi_pred = None
 
     def _reinit_velocity(self, t_s, zs):
-        """Швидкість нового трека (°/с) за пропущеним викидом і поточним вимірюванням.
+        """Velocity of a new track (°/s) from the skipped outlier and the current measurement.
 
-        0 по осі, якщо виміру немає, інтервал не 1–3 кадри, швидкість > max_omega
-        (тоді два викиди не узгоджені між собою -- напр. збій детекції, а за ним нова ціль)
-        або хоч один з двох вимірів прив'язаний ненадійно (СКВ похибки прив'язки > reinit_max_sd):
-        камера тоді рухалась ривками, а τ̂ відстає від справжньої затримки, і різниця двох вимірів --
-        це рух самої камери, а не цілі (динамічна затримка, 03.12.2026: v0 до ±200 °/с розгойдували камеру).
+        0 along an axis if there is no measurement, the interval is not 1–3 frames, the velocity > max_omega
+        (then the two outliers are inconsistent with each other -- e.g. a detection failure followed by a new target)
+        or at least one of the two measurements is aligned unreliably (std of the alignment error > reinit_max_sd):
+        the camera was then moving in jerks, τ̂ lags behind the real delay, and the difference of the two measurements
+        is the motion of the camera itself, not of the target (dynamic latency, 03.12.2026: v0 up to ±200 °/s made the camera oscillate).
         """
         v = [0.0, 0.0]
         if self._skipped is None:
@@ -213,7 +218,7 @@ class TaimmPredictor(Predictor):
                 v[i] = vi
         return v
 
-    # ---- допоміжне ----
+    # ---- helpers ----
     @property
     def cam_delay(self):
         if self.align == "online":
@@ -224,19 +229,19 @@ class TaimmPredictor(Predictor):
 
     @property
     def sigma_tau_now(self):
-        """Поточна СКВ похибки прив'язки: поки онлайн-оцінка τ_cam не збіглася, -- sigma_tau0."""
+        """The current std of the alignment error: until the online τ_cam estimate converges -- sigma_tau0."""
         if self.align != "online":
             return self.sigma_tau
         c = self.cam_est.confidence
         return self.sigma_tau0 + (self.sigma_tau - self.sigma_tau0) * c
 
     def _align_var(self, t_s, sig, n=9):
-        """Дисперсія похибки прив'язки по осях, °²: (½ розмаху θ на [t_s − δ, t_s + δ])².
+        """Variance of the alignment error per axis, °²: (½ range of θ on [t_s − δ, t_s + δ])².
 
-        δ = √(σ_τ² + розкид²) -- наскільки момент зйомки може відрізнятися від t_s: σ_τ -- залишкова
-        похибка збіжної оцінки, розкид -- відставання τ̂ від мінімуму критерію (росте, коли затримка
-        камери дрейфує чи стрибнула). Для рівномірного руху це (δ·θ̇)², як і раніше; ривок серво
-        всередині інтервалу (кроки ~5° за 20 мс) робить вимірювання ненадійним і без великої θ̇ у t_s.
+        δ = √(σ_τ² + spread²) -- how much the capture moment may differ from t_s: σ_τ -- the residual
+        error of the converged estimate, spread -- the lag of τ̂ behind the criterion minimum (grows when the camera
+        latency drifts or jumps). For uniform motion this is (δ·θ̇)², as before; a servo jerk
+        inside the interval (steps of ~5° per 20 ms) makes the measurement unreliable even without a large θ̇ at t_s.
         """
         spread = self.cam_est.spread if self.align == "online" else 0.0
         delta = (sig * sig + spread * spread) ** 0.5
@@ -247,10 +252,17 @@ class TaimmPredictor(Predictor):
     def act_lag(self):
         return self.lag_est.value if self.lag_mode == "online" else self.lag_prior
 
-    def _gain_lag(self, ctx):
-        """Запізнення пропорційного регулятора ω/K, яке без прямого зв'язку має покрити горизонт."""
+    def _ff_share(self):
+        """The share (0..1) of the feedforward gain used on each axis, from the current velocity estimate."""
+        if not self.ff or self.ff_hi is None:
+            return (1.0, 1.0)
+        span = max(self.ff_hi - self.ff_lo, 1e-6)
+        return tuple(max(0.0, min(1.0, (abs(float(ax.estimate()[1])) - self.ff_lo) / span)) for ax in self._axes)
+
+    def _gain_lag(self, ctx, share=1.0):
+        """The lag of the proportional controller ω/K that the horizon has to cover without feedforward."""
         if self.ff:
-            return (1.0 - self.ff_gain) / config.FB_TRACK_GAIN
+            return (1.0 - self.ff_gain * share) / config.FB_TRACK_GAIN
         k = config.FB_TRACK_GAIN if (ctx is not None and ctx.theta is not None) else config.TRACK_GAIN
         return 1.0 / k
 
@@ -258,16 +270,16 @@ class TaimmPredictor(Predictor):
         if self.event_listener is not None:
             try:
                 self.event_listener(type_, details)
-            except Exception as exc:  # noqa: BLE001 -- логування не має ламати конвеєр
-                print(f"Помилка запису події {type_}: {exc}")
+            except Exception as exc:  # noqa: BLE001 -- logging must not break the pipeline
+                print(f"Error writing event {type_}: {exc}")
 
     def _measure(self, detection, t_cap, ctx):
-        """(z, t_s, r): абсолютний кут цілі (pan, tilt), момент, якому він належить, і дисперсії.
+        """(z, t_s, r): absolute target angle (pan, tilt), the moment it belongs to, and the variances.
 
-        Дисперсія кожної осі R + (σ_τ·θ̇)²: похибка часової прив'язки σ_τ
-        перетворюється на похибку кута пропорційно швидкості камери θ̇
-        (під час швидкого розвороту вимірюванню довіряємо менше). З align_interval замість
-        (σ_τ·θ̇)² -- _align_var: розмах θ на інтервалі можливих моментів зйомки.
+        The variance of each axis is R + (σ_τ·θ̇)²: the time alignment error σ_τ
+        turns into an angle error proportional to the camera velocity θ̇
+        (during a fast reversal the measurement is trusted less). With align_interval instead of
+        (σ_τ·θ̇)² -- _align_var: the range of θ over the interval of possible capture moments.
         """
         u, v = detection.center
         d = self.cam_delay
@@ -296,7 +308,7 @@ class TaimmPredictor(Predictor):
         self._theta_meas = theta
         frame_size = ctx.frame_size if ctx else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
         if self.meas.active(detection):
-            # Людина/обличчя: точка наведення фронтенду і шум рамки (measure.TargetMeasure).
+            # Person/face: the aim point of the front end and the box noise (measure.TargetMeasure).
             m = self.meas.measure(detection, theta, frame_size, t_s)
             self._last_meas = m
             return m.phi, t_s, tuple(r[i] + m.var[i] for i in (0, 1))
@@ -324,7 +336,7 @@ class TaimmPredictor(Predictor):
         if detection is not None:
             if self.align == "online" and theta_at is not None and not _clipped(detection, frame_size,
                                                                                  self.meas):
-                # Центр обрізаної краєм кадру рамки їде разом з камерою -- оцінку τ_cam він псує.
+                # The center of a box clipped by the frame edge moves with the camera -- it spoils the τ_cam estimate.
                 u, v = detection.center
                 self.cam_est.add(t_cap, u, v, frame_size, self.buf, self._frame_period)
             zs, t_s, rs = self._measure(detection, t_cap, ctx)
@@ -333,43 +345,43 @@ class TaimmPredictor(Predictor):
             self._seen_v = (0.0, 0.0)
             if self._t_filt is None:
                 for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
-                    ax.init(self._theta_meas[i] if z is None else z, r)  # вісь без інформації -- напрям камери
+                    ax.init(self._theta_meas[i] if z is None else z, r)  # an axis without information -- the camera direction
                 self._t_filt = t_s
             else:
                 dt = max(0.0, t_s - self._t_filt)
                 details = None
                 for ax, z, r in zip(self._axes, zs, rs):
                     if z is None:
-                        continue  # по осі вимірювання немає (ціль більша за кадр)
+                        continue  # no measurement along the axis (the target is larger than the frame)
                     nu, sd = ax.innovation(dt, z, r)
                     if abs(nu) > max(self.gate, 6.0 * sd):
-                        details = f"нев'язка {nu:+.1f}° (СКВ {sd:.1f}°, dt={dt * 1000:.0f} мс)"
+                        details = f"innovation {nu:+.1f}° (std {sd:.1f}°, dt={dt * 1000:.0f} ms)"
                 if details is None:
                     self._outliers = 0
                     self._skipped = None
                     for ax, z, r in zip(self._axes, zs, rs):
                         ax.step(dt, z, r)
                 elif self._outliers < 1:
-                    # Поодинокий викид (збій детекції) -- пропускаємо вимірювання, але запам'ятовуємо.
+                    # A single outlier (detection failure) -- skip the measurement, but remember it.
                     self._outliers += 1
                     self._skipped = (t_s, zs, self._align_sd)
                     for ax in self._axes:
                         ax.step(dt)
                 else:
-                    # Два викиди поспіль -- інша ціль, ціль після довгої втрати або різкий розворот,
-                    # якого фільтр не чекав (C1 на 90 °/с, 02.12.2026). Новий трек бере швидкість з
-                    # цих двох вимірювань: з нульовою камера після розвороту зупинялась, ціль виходила
-                    # з кадру, і ведення наосліп тримало камеру на місці до пошуку (1.8 с без цілі).
+                    # Two outliers in a row -- another target, the target after a long loss or an abrupt reversal
+                    # the filter did not expect (C1 at 90 °/s, 02.12.2026). The new track takes the velocity from
+                    # these two measurements: with a zero one the camera stopped after a reversal, the target left
+                    # the frame, and coasting kept the camera in place until the search (1.8 s without the target).
                     v0 = self._reinit_velocity(t_s, zs)
-                    self._event("track_reinit", details + f", v0=({v0[0]:+.0f}, {v0[1]:+.0f}) °/с")
+                    self._event("track_reinit", details + f", v0=({v0[0]:+.0f}, {v0[1]:+.0f}) °/s")
                     self._outliers = 0
                     self._skipped = None
                     self._new_axes()
                     for i, (ax, z, r) in enumerate(zip(self._axes, zs, rs)):
                         ax.init(self._theta_meas[i] if z is None else z, r, v0[i])
                     self._t_filt = t_s
-                    # Швидкість нового трека щойно виміряна (після розвороту), тож межа ведення
-                    # наосліп рухається з нею: інакше камера лишалась би біля місця, де ціль бачили.
+                    # The velocity of the new track has just been measured (after a reversal), so the coasting
+                    # limit moves with it: otherwise the camera would stay near the place where the target was seen.
                     self._seen_v = tuple(v0)
                 self._t_filt = max(self._t_filt, t_s)
             self._last_det = t_cap
@@ -389,35 +401,36 @@ class TaimmPredictor(Predictor):
                 ax.step(dt)
             self._t_filt = max(self._t_filt, t_s)
 
-        # Горизонт: на який момент потрібен кут цілі.
+        # Horizon: the moment for which the target angle is needed.
+        share = self._ff_share()
         if self.horizon is None:
-            t_target = now + self.act_lag + self._gain_lag(ctx)
+            t_target = [now + self.act_lag + self._gain_lag(ctx, share[i]) for i in range(2)]
         else:
-            t_target = t_cap + self.horizon
-        h = t_target - self._t_filt
-        pred = [ax.predict(h) for ax in self._axes]
+            t_target = [t_cap + self.horizon] * 2
+        h = t_target[0] - self._t_filt  # for diagnostics: the pan axis
+        pred = [ax.predict(t_target[i] - self._t_filt) for i, ax in enumerate(self._axes)]
         omega = [max(-self.max_omega, min(self.max_omega, float(x[1]))) for x in pred]
         phi = [float(x[0]) for x in pred]
-        # Обмеження випередження: якщо ціль раптово зупиниться чи розвернеться,
-        # камера, наведена на прогноз, має ще бачити її (частка lead_fov половини кута огляду).
+        # Lead limit: if the target suddenly stops or reverses,
+        # the camera aimed at the prediction must still see it (fraction lead_fov of the half field of view).
         now_est = [float(ax.estimate()[0]) for ax in self._axes]
         limits = (self.lead_fov * config.CAMERA_HFOV_DEG / 2, self.lead_fov * config.CAMERA_VFOV_DEG / 2)
         for i in range(2):
             lead = phi[i] - now_est[i]
             if abs(lead) > limits[i]:
                 phi[i] = now_est[i] + (limits[i] if lead > 0 else -limits[i])
-        omega_ff = list(omega)
+        omega_ff = [omega[i] * share[i] for i in range(2)]
         if detection is None and self.coast_clamp and self._phi_seen is not None:
-            # Ведення наосліп: не далі lead-межі від місця, де ціль бачили востаннє, і без прямого
-            # зв'язку по обмеженій осі. Інакше на розвороті (C1, 80–90 °/с), коли ціль вилетіла з кадру
-            # проти руху камери, камера ще coast_s летіла за старою ω̂ із прямим зв'язком -- на
-            # справжніх серво до межі pan 0°/180° (серія test_20261202-160258, прогони 256, 264).
-            # Після перезапуску трека межа рухається зі швидкістю, виміряною двома останніми кадрами.
+            # Coasting: no farther than the lead limit from the place where the target was last seen, and without
+            # feedforward along the limited axis. Otherwise at a reversal (C1, 80–90 °/s), when the target left the frame
+            # against the camera motion, the camera kept flying for coast_s on the old ω̂ with feedforward -- on
+            # real servos up to the pan limit 0°/180° (series test_20261202-160258, runs 256, 264).
+            # After a track restart the limit moves with the velocity measured by the last two frames.
             for i in range(2):
                 seen = self._phi_seen[i]
                 if seen is None:
                     continue
-                seen += self._seen_v[i] * min(max(0.0, t_target - self._t_seen), self.coast_s + 0.3)
+                seen += self._seen_v[i] * min(max(0.0, t_target[i] - self._t_seen), self.coast_s + 0.3)
                 off = phi[i] - seen
                 if abs(off) > limits[i]:
                     phi[i] = seen + (limits[i] if off > 0 else -limits[i])
@@ -426,7 +439,7 @@ class TaimmPredictor(Predictor):
         self.phi_pred = tuple(float(ax.predict(h_log)[0]) for ax in self._axes)
         self.omega = tuple(omega)
 
-        # Ціль у пікселях цього кадру відносно кута, яким користується регулятор.
+        # The target in pixels of this frame relative to the angle the controller uses.
         ref = ctx.angles if ctx is not None and ctx.angles is not None else (phi[0], phi[1])
         tilt_ctrl = ctx.cmd[1] if ctx is not None and ctx.cmd is not None else ref[1]
         w, hgt = frame_size
@@ -441,7 +454,7 @@ class TaimmPredictor(Predictor):
             target = Target(u, v, t_cap, omega_p=omega_ff[0], omega_t=omega_ff[1], ff_gain=self.ff_gain)
         m = self._last_meas
         if m is not None and m.people:
-            # Людина, що стоїть: вісь стоїть, і прямого зв'язку за шумною ω по ній немає.
+            # A standing person: the axis stands still, and there is no feedforward by the noisy ω along it.
             cmd = ctx.cmd if ctx is not None and ctx.cmd is not None else ref
             target = self.hold.apply_target(target, ref, cmd, m.size, self.omega, frame_size)
         return target
@@ -459,7 +472,7 @@ class TaimmPredictor(Predictor):
                 "phi_pred_t": None if self.phi_pred is None else self.phi_pred[1]}
 
     def _report(self, t):
-        """Раз на 5 с -- подія з оцінками затримок (events.csv)."""
+        """Once every 5 s -- an event with the delay estimates (events.csv)."""
         if self._last_report is None or t - self._last_report >= 5.0:
             self._last_report = t
             self._event("latency_estimate",
@@ -468,12 +481,12 @@ class TaimmPredictor(Predictor):
 
 
 def config_theta_var():
-    """Дисперсія одиночного виміру кута потенціометром, °² (без згладження ThetaBuffer)."""
+    """Variance of a single potentiometer angle measurement, °² (without ThetaBuffer smoothing)."""
     return config.TAIMM_THETA_NOISE_DEG ** 2
 
 
 def _clipped(detection, frame_size, meas):
-    """Рамку людини/обличчя обрізає край кадру (для дрона -- завжди False, як раніше)."""
+    """The person/face box is clipped by the frame edge (for a drone -- always False, as before)."""
     if not meas.active(detection):
         return False
     w, h = frame_size

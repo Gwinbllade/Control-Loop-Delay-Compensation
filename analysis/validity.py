@@ -1,16 +1,16 @@
-"""Справність прогону: чи можна брати його метрики в порівняння методів.
+"""Run validity: whether its metrics may be used in the comparison of methods.
 
-Прогін зіпсований, якщо (причини -- рядком у invalid_reason, через «;»):
-  * stall -- серво зависало: tracker.control.stall.StallDetector, прогнаний по servo.csv
-    (команда скетча theta_*_cmd і відфільтрований кут theta_*_filt, без нього -- сирий);
-  * frames -- втрачено більше FRAME_LOSS_MAX кадрів (frame_loss_ratio: у симуляції -- від
-    номінальної sim.fps, для реальної камери -- за проміжками t_cap);
-  * gap -- найдовший розрив потоку кадрів більший за FRAME_GAP_MAX_S (ПК «завис», контур сліпнув);
-    лише якщо поріг є в знімку config.json прогону (з 03.12.2026);
-  * mcu_reset -- Arduino перезавантажилась посеред прогону (подія mcu_reset);
-  * feedback_fault -- регулятор визнав зворотний зв'язок хибним і вимкнув його (подія).
-Пороги -- config.py прогону (знімок у config.json), без нього -- поточний tracker.config.
-Офлайн-критерій працює і для серій, записаних до появи подій servo_stall (02.12.2026).
+A run is invalid if (reasons -- as a string in invalid_reason, separated by ";"):
+  * stall -- a servo stalled: tracker.control.stall.StallDetector run over servo.csv
+    (the sketch command theta_*_cmd and the filtered angle theta_*_filt, without it -- the raw one);
+  * frames -- more than FRAME_LOSS_MAX frames lost (frame_loss_ratio: in the simulation -- relative to
+    the nominal sim.fps, for a real camera -- by the t_cap gaps);
+  * gap -- the longest gap in the frame stream exceeds FRAME_GAP_MAX_S (the PC "froze", the loop went blind);
+    only if the threshold is in the run's config.json snapshot (since 03.12.2026);
+  * mcu_reset -- the Arduino rebooted in the middle of the run (mcu_reset event);
+  * feedback_fault -- the controller found the feedback faulty and disabled it (event).
+Thresholds -- config.py of the run (snapshot in config.json), without it -- the current tracker.config.
+The offline criterion also works for series recorded before the servo_stall events appeared (02.12.2026).
 """
 
 import numpy as np
@@ -22,12 +22,12 @@ from .metrics import servo_time
 
 
 def frame_loss_ratio(frames, fps=None):
-    """Частка втрачених кадрів (0 -- жодного пропуску).
+    """Share of lost frames (0 -- no gaps).
 
-    fps відома (симуляція, config.json: sim.fps) -- від номінальної кількості кадрів за тривалість:
-    коли ПК перевантажений, сповільнюється весь потік (медіанний період 36.5 мс замість 33.3 у прогоні
-    180 серії test_20261202-160258), і відлік від медіани недооцінив би втрату (6 % замість 14 %).
-    Без fps (реальна камера) -- за проміжками t_cap: проміжок у k медіанних періодів -- k − 1 втрачених.
+    fps is known (simulation, config.json: sim.fps) -- relative to the nominal number of frames over the duration:
+    when the PC is overloaded, the whole stream slows down (median period 36.5 ms instead of 33.3 in run
+    180 of series test_20261202-160258), and counting from the median would underestimate the loss (6 % instead of 14 %).
+    Without fps (real camera) -- by the t_cap gaps: a gap of k median periods -- k − 1 lost.
     """
     if len(frames) < 3:
         return None
@@ -46,14 +46,14 @@ def frame_loss_ratio(frames, fps=None):
 
 
 def max_frame_gap(frames):
-    """Найдовший проміжок між сусідніми кадрами, с (None -- менше двох кадрів)."""
+    """The longest gap between neighboring frames, s (None -- fewer than two frames)."""
     t = np.sort(frames["t_cap"].to_numpy(float)) if len(frames) else np.array([])
     t = t[np.isfinite(t)]
     return float(np.diff(t).max()) if len(t) >= 2 else None
 
 
 def stall_episodes(run, gap_deg=None, window_s=None, motion_deg=None):
-    """Зависання осей за servo.csv: [(вісь, t_start, t_end, команда, виміряно)] у часі ПК."""
+    """Axis stalls from servo.csv: [(axis, t_start, t_end, command, measured)] in PC time."""
     s = run.servo
     if len(s) < 3:
         return []
@@ -69,7 +69,7 @@ def stall_episodes(run, gap_deg=None, window_s=None, motion_deg=None):
         meas_col = f"theta_{key}_filt" if f"theta_{key}_filt" in s and s[f"theta_{key}_filt"].notna().any() \
             else f"theta_{key}_meas"
         if cmd_col not in s or meas_col not in s or s[cmd_col].isna().all():
-            continue  # старий формат рядка A без команди -- критерію немає
+            continue  # old format of the A line without a command -- no criterion
         cmd = s[cmd_col].to_numpy(float)[order]
         meas = s[meas_col].to_numpy(float)[order]
         det = StallDetector(axis, gap, win, mot)
@@ -88,8 +88,8 @@ def run_validity(run):
     """dict: valid, invalid_reason, stall_s, n_stalls, frame_loss_ratio, max_frame_gap_s, cpu_load."""
     reasons = []
     episodes = stall_episodes(run)
-    # Лише зависання під час кадрів прогону: servo.csv починається ще з повернення додому, і
-    # зависання, що скінчилось до першого кадру, прогону не псує (у 118 воно тривало і в кадрах).
+    # Only stalls during the run's frames: servo.csv starts already from the return home, and
+    # a stall that ended before the first frame does not spoil the run (in 118 it also lasted into the frames).
     t_cap = run.frames["t_cap"].to_numpy(float) if len(run.frames) else np.array([])
     t_cap = t_cap[np.isfinite(t_cap)]
     if len(t_cap):
@@ -98,7 +98,7 @@ def run_validity(run):
     stall_s = float(sum(t1 - t0 for _, t0, t1, _, _ in episodes))
     if episodes:
         axes = sorted({a for a, *_ in episodes})
-        reasons.append(f"stall {'/'.join(axes)} " + (f"{stall_s:.1f} с" if stall_s >= 0.05 else "< 0.1 с"))
+        reasons.append(f"stall {'/'.join(axes)} " + (f"{stall_s:.1f} s" if stall_s >= 0.05 else "< 0.1 s"))
     sim = run.config.get("sim") or {}
     loss = frame_loss_ratio(run.frames, sim.get("fps") if isinstance(sim, dict) else None)
     if loss is not None and loss > run.cfg("FRAME_LOSS_MAX", _cfg.FRAME_LOSS_MAX):
@@ -106,7 +106,7 @@ def run_validity(run):
     gap = max_frame_gap(run.frames)
     gap_max = run.cfg("FRAME_GAP_MAX_S")
     if gap is not None and gap_max is not None and gap > gap_max:
-        reasons.append(f"gap {gap * 1000:.0f} мс")
+        reasons.append(f"gap {gap * 1000:.0f} ms")
     ev = run.events
     if len(ev):
         for kind in ("mcu_reset", "feedback_fault"):

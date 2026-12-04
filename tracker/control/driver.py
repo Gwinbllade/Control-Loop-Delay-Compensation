@@ -1,4 +1,4 @@
-"""Драйвери сервоприводів: як фізично передати кути на pan-tilt."""
+"""Servo drivers: how to physically deliver the angles to the pan-tilt."""
 
 import math
 import threading
@@ -16,13 +16,13 @@ from .stall import StallDetector
 
 
 class ServoDriver(ABC):
-    """Інтерфейс виконавчого механізму: отримує абсолютні кути в градусах.
+    """Actuator interface: receives absolute angles in degrees.
 
-    Необов'язкові атрибути для логування (див. tracker/runlog):
-      sample_listener(dict) -- кожне вимірювання кутів (рядок servo.csv);
-      echo_listener(cmd_id, t_mcu_us, t_cmd_mcu) -- команда дійшла до МК;
-      event_listener(type, details) -- події драйвера (serial_timeout).
-    Слухачі викликаються з фонового потоку драйвера.
+    Optional attributes for logging (see tracker/runlog):
+      sample_listener(dict) -- every angle measurement (a servo.csv row);
+      echo_listener(cmd_id, t_mcu_us, t_cmd_mcu) -- the command reached the MCU;
+      event_listener(type, details) -- driver events (serial_timeout).
+    The listeners are called from the driver's background thread.
     """
 
     sample_listener = None
@@ -31,24 +31,24 @@ class ServoDriver(ABC):
 
     @abstractmethod
     def move_to(self, pan: float, tilt: float, force: bool = False):
-        """force=True -- відправити одразу, ігноруючи обмеження частоти.
+        """force=True -- send immediately, ignoring the rate limit.
 
-        Може повернути (sent, t_sent, cmd_id): чи команду надіслано, коли
-        (clock.now()) і її номер для echo. None -- драйвер цього не повідомляє.
+        May return (sent, t_sent, cmd_id): whether the command was sent, when
+        (clock.now()) and its number for the echo. None -- the driver does not report this.
         """
 
     def park(self, pan: float, tilt: float) -> None:
-        """Повільний рух у задане положення (домашня позиція, вихід).
+        """Slow motion to the given position (home position, exit).
 
-        Драйвер, який не вміє рухатися повільно, просто надсилає кути одразу.
+        A driver that cannot move slowly just sends the angles immediately.
         """
         self.move_to(pan, tilt, force=True)
 
     def angles_at(self, t: float) -> Optional[Tuple[float, float]]:
-        """Виміряні кути (pan, tilt) на момент t (час clock.now()).
+        """Measured angles (pan, tilt) at moment t (clock.now() time).
 
-        None -- зворотного зв'язку немає, тоді контролер вважає, що серво
-        вже в заданих кутах. Драйвер без датчиків цей метод не перевизначає.
+        None -- there is no feedback, then the controller assumes the servos
+        are already at the commanded angles. A driver without sensors does not override this method.
         """
         return None
 
@@ -58,13 +58,13 @@ class ServoDriver(ABC):
 
 
 def _notify(listener, *args):
-    """Виклик слухача логування: його помилка не повинна зупинити драйвер."""
+    """Calling a logging listener: its error must not stop the driver."""
     if listener is None:
         return
     try:
         listener(*args)
-    except Exception as exc:  # noqa: BLE001 -- лог не важливіший за керування
-        print(f"Помилка слухача драйвера: {exc}")
+    except Exception as exc:  # noqa: BLE001 -- the log is not more important than control
+        print(f"Driver listener error: {exc}")
 
 
 def _float(text):
@@ -73,19 +73,19 @@ def _float(text):
 
 
 class SerialServoDriver(ServoDriver):
-    """Arduino з pan_tilt_control.ino: рядки "<pan>,<tilt>#<id>\\n" по Serial.
+    """Arduino with pan_tilt_control.ino: lines "<pan>,<tilt>#<id>\\n" over Serial.
 
-    У фоновому потоці читає з Arduino вимірювання ("A ...") і тримає
-    історію виміряних кутів за останні FEEDBACK_HISTORY_S секунд, а також
-    синхронізує годинник Arduino з годинником ПК (запити "T").
+    In a background thread it reads measurements ("A ...") from the Arduino and keeps
+    the history of measured angles for the last FEEDBACK_HISTORY_S seconds, and also
+    synchronizes the Arduino clock with the PC clock ("T" requests).
     """
 
     def __init__(self, port, baud=config.SERIAL_BAUD, send_interval=config.SEND_INTERVAL_S,
                  feedback=config.FEEDBACK_ENABLED):
         self._ser = serial.Serial(port, baud, timeout=0.05)
-        # Відкриття порту перезавантажує Arduino, а все, що лежить у буфері, -- зі старої
-        # сесії (напр. потік "A" після іншого процесу). Скетч стартує через ~1 с, тож
-        # очищення одразу після відкриття нічого нового не викидає.
+        # Opening the port reboots the Arduino, and everything in the buffer is from the old
+        # session (e.g. the "A" stream after another process). The sketch starts after ~1 s, so
+        # clearing right after opening does not throw away anything new.
         try:
             self._ser.reset_input_buffer()
         except (serial.SerialException, AttributeError):
@@ -93,46 +93,46 @@ class SerialServoDriver(ServoDriver):
         self._feedback = feedback
         self._send_interval = send_interval
         self._last_send = 0.0
-        self._last_sent = None  # останні відправлені кути, щоб не слати дублікати
+        self._last_sent = None  # last sent angles, so as not to send duplicates
         self._cmd_id = 0
 
         self._lock = threading.Lock()
-        self._write_lock = threading.Lock()  # пишуть і основний потік, і потік читання (T)
-        self._history = deque()  # (час отримання, pan, tilt)
+        self._write_lock = threading.Lock()  # both the main thread and the reading thread (T) write
+        self._history = deque()  # (time of receipt, pan, tilt)
         self._ready = threading.Event()
         self._cal_done = threading.Event()
-        self.calibrated = False  # чи є на Arduino калібрування потенціометрів
-        # Домашня позиція зі скетча (HOME_PAN/HOME_TILT, поле HOME= рядка READY) або
-        # None (стара прошивка) -- тоді build_pipeline бере config.HOME_PAN/HOME_TILT.
+        self.calibrated = False  # whether the Arduino has a potentiometer calibration
+        # Home position from the sketch (HOME_PAN/HOME_TILT, the HOME= field of the READY line) or
+        # None (old firmware) -- then build_pipeline takes config.HOME_PAN/HOME_TILT.
         self.home = None
-        # Фільтр глітчів потенціометрів (glitch.py): історія для angles_at -- з відфільтрованих кутів.
+        # Potentiometer glitch filter (glitch.py): the history for angles_at -- from the filtered angles.
         self._gates = (AngleGate(), AngleGate()) if config.FEEDBACK_GLITCH_FILTER else None
-        # Зависання серво (stall.py): події servo_stall / servo_stall_end, лічильник для серії тесту.
+        # Servo stall (stall.py): servo_stall / servo_stall_end events, a counter for the test series.
         self._stalls = (StallDetector("pan"), StallDetector("tilt"))
-        self.stall_count = 0  # скільки разів якась вісь зависала (з відкриття порту)
+        self.stall_count = 0  # how many times some axis stalled (since the port was opened)
 
         self.sync = ClockSync(baud, reset_s=config.CLOCK_SYNC_RESET_S)
         self._sync_seq = 0
-        self._sync_pending = {}  # seq -> (час надсилання, довжина запиту, байт)
+        self._sync_pending = {}  # seq -> (send time, request length, bytes)
         self._last_sync = 0.0
-        # Періодичні запити часу: вмикаються наприкінці конструктора (після _initial_sync),
-        # а НЕ за рядком READY. Раніше вони залежали від READY, і коли READY на старті
-        # прийшов спотвореним, нахил лишався 0 на всю серію (дрейф ~2.5 мс/с у логах).
+        # Periodic time requests: enabled at the end of the constructor (after _initial_sync),
+        # and NOT by the READY line. Previously they depended on READY, and when READY arrived
+        # garbled at startup, the slope stayed 0 for the whole series (drift ~2.5 ms/s in the logs).
         self._sync_active = False
-        self._sync_started = None  # clock.now(), коли ввімкнено періодичні запити
-        self._sync_stale = False  # попередження "немає відповідей T" вже видано
+        self._sync_started = None  # clock.now() when the periodic requests were enabled
+        self._sync_stale = False  # the "no T replies" warning has already been issued
         self._last_sync_log = 0.0
-        self._last_sample = None  # час останнього рядка A (для події serial_timeout)
+        self._last_sample = None  # time of the last A line (for the serial_timeout event)
         self._timed_out = False
 
         self._running = True
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
 
-        # Відкриття порту перезавантажує Arduino -- чекаємо, поки скетч стартує.
+        # Opening the port reboots the Arduino -- wait until the sketch starts.
         if not self._ready.wait(config.SERIAL_BOOT_TIMEOUT_S):
-            print("Arduino не надіслала READY: перевірте, що залито pan_tilt_control.ino. "
-                  "Синхронізація часу і зворотний зв'язок все одно вмикаються.")
+            print("The Arduino did not send READY: check that pan_tilt_control.ino is uploaded. "
+                  "Time synchronization and feedback are enabled anyway.")
         self._initial_sync()
         self._sync_started = clock.now()
         self._sync_active = True
@@ -140,14 +140,14 @@ class SerialServoDriver(ServoDriver):
             self._send_line("F1")
 
     def _initial_sync(self):
-        """Серія запитів часу на старті: дає зсув одразу, а дрейф -- з періодичних запитів."""
+        """A series of time requests at startup: gives the offset immediately, and the drift -- from the periodic requests."""
         for _ in range(config.CLOCK_SYNC_INITIAL):
             self._request_time()
             time.sleep(0.01)
         time.sleep(0.1)
         if not self.sync.ready:
-            print("Arduino не відповіла на запит часу (T): мабуть, старий скетч. "
-                  "Час МК у servo.csv не буде переведено в час ПК.")
+            print("The Arduino did not reply to the time request (T): probably an old sketch. "
+                  "MCU time in servo.csv will not be converted to PC time.")
 
     def _next_id(self):
         self._cmd_id = (self._cmd_id + 1) % 100000
@@ -167,21 +167,21 @@ class SerialServoDriver(ServoDriver):
     def park(self, pan, tilt):
         cmd = (round(pan), round(tilt))
         self._send_line(f"P{cmd[0]},{cmd[1]}#{self._next_id()}")
-        # Ті самі кути звичайною командою не надсилаємо: вона перемкнула б
-        # Arduino на швидкий рух посеред паркування.
+        # The same angles are not sent with a regular command: it would switch
+        # the Arduino to fast motion in the middle of parking.
         self._last_send = clock.now()
         self._last_sent = cmd
 
     def calibrate(self, timeout=config.CALIBRATION_TIMEOUT_S):
-        """Калібрування потенціометрів на Arduino. Серво по черзі проходять свої межі.
+        """Potentiometer calibration on the Arduino. The servos go through their limits in turn.
 
-        Повертає True, якщо калібрування вдалося і збережене в EEPROM.
+        Returns True if the calibration succeeded and was saved to EEPROM.
         """
         self._cal_done.clear()
         self._send_line("K")
         if not self._cal_done.wait(timeout):
-            raise RuntimeError("Arduino не завершила калібрування.")
-        # Після калібрування Arduino сама їде додому -- наступну команду треба надіслати.
+            raise RuntimeError("The Arduino did not finish the calibration.")
+        # After the calibration the Arduino drives home by itself -- the next command must be sent.
         self._last_sent = None
         return self.calibrated
 
@@ -194,7 +194,7 @@ class SerialServoDriver(ServoDriver):
             return samples[-1][1], samples[-1][2]
         if t <= samples[0][0]:
             return samples[0][1], samples[0][2]
-        # Лінійна інтерполяція між двома сусідніми вимірюваннями.
+        # Linear interpolation between two neighboring measurements.
         for i in range(len(samples) - 1, 0, -1):
             t0, pan0, tilt0 = samples[i - 1]
             if t0 <= t:
@@ -204,8 +204,8 @@ class SerialServoDriver(ServoDriver):
         return None
 
     def close(self):
-        # F0: інакше Arduino і далі шле потік "A" в закритий порт, і наступний процес
-        # отримує на старті хвости старих рядків.
+        # F0: otherwise the Arduino keeps sending the "A" stream into the closed port, and the next process
+        # receives the tails of old lines at startup.
         try:
             self._send_line("F0")
         except serial.SerialException:
@@ -217,7 +217,7 @@ class SerialServoDriver(ServoDriver):
 
     @staticmethod
     def _check_limits(line):
-        """Порівнює межі кутів зі скетча (рядок READY) з config.py."""
+        """Compares the angle limits from the sketch (READY line) with config.py."""
         expected = {"PAN": (config.PAN_MIN, config.PAN_MAX),
                     "TILT": (config.TILT_MIN, config.TILT_MAX)}
         for token in line.split()[1:]:
@@ -229,12 +229,12 @@ class SerialServoDriver(ServoDriver):
             except ValueError:
                 continue
             if (lo, hi) != expected[name]:
-                print(f"Увага: межі {name} у скетчі {lo}..{hi}°, а в config.py "
-                      f"{expected[name][0]}..{expected[name][1]}°. Зробіть їх однаковими.")
+                print(f"Warning: limits of {name} in the sketch are {lo}..{hi}°, while in config.py "
+                      f"{expected[name][0]}..{expected[name][1]}°. Make them the same.")
 
     @staticmethod
     def _parse_home(line):
-        """HOME=<pan>,<tilt> з рядка READY -> (pan, tilt) або None, якщо поля немає чи воно спотворене."""
+        """HOME=<pan>,<tilt> from the READY line -> (pan, tilt) or None if the field is missing or garbled."""
         for token in line.split()[1:]:
             name, _, value = token.partition("=")
             if name != "HOME":
@@ -244,13 +244,13 @@ class SerialServoDriver(ServoDriver):
             except ValueError:
                 return None
             if not (config.PAN_MIN <= pan <= config.PAN_MAX and config.TILT_MIN <= tilt <= config.TILT_MAX):
-                print(f"Увага: домашня позиція скетча {pan}/{tilt}° поза межами config.py -- не використовую.")
+                print(f"Warning: the sketch home position {pan}/{tilt}° is outside the config.py limits -- not using it.")
                 return None
             return pan, tilt
         return None
 
     def _send_line(self, line):
-        """Надсилає рядок і повертає clock.now() після передачі в порт."""
+        """Sends a line and returns clock.now() after passing it to the port."""
         data = f"{line}\n".encode("ascii")
         with self._write_lock:
             self._ser.write(data)
@@ -259,11 +259,11 @@ class SerialServoDriver(ServoDriver):
     def _request_time(self):
         self._sync_seq = (self._sync_seq + 1) % 1000
         line = f"T{self._sync_seq}"
-        # Час надсилання беремо перед write: запит іде одразу за ним.
+        # The send time is taken before write: the request goes right after it.
         with self._write_lock:
             t_send = clock.now()
             self._ser.write(f"{line}\n".encode("ascii"))
-        if len(self._sync_pending) > 50:  # відповіді, що не прийшли (старий скетч)
+        if len(self._sync_pending) > 50:  # replies that did not arrive (old sketch)
             self._sync_pending.clear()
         self._sync_pending[self._sync_seq] = (t_send, len(line) + 1)
         self._last_sync = t_send
@@ -280,13 +280,13 @@ class SerialServoDriver(ServoDriver):
             if not data:
                 continue
             *lines, buf = (buf + data).split(b"\n")
-            if len(buf) > 1024:  # сміття без кінця рядка
+            if len(buf) > 1024:  # garbage without a line end
                 buf = b""
             for raw in lines:
                 self._handle_line(raw.decode("utf-8", "replace").strip(), now, len(raw) + 1)
 
     def _periodic(self, now):
-        """Періодична синхронізація часу і перевірка, чи йдуть вимірювання."""
+        """Periodic time synchronization and checking whether measurements are coming."""
         if self._sync_active:
             if now - self._last_sync > config.CLOCK_SYNC_PERIOD_S:
                 try:
@@ -299,10 +299,10 @@ class SerialServoDriver(ServoDriver):
             if stale and not self._timed_out:
                 self._timed_out = True
                 _notify(self.event_listener, "serial_timeout",
-                        f"немає вимірювань {now - self._last_sample:.3f} с")
+                        f"no measurements for {now - self._last_sample:.3f} s")
             elif not stale and self._timed_out:
                 self._timed_out = False
-                _notify(self.event_listener, "serial_timeout", "вимірювання відновлено")
+                _notify(self.event_listener, "serial_timeout", "measurements restored")
 
     def _sync_details(self, now, prefix=""):
         s = self.sync.stats(now)
@@ -310,28 +310,28 @@ class SerialServoDriver(ServoDriver):
         return f"{prefix} {text}".strip()
 
     def _watch_sync(self, now):
-        """Сторож синхронізації: попередження, якщо відповіді T не приходять; стан -- подією раз на CLOCK_SYNC_LOG_S."""
+        """Synchronization watchdog: a warning if T replies do not arrive; the state -- as an event once per CLOCK_SYNC_LOG_S."""
         last = self.sync.last_update
         age = now - (last if last is not None else self._sync_started)
         stale = age > config.CLOCK_SYNC_STALE_S
         if stale and not self._sync_stale:
             self._sync_stale = True
-            print(f"Увага: Arduino не відповідає на запити часу (T) {age:.1f} с -- "
-                  "час МК у servo.csv/cmds.csv дрейфуватиме (виправлення: tools/resync_servo_time.py).")
-            _notify(self.event_listener, "clock_sync", self._sync_details(now, "немає відповідей T:"))
+            print(f"Warning: the Arduino has not replied to time requests (T) for {age:.1f} s -- "
+                  "MCU time in servo.csv/cmds.csv will drift (fix: tools/resync_servo_time.py).")
+            _notify(self.event_listener, "clock_sync", self._sync_details(now, "no T replies:"))
         elif not stale and self._sync_stale:
             self._sync_stale = False
-            _notify(self.event_listener, "clock_sync", self._sync_details(now, "відповіді T відновлено:"))
+            _notify(self.event_listener, "clock_sync", self._sync_details(now, "T replies restored:"))
         if now - self._last_sync_log >= config.CLOCK_SYNC_LOG_S:
             self._last_sync_log = now
             _notify(self.event_listener, "clock_sync", self._sync_details(now))
 
     def _on_mcu_reset(self, now, reason):
-        """Arduino перезавантажилась посеред роботи: скетч стартує з вимкненим потоком A і їде додому."""
-        print(f"Увага: Arduino перезавантажилась ({reason}). Синхронізація часу заново.")
+        """The Arduino rebooted in the middle of operation: the sketch starts with the A stream disabled and drives home."""
+        print(f"Warning: the Arduino rebooted ({reason}). Time synchronization starts over.")
         self.sync.reset()
         self._sync_pending.clear()
-        self._last_sent = None  # наступну команду кутів треба надіслати, навіть якщо вона та сама
+        self._last_sent = None  # the next angle command must be sent even if it is the same
         _notify(self.event_listener, "mcu_reset", reason)
         if self._feedback:
             try:
@@ -341,11 +341,11 @@ class SerialServoDriver(ServoDriver):
 
     @staticmethod
     def _ready_part(line):
-        """Частина рядка, що є повідомленням READY, або None.
+        """The part of the line that is the READY message, or None.
 
-        На старті рядок READY буває спотворений: Arduino перезапускається кілька разів
-        і обриває вітальний рядок, напр. "…controller rY CAL=1 PAN=0-180 TILT=15-180"
-        (серія GUI 01.12.2026). Тоді READY впізнається за полями CAL= і PAN=.
+        At startup the READY line may be garbled: the Arduino restarts several times
+        and cuts off the greeting line, e.g. "…controller rY CAL=1 PAN=0-180 TILT=15-180"
+        (GUI series 01.12.2026). Then READY is recognized by the CAL= and PAN= fields.
         """
         pos = line.find("READY")
         if pos >= 0:
@@ -368,10 +368,10 @@ class SerialServoDriver(ServoDriver):
                 return
             pending = self._sync_pending.pop(seq, None)
             if pending is not None and self.sync.add(pending[0], now, t_mcu, pending[1], n_bytes):
-                # Зсув стрибнув (ClockSync уже скинувся): micros() почався з нуля. Якщо READY
-                # загубився, це єдина ознака перезавантаження -- потік A треба ввімкнути знову.
-                print("Увага: стрибок часу Arduino -- синхронізація заново (перезавантаження?).")
-                _notify(self.event_listener, "clock_sync", self._sync_details(now, "скинуто, стрибок часу МК:"))
+                # The offset jumped (ClockSync has already reset): micros() started from zero. If READY
+                # was lost, this is the only sign of a reboot -- the A stream must be enabled again.
+                print("Warning: Arduino time jump -- synchronization starts over (reboot?).")
+                _notify(self.event_listener, "clock_sync", self._sync_details(now, "reset, MCU time jump:"))
                 if self._sync_active and self._feedback:
                     try:
                         self._send_line("F1")
@@ -392,12 +392,12 @@ class SerialServoDriver(ServoDriver):
         ready = self._ready_part(line)
         if ready is not None:
             if not line.startswith("READY"):
-                print("Рядок READY спотворений -- розпізнано за полями CAL=/PAN=.")
+                print("The READY line is garbled -- recognized by the CAL=/PAN= fields.")
             self.calibrated = "CAL=1" in ready.split()
             self._check_limits(ready)
             self.home = self._parse_home(ready)
-            if self._sync_active:  # конструктор уже завершився -- це перезавантаження
-                self._on_mcu_reset(now, "READY посеред роботи")
+            if self._sync_active:  # the constructor has already finished -- this is a reboot
+                self._on_mcu_reset(now, "READY in the middle of operation")
             self._ready.set()
         elif line in ("CAL OK", "CAL FAIL"):
             self.calibrated = line == "CAL OK"
@@ -405,25 +405,25 @@ class SerialServoDriver(ServoDriver):
 
     @property
     def stalled(self):
-        """Чи висить зараз якась вісь (зависання могло початися ще до поточного прогону)."""
+        """Whether some axis is stuck now (the stall may have started before the current run)."""
         return any(d.stalled for d in self._stalls)
 
     def _check_stall(self, det, cmd, meas, now):
-        """Зависання осі: подія і попередження на початку, подія з тривалістю наприкінці."""
+        """Axis stall: an event and a warning at the start, an event with the duration at the end."""
         res = det.update(now, cmd, meas)
         if res == "start":
             self.stall_count += 1
-            msg = (f"{det.axis}: команда {cmd}°, виміряно {meas:.1f}°, вал стоїть "
-                   f"{now - det.t_start:.1f} с")
-            print(f"Увага: серво {det.axis} не рухається ({msg}). Перевірте механіку і живлення серво.")
+            msg = (f"{det.axis}: command {cmd}°, measured {meas:.1f}°, the shaft stands still "
+                   f"{now - det.t_start:.1f} s")
+            print(f"Warning: servo {det.axis} is not moving ({msg}). Check the mechanics and the servo power supply.")
             _notify(self.event_listener, "servo_stall", msg)
         elif res == "end":
             t0, t1, c, m = det.last
             _notify(self.event_listener, "servo_stall_end",
-                    f"{det.axis}: тривало {t1 - t0:.1f} с, команда {c}°, виміряно {m:.1f}°")
+                    f"{det.axis}: lasted {t1 - t0:.1f} s, command {c}°, measured {m:.1f}°")
 
     def _handle_sample(self, body, now):
-        """Рядок вимірювання: новий формат (7 полів) або старий "pan,tilt"."""
+        """A measurement line: new format (7 fields) or old "pan,tilt"."""
         fields = body.split(",")
         try:
             if len(fields) == 7:
@@ -435,13 +435,13 @@ class SerialServoDriver(ServoDriver):
                 t_mcu = adc_p = adc_t = cmd_p = cmd_t = None
                 pan, tilt = _float(fields[0]), _float(fields[1])
             else:
-                return  # спотворений рядок
+                return  # a garbled line
         except ValueError:
             return
 
         self._last_sample = now
         if pan is not None and tilt is not None and not self.calibrated:
-            # Без калібрування скетч шле nan; числа -- калібрування є (READY міг загубитися).
+            # Without calibration the sketch sends nan; numbers -- there is a calibration (READY may have been lost).
             self.calibrated = True
         pan_f, tilt_f = pan, tilt
         if self._gates is not None and pan is not None and tilt is not None:
@@ -462,6 +462,6 @@ class SerialServoDriver(ServoDriver):
                 "t_mcu_pc": None if t_mcu is None else self.sync.to_pc(t_mcu),
                 "theta_p_cmd": cmd_p, "theta_t_cmd": cmd_t,
                 "adc_p": adc_p, "adc_t": adc_t,
-                "theta_p_meas": pan, "theta_t_meas": tilt,  # сирі, як надіслав скетч
-                "theta_p_filt": pan_f, "theta_t_filt": tilt_f,  # після фільтра глітчів (їх бачить регулятор)
+                "theta_p_meas": pan, "theta_t_meas": tilt,  # raw, as sent by the sketch
+                "theta_p_filt": pan_f, "theta_t_filt": tilt_f,  # after the glitch filter (the controller sees them)
             })

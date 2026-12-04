@@ -1,4 +1,4 @@
-"""Запис CSV у фоновому потоці: цикл обробки кадрів ніколи не чекає на диск."""
+"""Writing CSV in a background thread: the frame processing loop never waits for the disk."""
 
 import csv
 import queue
@@ -16,20 +16,20 @@ def _cell(value):
     if isinstance(value, float):
         if value != value:  # nan
             return ""
-        # 6 знаків -- мікросекунди для часу clock.now(); зайві нулі прибираємо.
+        # 6 digits -- microseconds for clock.now() time; trailing zeros are stripped.
         return f"{value:.6f}".rstrip("0").rstrip(".")
     return value
 
 
 class AsyncCsvWriter:
-    """Кілька CSV-файлів, один фоновий потік.
+    """Several CSV files, one background thread.
 
-    put() лише кладе рядок у чергу (O(1), без блокування); потік пише
-    рядки у файли і раз на FLUSH_PERIOD_S скидає буфери на диск.
+    put() only puts a row into the queue (O(1), non-blocking); the thread writes
+    rows to the files and flushes the buffers to disk once per FLUSH_PERIOD_S.
     """
 
     def __init__(self, files):
-        """files: {ключ: (шлях, список колонок)}."""
+        """files: {key: (path, list of columns)}."""
         self._queue = queue.SimpleQueue()
         self._handles = {}
         self._writers = {}

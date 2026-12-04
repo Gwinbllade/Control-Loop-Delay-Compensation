@@ -1,20 +1,20 @@
-"""Режими прогнозу pred_img і pred_ang: фільтр стану (filters/) у різних просторах.
+"""Prediction modes pred_img and pred_ang: a state filter (filters/) in different spaces.
 
-Предиктор режиму прогнозу = простір, у якому оцінюється рух цілі (режим),
-× фільтр стану (tracker/prediction/filters). Кожна пара реєструється в
-PREDICTORS автоматично під іменем <режим>_<фільтр> (pred_img_kalman,
-pred_ang_ab, ...) з meta mode, filter, title, tip -- тому новий файл у
-filters/ одразу дає нові пункти в main.py (--mode/--filter), GUI і
-experiments.py. Новий режим -- нащадок FilteredPredictor з методами
-_measure і _output і виклик register_mode(...) у його модулі.
+A prediction mode predictor = the space in which the target motion is estimated (mode)
+× the state filter (tracker/prediction/filters). Each pair is registered in
+PREDICTORS automatically under the name <mode>_<filter> (pred_img_kalman,
+pred_ang_ab, ...) with meta mode, filter, title, tip -- so a new file in
+filters/ immediately gives new items in main.py (--mode/--filter), the GUI and
+experiments.py. A new mode -- a subclass of FilteredPredictor with the methods
+_measure and _output and a call register_mode(...) in its module.
 
-Часова прив'язка. Кадр отримано в t_cap, а знято раніше на
-CAMERA_DELAY_S; кут камери ctx.theta теж узято на t_cap − CAMERA_DELAY_S.
-Тому вимірювання подається фільтру з моментом t_meas = t_cap − CAMERA_DELAY_S,
-а прогноз робиться на t_cap + h, де h = ctx.horizon_s. Отже, при h = 0
-предиктор компенсує лише затримку камери, а h -- решту затримки контуру
-від отримання кадру до відпрацювання серво. Так само прогноз оцінює метрика
-pred_err_rms: φ_pred(t_cap) порівнюється з φ_ref(t_cap + h).
+Time alignment. The frame is received at t_cap, but taken earlier by
+CAMERA_DELAY_S; the camera angle ctx.theta is also taken at t_cap − CAMERA_DELAY_S.
+So the measurement is fed to the filter with the moment t_meas = t_cap − CAMERA_DELAY_S,
+and the prediction is made for t_cap + h, where h = ctx.horizon_s. Hence, with h = 0
+the predictor compensates only the camera latency, and h -- the rest of the loop latency
+from receiving the frame to the servo response. The pred_err_rms metric evaluates the prediction
+in the same way: φ_pred(t_cap) is compared with φ_ref(t_cap + h).
 """
 
 from typing import Optional
@@ -32,7 +32,7 @@ def _clamp(value, lo, hi):
 
 
 class _Frame:
-    """Що треба режиму з FrameContext, з запасними значеннями, якщо ctx немає."""
+    """What the mode needs from FrameContext, with fallback values if there is no ctx."""
 
     __slots__ = ("size", "angles", "horizon", "cmd", "theta_at")
 
@@ -45,37 +45,37 @@ class _Frame:
             self.angles, self.horizon = ctx.angles, ctx.horizon_s or 0.0
             self.cmd, self.theta_at = ctx.cmd, ctx.theta_at
         if self.angles is None:
-            # Орієнтація камери невідома: вважаємо, що вона дивиться вперед на горизонт.
+            # The camera orientation is unknown: assume it looks forward at the horizon.
             self.angles = (config.PAN_FORWARD_DEG, config.TILT_LEVEL_DEG)
 
 
 class FilteredPredictor(Predictor):
-    """Спільна логіка режимів прогнозу: фільтр, ведення наосліп, стробування, обмеження.
+    """Common logic of the prediction modes: filter, coasting, gating, limits.
 
-    Параметри конструктора (решта -- параметри фільтра, напр. q=, r=, alpha=):
-      max_missed     -- скільки кадрів поспіль без детекції вести ціль за
-                        прогнозом (coast); далі стан скидається, повертається None;
-      max_coast_s    -- те саме, але в секундах (PRED_MAX_COAST_S): при низькій частоті
-                        кадрів max_missed кадрів -- це надто довго їхати наосліп;
-      max_horizon_s  -- горизонт більший за цей обрізається;
-      max_shift_deg  -- |прогноз − поточна оцінка| по кожній осі не більше, °;
-      gate_deg       -- вимірювання далі за стільки від прогнозу перезапускає фільтр;
-      camera_delay_s -- на скільки кадр знято раніше за t_cap (за замовч. CAMERA_DELAY_S);
-      people         -- вимірювальний фронтенд для людини/обличчя (measure.TargetMeasure):
-                        "auto" (для label person/face), "on", "off" (центр рамки, як раніше);
-      hold           -- утримання людини, що стоїть (measure.HoldStage; None -- BOX_HOLD);
-      sigma_tau      -- невизначеність моменту зйомки для фронтенду, с (BOX_SIGMA_TAU_S);
-      meas_r_rel     -- шум краю рамки фронтенду, частка розміру (None -- BOX_R_REL = 0.04).
-    Для дрона (label None) фронтенд і утримання не діють -- поведінка як раніше.
+    Constructor parameters (the rest are filter parameters, e.g. q=, r=, alpha=):
+      max_missed     -- how many frames in a row without a detection to follow the target by
+                        prediction (coast); after that the state is reset, None is returned;
+      max_coast_s    -- the same, but in seconds (PRED_MAX_COAST_S): at a low frame
+                        rate max_missed frames is too long to drive blindly;
+      max_horizon_s  -- a horizon larger than this is clipped;
+      max_shift_deg  -- |prediction − current estimate| per axis is no more than this, °;
+      gate_deg       -- a measurement farther than this from the prediction restarts the filter;
+      camera_delay_s -- how much earlier the frame was taken than t_cap (default CAMERA_DELAY_S);
+      people         -- the measurement front end for a person/face (measure.TargetMeasure):
+                        "auto" (for label person/face), "on", "off" (the box center, as before);
+      hold           -- holding of a standing person (measure.HoldStage; None -- BOX_HOLD);
+      sigma_tau      -- uncertainty of the capture moment for the front end, s (BOX_SIGMA_TAU_S);
+      meas_r_rel     -- box edge noise of the front end, fraction of the size (None -- BOX_R_REL = 0.04).
+    For a drone (label None) the front end and holding do not act -- behavior as before.
 
-    Після кожного update() виставлено атрибути для логування (frames.csv):
-    omega = (ω_p, ω_t), °/с і phi_pred = (φ_p, φ_t), ° у шкалі серво
-    (або None, якщо цілі немає).
+    After each update() the attributes for logging (frames.csv) are set:
+    omega = (ω_p, ω_t), °/s and phi_pred = (φ_p, φ_t), ° on the servo scale
+    (or None if there is no target).
     """
 
-    MODE = None  # ім'я режиму в PREDICTORS (meta mode)
-    FILTER = None  # ім'я фільтра в FILTERS; задає згенерований підклас
-    event_listener = None  # callable(type, details) -- події в events.csv (start_run_logging)
+    MODE = None  # mode name in PREDICTORS (meta mode)
+    FILTER = None  # filter name in FILTERS; set by the generated subclass
+    event_listener = None  # callable(type, details) -- events into events.csv (start_run_logging)
 
     def __init__(self, max_missed=config.PRED_MAX_MISSED, max_horizon_s=config.PRED_MAX_HORIZON_S,
                  max_shift_deg=config.PRED_MAX_SHIFT_DEG, gate_deg=config.PRED_GATE_DEG,
@@ -84,10 +84,10 @@ class FilteredPredictor(Predictor):
         self.filter = FILTERS.create(self.FILTER, **filter_params)
         self.meas = TargetMeasure(people, sigma_tau=sigma_tau, r_rel=meas_r_rel)
         self.hold = HoldStage(hold)
-        self._last_meas = None  # останнє AimMeasurement (розмір цілі для утримання)
+        self._last_meas = None  # the last AimMeasurement (target size for holding)
         self.max_missed = max_missed
         self.max_coast_s = float(max_coast_s)
-        self._t_det = None  # остання детекція (для max_coast_s)
+        self._t_det = None  # the last detection (for max_coast_s)
         self.max_horizon_s = max_horizon_s
         self.max_shift_deg = max_shift_deg
         self.gate_deg = gate_deg
@@ -97,23 +97,23 @@ class FilteredPredictor(Predictor):
         self.omega = None
         self.phi_pred = None
 
-    # ---- те, що визначає режим ----
+    # ---- what defines the mode ----
 
     def _measure(self, detection, fr, t_meas, rate):
-        """Detection -> (z, r_scale): вимірювання в просторі фільтра (z[i] = None -- по осі немає)."""
+        """Detection -> (z, r_scale): measurement in the filter space (z[i] = None -- none along the axis)."""
         raise NotImplementedError
 
     def _fill(self, z, fr):
-        """Перше вимірювання треку без однієї осі: її значення -- напрям камери."""
+        """The first measurement of a track without one axis: its value is the camera direction."""
         return z
 
     def _r_ref(self):
-        """Базова дисперсія вимірювання фільтра, °² (додаткова дисперсія фронтенду -- у її частках)."""
+        """Base measurement variance of the filter, °² (the additional variance of the front end -- in its fractions)."""
         return getattr(self.filter, "r", None) or config.PRED_KALMAN_R
 
     @staticmethod
     def _theta_rate(fr, t_meas):
-        """|θ̇| камери на момент зйомки кадру, °/с (для шуму σ_τ·θ̇ фронтенду)."""
+        """|θ̇| of the camera at the moment of capture, °/s (for the σ_τ·θ̇ noise of the front end)."""
         if fr.theta_at is None:
             return 0.0, 0.0
         a, b = fr.theta_at(t_meas - 0.03), fr.theta_at(t_meas + 0.03)
@@ -122,14 +122,14 @@ class FilteredPredictor(Predictor):
         return abs(b[0] - a[0]) / 0.06, abs(b[1] - a[1]) / 0.06
 
     def _output(self, z_pred, velocity, fr, timestamp):
-        """Прогноз у просторі фільтра -> (Target, phi_pred, omega)."""
+        """Prediction in the filter space -> (Target, phi_pred, omega)."""
         raise NotImplementedError
 
     def _limit(self, z_pred, fr):
-        """Обмеження прогнозу межами простору (кути серво / кадр)."""
+        """Limiting the prediction by the bounds of the space (servo angles / frame)."""
         return z_pred
 
-    # ---- спільне ----
+    # ---- common ----
 
     def update(self, detection, timestamp, ctx=None) -> Optional[Target]:
         fr = _Frame(ctx)
@@ -142,10 +142,10 @@ class FilteredPredictor(Predictor):
             self._missed += 1
             blind = None if self._t_det is None else timestamp - self._t_det
             if self._missed > self.max_missed or (blind is not None and blind > self.max_coast_s):
-                self._event("pred_reset", f"ціль не знайдено {self._missed} кадрів поспіль ({blind or 0:.2f} с)")
+                self._event("pred_reset", f"target not found for {self._missed} frames in a row ({blind or 0:.2f} s)")
                 self.reset()
                 return self._none()
-            flt.coast(t_meas)  # ведення наосліп: стан переноситься за моделлю руху
+            flt.coast(t_meas)  # coasting: the state is propagated by the motion model
         else:
             if (detection.track_id is not None and self._track_id is not None
                     and detection.track_id != self._track_id and flt.initialized):
@@ -157,7 +157,7 @@ class FilteredPredictor(Predictor):
                 zp = flt.predict(t_meas)
                 jump = max((abs(z[i] - zp[i]) for i in (0, 1) if z[i] is not None), default=0.0)
                 if jump > self.gate_deg:
-                    self._event("pred_reset", f"стробування: стрибок {jump:.1f}° > {self.gate_deg:g}°")
+                    self._event("pred_reset", f"gating: jump {jump:.1f}° > {self.gate_deg:g}°")
                     flt.reset()
             if not flt.initialized:
                 z = self._fill(z, fr)
@@ -175,7 +175,7 @@ class FilteredPredictor(Predictor):
         target, self.phi_pred, self.omega = self._output(z_pred, flt.velocity, fr, timestamp)
         m = self._last_meas
         if m is not None and m.people and fr.angles is not None:
-            # Людина, що стоїть: камера не смикається за тремтінням рамки (measure.HoldStage).
+            # A standing person: the camera does not jerk after the box jitter (measure.HoldStage).
             target = self.hold.apply_target(target, fr.angles, fr.cmd or fr.angles, m.size,
                                             self.omega, fr.size)
         return target
@@ -199,13 +199,13 @@ class FilteredPredictor(Predictor):
 
 
 class PredAngPredictor(FilteredPredictor):
-    """pred_ang: фільтр в абсолютних кутах цілі φ = θ + (α, β).
+    """pred_ang: a filter in absolute target angles φ = θ + (α, β).
 
-    θ -- виміряний кут камери на момент зйомки (ctx.theta; без зворотного
-    зв'язку -- задані кути ctx.cmd). φ не залежить від повороту самої
-    камери, тому швидкість цілі оцінюється без домішки руху камери.
-    Прогноз φ(t_cap + h) переводиться назад у пікселі ЦЬОГО кадру відносно θ
-    (geometry.absolute_to_pixel) -- регулятор наводить на нього без змін.
+    θ -- the measured camera angle at the moment of capture (ctx.theta; without
+    feedback -- the commanded angles ctx.cmd). φ does not depend on the rotation of the camera
+    itself, so the target velocity is estimated without an admixture of the camera motion.
+    The prediction φ(t_cap + h) is converted back to pixels of THIS frame relative to θ
+    (geometry.absolute_to_pixel) -- the controller aims at it unchanged.
     """
 
     MODE = "pred_ang"
@@ -213,7 +213,7 @@ class PredAngPredictor(FilteredPredictor):
     def _measure(self, detection, fr, t_meas, rate):
         m = self.meas.measure(detection, fr.angles, fr.size, t_meas, rate)
         self._last_meas = m
-        # Шум α у шкалі серво зростає як pan_scale(tilt) (біля зеніту pan «розтягнуто»).
+        # The noise of α on the servo scale grows as pan_scale(tilt) (near the zenith pan is "stretched").
         base = (pan_scale(fr.angles[1]) ** 2, 1.0)
         if not m.people:
             return m.phi, base
@@ -236,15 +236,15 @@ class PredAngPredictor(FilteredPredictor):
 
 
 class PredImgPredictor(FilteredPredictor):
-    """pred_img: фільтр у координатах точки кадру (наївний підхід).
+    """pred_img: a filter in the coordinates of a frame point (naive approach).
 
-    Фільтрується зміщення центру рамки від центру кадру, перераховане в
-    кутові одиниці лінійним множником: z = ((u − W/2)·DEG_PER_PX_X,
-    (v − H/2)·DEG_PER_PX_Y). Це ті самі пікселі в інших одиницях (щоб
-    параметри фільтрів були спільні з pred_ang), без θ: рух камери
-    сприймається як рух цілі. Прогноз обмежено межами кадру.
-    Для логування phi_pred = θ + (α, β) прогнозованої точки, omega --
-    швидкість у кадрі в шкалі серво (зі знаками PAN_DIR/TILT_DIR і pan_scale).
+    The offset of the box center from the frame center is filtered, converted to
+    angular units by a linear factor: z = ((u − W/2)·DEG_PER_PX_X,
+    (v − H/2)·DEG_PER_PX_Y). These are the same pixels in other units (so that
+    the filter parameters are shared with pred_ang), without θ: the camera motion
+    is perceived as target motion. The prediction is limited by the frame bounds.
+    For logging phi_pred = θ + (α, β) of the predicted point, omega --
+    the velocity in the frame on the servo scale (with the signs PAN_DIR/TILT_DIR and pan_scale).
     """
 
     MODE = "pred_img"
@@ -256,7 +256,7 @@ class PredImgPredictor(FilteredPredictor):
         if not m.people:
             u, v = detection.center
             return ((u - w / 2) * config.DEG_PER_PX_X, (v - h / 2) * config.DEG_PER_PX_Y), None
-        # Точка наведення фронтенду -> пікселі цього кадру -> ті самі одиниці, що й раніше.
+        # Aim point of the front end -> pixels of this frame -> the same units as before.
         phi = tuple(fr.angles[i] if m.phi[i] is None else m.phi[i] for i in (0, 1))
         u, v = absolute_to_pixel(phi, fr.angles, fr.size)
         z = (None if m.phi[0] is None else (u - w / 2) * config.DEG_PER_PX_X,
@@ -283,9 +283,9 @@ class PredImgPredictor(FilteredPredictor):
         return target, phi, omega
 
 
-# ---- Автоматична реєстрація пар (режим, фільтр) ----
+# ---- Automatic registration of (mode, filter) pairs ----
 
-MODES = {}  # режим -> (базовий клас, назва для GUI, підказка)
+MODES = {}  # mode -> (base class, name for the GUI, tooltip)
 
 
 def _class_name(base, filter_name):
@@ -294,7 +294,7 @@ def _class_name(base, filter_name):
 
 
 def register_mode(mode, base, title, tip):
-    """Реєструє в PREDICTORS режим mode з кожним фільтром з FILTERS: <mode>_<фільтр>."""
+    """Registers in PREDICTORS the mode mode with each filter from FILTERS: <mode>_<filter>."""
     MODES[mode] = (base, title, tip)
     order = sorted(FILTERS.names(), key=lambda n: FILTERS.meta(n).get("order", 100))
     for flt in order:
@@ -302,14 +302,14 @@ def register_mode(mode, base, title, tip):
         if name in PREDICTORS:
             continue
         fmeta = FILTERS.meta(flt)
-        doc = f"{title}, фільтр {fmeta['title']}."
+        doc = f"{title}, filter {fmeta['title']}."
         cls = type(_class_name(base, flt), (base,), {"FILTER": flt, "__doc__": doc,
                                                      "__module__": base.__module__})
         PREDICTORS.add(name, cls, mode=mode, filter=flt, title=f"{title}: {fmeta['title']}",
-                       tip=f"{tip} Фільтр: {fmeta['tip']}")
+                       tip=f"{tip} Filter: {fmeta['tip']}")
 
 
-register_mode("pred_img", PredImgPredictor, "Прогноз у кадрі",
-              "Наївний прогноз у пікселях кадру: рух камери сприймається як рух цілі.")
-register_mode("pred_ang", PredAngPredictor, "Прогноз у кутах",
-              "Прогноз в абсолютних кутах цілі φ = θ + (α, β), не залежних від повороту камери.")
+register_mode("pred_img", PredImgPredictor, "Prediction in the frame",
+              "Naive prediction in frame pixels: the camera motion is perceived as target motion.")
+register_mode("pred_ang", PredAngPredictor, "Prediction in angles",
+              "Prediction in absolute target angles φ = θ + (α, β), independent of the camera rotation.")

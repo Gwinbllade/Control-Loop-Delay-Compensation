@@ -1,4 +1,4 @@
-"""Темна тема переглядача (як у gui.py) і кольори графіків для екрана та для звіту."""
+"""Dark theme of the viewer (as in gui.py) and plot colors for the screen and for the report."""
 
 from PySide6.QtGui import QColor, QFont, QPalette
 
@@ -42,9 +42,9 @@ QToolTip { background: #2c323d; color: #e8edf5; border: 1px solid #4a5262; }
 
 
 def apply_theme(app):
-    """Fusion + темна палітра + таблиця стилів (як у gui.py)."""
+    """Fusion + dark palette + style sheet (as in gui.py)."""
     app.setStyle("Fusion")
-    font = QFont("Segoe UI")  # як у Windows; на інших ОС Qt підбере схожий
+    font = QFont("Segoe UI")  # as in Windows; on other OSes Qt picks a similar one
     font.setStyleHint(QFont.StyleHint.SansSerif)
     app.setFont(font)
     pal = app.palette()
@@ -59,7 +59,7 @@ def apply_theme(app):
     app.setStyleSheet(STYLE)
 
 
-# Кольори графіків. DARK -- на екрані, LIGHT -- для збереження PNG/SVG у звіт.
+# Plot colors. DARK -- on screen, LIGHT -- for saving PNG/SVG for the report.
 DARK = {
     "bg": "#1c2027", "ax": "#20252d", "fg": "#d6dbe3", "muted": "#9aa5b4", "grid": "#3a414d",
     "ref": "#f2f4f8", "theta": "#4c9aff", "phi": "#ffa94d", "pred": "#69db7c", "cmd": "#c792ea",
@@ -76,6 +76,6 @@ LIGHT = {
     "cycle": ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#17becf", "#e377c2", "#bcbd22",
               "#8c564b", "#7f7f7f"],
 }
-# Кольори вертикальних позначок подій events.csv.
+# Colors of the vertical event markers from events.csv.
 EVENT_COLORS = {"target_lost": "#ff6b6b", "target_reacquired": "#69db7c", "home": "#9aa5b4",
                 "frame_drop": "#ffa94d", "serial_timeout": "#f783ac", "mode_switch": "#8fb4ff"}

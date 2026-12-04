@@ -1,4 +1,4 @@
-"""Папка прогону runs/<run_id>/ і запис усіх його файлів."""
+"""Run folder runs/<run_id>/ and writing all of its files."""
 
 import json
 import os
@@ -13,11 +13,11 @@ from .. import clock, config
 from .fields import FILES
 from .writer import AsyncCsvWriter
 
-ECHO_WAIT_S = 1.0  # скільки чекати echo команди, перш ніж записати її без t_cmd_mcu
+ECHO_WAIT_S = 1.0  # how long to wait for a command echo before writing it without t_cmd_mcu
 
 
 def git_info():
-    """Хеш коміту і чи є незакомічені зміни (версія коду для config.json)."""
+    """Commit hash and whether there are uncommitted changes (code version for config.json)."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     def run(*args):
@@ -35,7 +35,7 @@ def git_info():
 
 
 def config_snapshot():
-    """Усі константи tracker/config.py (лише JSON-сумісні значення)."""
+    """All constants of tracker/config.py (JSON-compatible values only)."""
     snap = {}
     for name in dir(config):
         if not name.isupper():
@@ -58,10 +58,10 @@ def make_run_id(mode, scenario=None, repeat=None):
 
 
 class RunLogger:
-    """Створює runs/<run_id>/ і пише config.json, CSV-файли, runtime.json.
+    """Creates runs/<run_id>/ and writes config.json, CSV files, runtime.json.
 
-    Усі методи запису неблокувальні і безпечні для виклику з різних потоків
-    (рядки сервоприводів приходять з потоку драйвера).
+    All writing methods are non-blocking and safe to call from different threads
+    (servo rows arrive from the driver thread).
     """
 
     enabled = True
@@ -70,7 +70,7 @@ class RunLogger:
         self.run_id = run_id
         self.path = os.path.join(runs_dir, run_id)
         if os.path.exists(self.path):
-            raise FileExistsError(f"Прогін {self.path} уже існує -- задайте інший --run-id.")
+            raise FileExistsError(f"Run {self.path} already exists -- set another --run-id.")
         os.makedirs(self.path)
         meta = {"run_id": run_id, "started": datetime.now().isoformat(timespec="seconds"),
                 **git_info(), "python": sys.version.split()[0], "platform": platform.platform(),
@@ -81,13 +81,13 @@ class RunLogger:
         self._csv = AsyncCsvWriter({key: (os.path.join(self.path, f"{key}.csv"), fields)
                                     for key, fields in FILES.items()})
         self._lock = threading.Lock()
-        self._pending_cmds = {}  # cmd_id -> рядок cmds.csv, що чекає echo
-        self._early_echo = {}  # cmd_id -> (micros() echo, t_cmd_mcu) (echo прийшло раніше за cmd())
+        self._pending_cmds = {}  # cmd_id -> cmds.csv row waiting for the echo
+        self._early_echo = {}  # cmd_id -> (micros() echo, t_cmd_mcu) (the echo arrived before cmd())
         self._t_start = clock.now()
         self._cpu_start = time.process_time()
-        self.extra_runtime = {}  # main.py додає сюди підсумки (fps, синхронізація...)
+        self.extra_runtime = {}  # main.py adds totals here (fps, synchronization...)
 
-    # ---- запис ----
+    # ---- writing ----
     def frame(self, row):
         self._csv.put("frames", row)
 
@@ -101,7 +101,7 @@ class RunLogger:
         self._csv.put("events", {"t": clock.now() if t is None else t, "type": type_, "details": details})
 
     def cmd(self, row):
-        """Надіслана команда; рядок пишеться, коли прийде echo або мине ECHO_WAIT_S."""
+        """A sent command; the row is written when the echo arrives or ECHO_WAIT_S passes."""
         with self._lock:
             echo = self._early_echo.pop(row["cmd_id"], None)
             if echo is not None:
@@ -111,14 +111,14 @@ class RunLogger:
             self._expire(row["t_cmd_sent"])
 
     def echo(self, cmd_id, t_mcu_us, t_cmd_mcu):
-        """Слухач драйвера echo_listener: команда cmd_id дійшла до МК."""
+        """Driver listener echo_listener: command cmd_id reached the MCU."""
         with self._lock:
             row = self._pending_cmds.pop(cmd_id, None)
             if row is not None:
                 self._csv.put("cmds", {**row, "t_cmd_mcu": t_cmd_mcu, "t_cmd_mcu_us": t_mcu_us})
             else:
                 self._early_echo[cmd_id] = (t_mcu_us, t_cmd_mcu)
-                if len(self._early_echo) > 100:  # echo команд, яких немає в лозі (park)
+                if len(self._early_echo) > 100:  # echoes of commands that are not in the log (park)
                     self._early_echo.pop(next(iter(self._early_echo)))
 
     def _expire(self, now):
@@ -147,7 +147,7 @@ class RunLogger:
 
 
 class NullLogger:
-    """Логування вимкнене (--no-log): ті самі методи, нічого не пишуть."""
+    """Logging disabled (--no-log): the same methods, nothing is written."""
 
     enabled = False
     run_id = None

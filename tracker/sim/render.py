@@ -1,20 +1,20 @@
-"""Програмний рендерер сцени на numpy + cv2 (без OpenGL).
+"""Software scene renderer on numpy + cv2 (no OpenGL).
 
-Камера -- пінхол: позиція, yaw, pitch (конвенція осей -- tracker/sim/settings.py),
-горизонтальний кут огляду і роздільність. Конвеєр одного кадру:
+The camera is a pinhole: position, yaw, pitch (axis convention -- tracker/sim/settings.py),
+horizontal field of view and resolution. Pipeline of one frame:
 
-    небо (вертикальний градієнт за кутом місця кожного рядка)
-    -> земля (одна велика площина) і лінії сітки на ній
-    -> грані всіх сіток: світ -> камера -> відсікання ближньою площиною ->
-       проєкція -> сортування за глибиною (алгоритм художника) ->
-       cv2.fillPoly з LINE_AA і субпіксельною точністю
-    -> лінії поверх (каркаси, напрямки).
+    sky (vertical gradient by the elevation angle of each row)
+    -> ground (one large plane) and grid lines on it
+    -> faces of all meshes: world -> camera -> near-plane clipping ->
+       projection -> depth sorting (painter's algorithm) ->
+       cv2.fillPoly with LINE_AA and subpixel precision
+    -> lines on top (wireframes, directions).
 
-Затінення пласке: колір грані × (ambient + diffuse · max(0, n·L)).
-Той самий код рендерить кадр камери трекера й оглядову сцену в GUI.
+Flat shading: face color × (ambient + diffuse · max(0, n·L)).
+The same code renders the tracker camera frame and the overview scene in the GUI.
 
-Координати екрана неперервні: піксель (i, j) займає [i, i+1) × [j, j+1),
-центр кадру -- (W/2, H/2), як і в PanTiltController.
+Screen coordinates are continuous: pixel (i, j) occupies [i, i+1) × [j, j+1),
+the frame center is (W/2, H/2), as in PanTiltController.
 """
 
 import math
@@ -22,8 +22,8 @@ import math
 import cv2
 import numpy as np
 
-NEAR = 0.1  # ближня площина відсікання, м
-_SHIFT = 2  # субпіксельні біти для cv2.fillPoly / polylines
+NEAR = 0.1  # near clipping plane, m
+_SHIFT = 2  # subpixel bits for cv2.fillPoly / polylines
 _SCALE = 1 << _SHIFT
 
 LIGHT_DIR = np.array([-0.35, -0.45, 0.82])
@@ -31,14 +31,14 @@ LIGHT_DIR = LIGHT_DIR / np.linalg.norm(LIGHT_DIR)
 AMBIENT = 0.55
 DIFFUSE = 0.45
 
-# Кольори BGR.
+# BGR colors.
 SKY_HORIZON = np.array([246.0, 236.0, 218.0])
 SKY_ZENITH = np.array([232.0, 186.0, 128.0])
 GROUND_HAZE = np.array([150.0, 186.0, 172.0])
 
 
 def basis(yaw_deg, pitch_deg):
-    """Орти камери у світових осях: r -- праворуч, u -- вгору, d -- вперед."""
+    """Camera unit vectors in world axes: r -- right, u -- up, d -- forward."""
     yaw, pitch = math.radians(yaw_deg), math.radians(pitch_deg)
     cp, sp, cyw, syw = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
     d = np.array([-syw * cp, cyw * cp, sp])
@@ -48,7 +48,7 @@ def basis(yaw_deg, pitch_deg):
 
 
 class PinholeCamera:
-    """Пінхол-камера. Однакова для кадру трекера і для оглядової камери."""
+    """Pinhole camera. The same for the tracker frame and for the overview camera."""
 
     def __init__(self, width, height, hfov_deg, position=(0.0, 0.0, 0.0), yaw=0.0, pitch=0.0):
         self.width, self.height = int(width), int(height)
@@ -67,20 +67,20 @@ class PinholeCamera:
         return math.degrees(2 * math.atan(self.cy / self.f))
 
     def rotation(self):
-        """Матриця 3×3: рядки -- r, u, d (світ -> камера)."""
+        """3×3 matrix: rows -- r, u, d (world -> camera)."""
         return np.stack(basis(self.yaw, self.pitch))
 
     def to_camera(self, points):
-        """Світові точки (N, 3) -> координати камери (праворуч, вгору, глибина)."""
+        """World points (N, 3) -> camera coordinates (right, up, depth)."""
         return (np.asarray(points, float) - self.position) @ self.rotation().T
 
     def project_camera(self, pc):
-        """Координати камери (N, 3) з глибиною > 0 -> пікселі (N, 2)."""
+        """Camera coordinates (N, 3) with depth > 0 -> pixels (N, 2)."""
         z = pc[:, 2]
         return np.stack([self.cx + self.f * pc[:, 0] / z, self.cy - self.f * pc[:, 1] / z], axis=1)
 
     def project(self, point):
-        """Одна світова точка -> (x, y) у пікселях або None, якщо вона позаду камери."""
+        """One world point -> (x, y) in pixels or None if it is behind the camera."""
         pc = self.to_camera(np.asarray(point, float)[None])[0]
         if pc[2] <= NEAR:
             return None
@@ -88,25 +88,25 @@ class PinholeCamera:
         return float(x), float(y)
 
     def pixel_ray(self, x, y):
-        """Пікселі (x, y) -> одиничний напрям променя у світових осях."""
+        """Pixels (x, y) -> unit ray direction in world axes."""
         r, u, d = basis(self.yaw, self.pitch)
         v = d + r * (x - self.cx) / self.f - u * (y - self.cy) / self.f
         return v / np.linalg.norm(v)
 
 
 def _unit(v):
-    """Нормування рядків (нормалі після повороту з масштабом)."""
+    """Row normalization (normals after a rotation with scaling)."""
     n = np.linalg.norm(v, axis=1, keepdims=True)
     return v / np.where(n > 0, n, 1.0)
 
 
 class Mesh:
-    """Набір плоских граней з кольором кожної (BGR, 0..255).
+    """A set of flat faces with a color for each (BGR, 0..255).
 
-    two_sided=False -- опукле замкнене тіло: нормалі орієнтуються назовні
-    (від центроїда сітки), задні грані відкидаються. two_sided=True --
-    тонкі пласкі деталі (пропелери): грань видно з обох боків.
-    shade=False -- колір без затінення (емісійні деталі, напр. індикатори).
+    two_sided=False -- a convex closed body: normals are oriented outwards
+    (from the mesh centroid), back faces are culled. two_sided=True --
+    thin flat parts (propellers): the face is visible from both sides.
+    shade=False -- color without shading (emissive parts, e.g. indicators).
     """
 
     def __init__(self, verts, faces, colors, two_sided=False, shade=True, _normals=None):
@@ -135,19 +135,19 @@ class Mesh:
         self.normals = _normals
 
     def transformed(self, rot=None, offset=(0.0, 0.0, 0.0)):
-        """Копія, перетворена матрицею rot (3×3: поворот, можливо з масштабом) і зсунута на offset."""
+        """A copy transformed by the matrix rot (3×3: rotation, possibly with scaling) and shifted by offset."""
         rot = np.eye(3) if rot is None else np.asarray(rot, float)
         return Mesh(self.verts @ rot.T + np.asarray(offset, float), self.faces, self.colors,
                     self.two_sided, self.shade, _normals=_unit(self.normals @ rot.T))
 
     @staticmethod
     def merge(meshes):
-        """Об'єднує сітки в одну (для швидкості: один набір масивів на кадр)."""
+        """Merges meshes into one (for speed: one set of arrays per frame)."""
         return _Packed(meshes)
 
 
 class _Packed:
-    """Сітки, злиті в спільні масиви; усе, що не залежить від камери, -- заздалегідь."""
+    """Meshes merged into shared arrays; everything that does not depend on the camera -- in advance."""
 
     def __init__(self, meshes):
         meshes = [m for m in meshes if m is not None and len(m.faces)]
@@ -168,14 +168,14 @@ class _Packed:
         self.two_sided = np.array(two, bool)
         self.shade = np.array(shade, bool)
         k = max((len(f) for f in faces), default=3)
-        # Індекси граней, доповнені першою вершиною до однакової довжини
-        # (для векторного обчислення глибини і меж).
+        # Face indices padded with the first vertex to equal length
+        # (for vectorized computation of depth and bounds).
         self.pad = np.array([np.concatenate([f, np.full(k - len(f), f[0])]) for f in faces],
                             int).reshape(-1, k)
         self.first = self.pad[:, 0] if len(faces) else np.zeros(0, int)
 
     def transformed(self, rot=None, offset=(0.0, 0.0, 0.0)):
-        """Копія, повернута rot (3×3) і зсунута на offset; топологію не перераховує."""
+        """A copy rotated by rot (3×3) and shifted by offset; the topology is not recomputed."""
         rot = np.eye(3) if rot is None else np.asarray(rot, float)
         out = _Packed.__new__(_Packed)
         out.__dict__.update(self.__dict__)
@@ -185,7 +185,7 @@ class _Packed:
 
 
 class Ground:
-    """Площина z = 0 зі сіткою ліній."""
+    """The plane z = 0 with a grid of lines."""
 
     def __init__(self, color, grid_color, extent=300.0, grid_extent=60.0, grid_step=2.0):
         self.color = tuple(float(c) for c in color)
@@ -199,7 +199,7 @@ class Ground:
 
 
 def _clip_near(poly):
-    """Відсікання опуклого/простого полігона (координати камери) площиною z = NEAR."""
+    """Clipping of a convex/simple polygon (camera coordinates) by the plane z = NEAR."""
     out = []
     n = len(poly)
     for i in range(n):
@@ -214,7 +214,7 @@ def _clip_near(poly):
 
 
 def _clip_2d(pts, lo_x, lo_y, hi_x, hi_y):
-    """Відсікання полігона в пікселях прямокутником (Сазерленд–Годжмен)."""
+    """Clipping of a polygon in pixels by a rectangle (Sutherland–Hodgman)."""
     for axis, bound, keep_greater in ((0, lo_x, True), (0, hi_x, False),
                                       (1, lo_y, True), (1, hi_y, False)):
         out = []
@@ -235,17 +235,17 @@ def _clip_2d(pts, lo_x, lo_y, hi_x, hi_y):
 
 
 def _to_cv(pts):
-    """Неперервні пікселі -> цілі координати OpenCV з _SHIFT субпіксельними бітами."""
+    """Continuous pixels -> OpenCV integer coordinates with _SHIFT subpixel bits."""
     return np.round((pts - 0.5) * _SCALE).astype(np.int32)
 
 
 class Renderer:
-    """Малює сцену з будь-якої PinholeCamera."""
+    """Draws the scene from any PinholeCamera."""
 
     def __init__(self, ground=None):
         self.ground = ground
 
-    # ---- фон ----
+    # ---- background ----
     def _sky(self, cam):
         rows = np.arange(cam.height) + 0.5
         elev = cam.pitch + np.degrees(np.arctan((cam.cy - rows) / cam.f))
@@ -278,9 +278,9 @@ class Renderer:
                 return
         self._fill(img, cam, cam.project_camera(pc), color, guard)
 
-    # ---- лінії ----
+    # ---- lines ----
     def draw_segments(self, img, cam, segs, color, thickness=1):
-        """Відрізки (M, 2, 3) у світових координатах, з відсіканням ближньою площиною."""
+        """Segments (M, 2, 3) in world coordinates, with near-plane clipping."""
         segs = np.asarray(segs, float).reshape(-1, 2, 3)
         if not len(segs):
             return
@@ -297,7 +297,7 @@ class Renderer:
         b = np.where((zb < NEAR)[:, None], b + t * (a - b), b)
         pa, pb = cam.project_camera(a), cam.project_camera(b)
         lines = _to_cv(np.stack([pa, pb], axis=1))
-        lim = 1 << 26  # захист від переповнення у внутрішній арифметиці OpenCV
+        lim = 1 << 26  # protection against overflow in OpenCV's internal arithmetic
         ok = np.abs(lines).max(axis=(1, 2)) < lim
         cv2.polylines(img, list(lines[ok].reshape(-1, 2, 1, 2)), False, color, thickness,
                       cv2.LINE_AA, _SHIFT)
@@ -308,12 +308,12 @@ class Renderer:
             return
         self.draw_segments(img, cam, np.stack([pts[:-1], pts[1:]], axis=1), color, thickness)
 
-    # ---- кадр ----
+    # ---- frame ----
     def render(self, cam, meshes, lines=(), img=None):
-        """Повертає кадр BGR uint8 (H, W, 3).
+        """Returns a BGR uint8 frame (H, W, 3).
 
-        meshes -- список Mesh або вже злитих _Packed (Mesh.merge);
-        lines -- список (відрізки (M, 2, 3), колір BGR, товщина), малюються поверх.
+        meshes -- a list of Mesh or already merged _Packed (Mesh.merge);
+        lines -- a list of (segments (M, 2, 3), BGR color, thickness), drawn on top.
         """
         img = self._sky(cam) if img is None else img
         guard = self._guard(cam)
@@ -335,7 +335,7 @@ class Renderer:
         offset = 0
         for p in packs:
             pc = (p.verts - cam.position) @ rot.T
-            # Нормалі: задні грані відкидаємо, двобічні розвертаємо до камери.
+            # Normals: back faces are culled, two-sided ones are turned towards the camera.
             to_cam = cam.position - p.verts[p.first]
             facing = np.einsum("ij,ij->i", p.normals, to_cam)
             normals = np.where((p.two_sided & (facing < 0))[:, None], -p.normals, p.normals)
@@ -366,7 +366,7 @@ class Renderer:
         proj = np.stack([cam.cx + cam.f * pc[:, 0] / safe_z, cam.cy - cam.f * pc[:, 1] / safe_z], axis=1)
         px = proj[pad]
         front = zmin >= NEAR
-        # Повністю поза кадром (лише для граней цілком перед камерою).
+        # Fully outside the frame (only for faces entirely in front of the camera).
         outside = front & ((px[:, :, 0].max(axis=1) < 0) | (px[:, :, 0].min(axis=1) > cam.width)
                            | (px[:, :, 1].max(axis=1) < 0) | (px[:, :, 1].min(axis=1) > cam.height))
         draw = (zmax >= NEAR) & ~outside

@@ -5,27 +5,27 @@ from .. import config
 from ..models import Detection, FrameContext
 from ..registry import Registry
 
-# Реєстр селекторів цілі: новий спосіб вибору -- новий файл у tracker/selection/
-# з декоратором @SELECTORS.register("назва", title=..., tip=...).
-SELECTORS = Registry("селектор цілі")
+# Target selector registry: a new selection method -- a new file in tracker/selection/
+# with the decorator @SELECTORS.register("name", title=..., tip=...).
+SELECTORS = Registry("target selector")
 
 
 class TargetSelector(ABC):
-    """Інтерфейс вибору цілі: усі детекції кадру -> одна, за якою стежить камера.
+    """Target selection interface: all detections of a frame -> one, which the camera follows.
 
-    Стоїть у конвеєрі між детектором і предиктором. Отримує кадр (щоб
-    запам'ятати вигляд об'єкта) і FrameContext (кут камери на момент
-    зйомки -- для положення об'єкта в абсолютних кутах).
-    Повертає Detection (може виставити track_id через dataclasses.replace)
-    або None -- цілі на цьому кадрі немає.
+    Sits in the pipeline between the detector and the predictor. Receives the frame (to
+    remember the object's appearance) and FrameContext (camera angle at the moment
+    of capture -- for the object position in absolute angles).
+    Returns a Detection (may set track_id via dataclasses.replace)
+    or None -- no target on this frame.
 
-    Атрибут event_listener(type, details) виставляє логування прогону
-    (start_run_logging); None -- події нікуди не пишуться. Викликайте його
-    через self._event(...).
+    The event_listener(type, details) attribute is set by run logging
+    (start_run_logging); None -- events are not written anywhere. Call it
+    via self._event(...).
     """
 
     event_listener = None
-    _weak_ref = None  # (остання обрана детекція, час останньої СИЛЬНОЇ) -- для _filter_weak
+    _weak_ref = None  # (last chosen detection, time of the last STRONG one) -- for _filter_weak
 
     @abstractmethod
     def select(self, detections: List[Detection], frame, timestamp: float,
@@ -33,17 +33,17 @@ class TargetSelector(ABC):
         ...
 
     def reset(self) -> None:
-        """Забути стан (напр. після повернення додому)."""
+        """Forget the state (e.g. after returning home)."""
 
-    # ---- слабкі детекції (Detection.weak, config.DET_CONF_LOW) ----
+    # ---- weak detections (Detection.weak, config.DET_CONF_LOW) ----
     def _filter_weak(self, detections, timestamp):
-        """Лишає сильні детекції і щонайбільше одну слабку -- продовження останньої цілі.
+        """Keeps strong detections and at most one weak one -- a continuation of the last target.
 
-        Слабка проходить, якщо: ціль була обрана не довше DET_WEAK_KEEP_S тому (рахується від
-        останньої сильної -- ланцюжок слабких не тягнеться довго), жодна сильна не перекриває
-        останню ціль, а слабка перекриває (IoU ≥ DET_WEAK_IOU або центр у межах половини її
-        розміру). Так низька впевненість (зміна світла, розмиття) не губить людину, але
-        слабка рамка ніколи не стає новою ціллю.
+        A weak one passes if: the target was chosen no longer than DET_WEAK_KEEP_S ago (counted from
+        the last strong one -- a chain of weak ones does not last long), no strong one overlaps
+        the last target, and the weak one does (IoU ≥ DET_WEAK_IOU or the center within half of its
+        size). This way low confidence (lighting change, blur) does not lose the person, but
+        a weak box never becomes a new target.
         """
         if not any(d.weak for d in detections):
             return detections
@@ -60,7 +60,7 @@ class TargetSelector(ABC):
         return strong + [max(weak, key=lambda d: (_iou(d, last), d.confidence))]
 
     def _remember(self, chosen, timestamp):
-        """Запам'ятати обрану детекцію для _filter_weak (викликати наприкінці select)."""
+        """Remember the chosen detection for _filter_weak (call at the end of select)."""
         if chosen is None:
             return
         if not chosen.weak or self._weak_ref is None:
@@ -72,8 +72,8 @@ class TargetSelector(ABC):
         if self.event_listener is not None:
             try:
                 self.event_listener(type_, details)
-            except Exception as exc:  # noqa: BLE001 -- логування не має ламати конвеєр
-                print(f"Помилка запису події {type_}: {exc}")
+            except Exception as exc:  # noqa: BLE001 -- logging must not break the pipeline
+                print(f"Error writing event {type_}: {exc}")
 
 
 def _iou(a, b):
@@ -85,7 +85,7 @@ def _iou(a, b):
 
 
 def _near(d, last):
-    """Рамка d -- те саме місце, що last: IoU ≥ DET_WEAK_IOU або центр у межах половини розміру last."""
+    """Box d -- the same place as last: IoU ≥ DET_WEAK_IOU or the center within half of last's size."""
     if _iou(d, last) >= config.DET_WEAK_IOU:
         return True
     (cx, cy), (lx, ly) = d.center, last.center

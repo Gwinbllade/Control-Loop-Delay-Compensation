@@ -1,13 +1,13 @@
-"""Аналіз прогонів (п. 6 ТЗ). Опис метрик -- docs/METRICS.md.
+"""Run analysis (item 6 of the spec). Description of the metrics -- docs/METRICS.md.
 
-  python analyze.py run runs/<run_id> [--plot]        summary.json одного прогону
-  python analyze.py all runs [--latency latency.json] results.csv, групи, порівняння, гіпотези, графіки
+  python analyze.py run runs/<run_id> [--plot]        summary.json of one run
+  python analyze.py all runs [--latency latency.json] results.csv, groups, comparison, hypotheses, plots
   python analyze.py latency --runs runs/A runs/B --flash runs/F --steps runs/S
-                                                      таблиці затримки для розділу 4
-  python analyze.py export <прогін|серія> [--out файл.xlsx]
-                                                      експорт в Excel (analysis/export.py)
-  python analyze.py summary runs/test_<час> [...]     перерахувати summary.csv серії тесту GUI
-                                                      (оригінал -> summary.orig.csv, якщо його ще немає)
+                                                      latency tables for section 4
+  python analyze.py export <run|series> [--out file.xlsx]
+                                                      export to Excel (analysis/export.py)
+  python analyze.py summary runs/test_<time> [...]    recompute summary.csv of a GUI test series
+                                                      (original -> summary.orig.csv, if it does not exist yet)
 """
 
 import argparse
@@ -36,7 +36,7 @@ def _json_default(o):
 
 
 def _clean(o):
-    """NaN -> None рекурсивно (щоб JSON був валідний)."""
+    """NaN -> None recursively (so that the JSON is valid)."""
     if isinstance(o, dict):
         return {k: _clean(v) for k, v in o.items()}
     if isinstance(o, list):
@@ -73,7 +73,7 @@ def cmd_run(args):
         keys = ["e_rms", "e_mean_abs", "e_p95", "e_max", "center_ratio", "fov_ratio", "n_losses",
                 "t_reacq_mean", "omega_max", "e_img_rms", "fps", "cmd_rate_hz", "servo_rate_hz", "cpu_load",
                 "tau_det_mean", "tau_proc_mean", "tau_tx_mean",
-                # ідентичність цілі (analysis/identity.py) -- лише з відволікачами / селектором memory
+                # target identity (analysis/identity.py) -- only with distractors / the memory selector
                 "wrong_target_ratio", "id_switches", "track_id_changes", "lock_time_s"]
         print(f"== {s['run_id']}")
         for k in keys:
@@ -106,8 +106,8 @@ def cmd_all(args):
         run, s, tables = analyze_run(path, args.center_deg, args.plot_runs)
         rows.append(s)
         if s.get("valid") is False:
-            # Зіпсований прогін (analysis/validity.py) -- у results.csv є, у групах і гіпотезах ні.
-            print(f"  пропущено, зіпсований: {s['run_id']} ({s.get('invalid_reason')})")
+            # An invalid run (analysis/validity.py) -- present in results.csv, absent in groups and hypotheses.
+            print(f"  skipped, invalid: {s['run_id']} ({s.get('invalid_reason')})")
             continue
         runs.append(run)
         errors[run.run_id] = (s, tables["frame_errors"])
@@ -117,14 +117,14 @@ def cmd_all(args):
             t["label"] = s["mode"] if s["mode"] != "pred_ang" else f"pred_ang h={s['horizon_s']}"
             omega_tables.append(t)
     if not rows:
-        print("Прогонів з кадрами не знайдено.")
+        print("No runs with frames found.")
         return
     results = pd.DataFrame(rows)
     results.to_csv(os.path.join(out, "results.csv"), index=False)
     if "valid" in results:
-        results = results[results["valid"] != False]  # noqa: E712 -- None (старі прогони) лишаються
+        results = results[results["valid"] != False]  # noqa: E712 -- None (old runs) are kept
     if results.empty:
-        print("Усі прогони зіпсовані -- групувати нічого.")
+        print("All runs are invalid -- nothing to group.")
         return
     groups = group_table(results)
     groups.to_csv(os.path.join(out, "groups.csv"), index=False)
@@ -136,7 +136,7 @@ def cmd_all(args):
     with open(os.path.join(out, "hypotheses.md"), "w", encoding="utf-8") as fh:
         fh.write(hypotheses_markdown(hyp))
 
-    # Графіки.
+    # Plots.
     for scenario in sorted(results["scenario"].dropna().unique()):
         series = {}
         part = results[results["scenario"] == scenario].sort_values("repeat", na_position="last")
@@ -157,7 +157,7 @@ def cmd_all(args):
     write_json(os.path.join(out, "latency_runs.json"), rep)
     plots.plot_hist(data["samples"]["tau_det"], fig_dir, "tau_det_hist", "τ_det")
 
-    print(f"Прогонів: {len(results)}. Звіт: {out}")
+    print(f"Runs: {len(results)}. Report: {out}")
     print(open(os.path.join(out, "hypotheses.md"), encoding="utf-8").read())
 
 
@@ -171,21 +171,21 @@ def cmd_latency(args):
     write_json(os.path.join(out, "latency.json"), report)
     table = pd.DataFrame(latency_table(report))
     table.to_csv(os.path.join(out, "latency_table.csv"), index=False)
-    md = ["| Складова | mean, мс | std, мс | median, мс | p95, мс | min, мс | max, мс | N |",
+    md = ["| Component | mean, ms | std, ms | median, ms | p95, ms | min, ms | max, ms | N |",
           "|---|---|---|---|---|---|---|---|"]
     for _, r in table.iterrows():
         md.append("| " + " | ".join(str(r[c]) if pd.notna(r[c]) else "—" for c in
-                                    ("складова", "mean_ms", "std_ms", "median_ms", "p95_ms", "min_ms", "max_ms", "N")) + " |")
+                                    ("component", "mean_ms", "std_ms", "median_ms", "p95_ms", "min_ms", "max_ms", "N")) + " |")
     if report["actuation"]:
-        md += ["", "| Вісь | a, мс | b, мс/° | R² | мертвий час (mean), мс |", "|---|---|---|---|---|"]
+        md += ["", "| Axis | a, ms | b, ms/° | R² | dead time (mean), ms |", "|---|---|---|---|---|"]
         for axis, d in report["actuation"].items():
             fit = d["fit"]
             r2 = "—" if fit["r2"] is None else f"{fit['r2']:.3f}"
             md.append(f"| {axis} | {_ms(fit['a'])} | {_ms(fit['b'])} | {r2} | {_ms(d['dead_time']['mean'])} |")
     if report["tau_sum_missing"]:
-        md += ["", f"У τ_Σ не враховано (немає даних): {', '.join(report['tau_sum_missing'])}."]
-    md += ["", f"Рекомендований горизонт прогнозу: mean(τ_Σ) = {_ms(report['horizon_recommended_s'])} мс; "
-               f"p95(τ_Σ) = {_ms(report['horizon_p95_s'])} мс."]
+        md += ["", f"Not included in τ_Σ (no data): {', '.join(report['tau_sum_missing'])}."]
+    md += ["", f"Recommended prediction horizon: mean(τ_Σ) = {_ms(report['horizon_recommended_s'])} ms; "
+               f"p95(τ_Σ) = {_ms(report['horizon_p95_s'])} ms."]
     with open(os.path.join(out, "latency_table.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(md) + "\n")
 
@@ -203,7 +203,7 @@ def _ms(x):
 
 
 def cmd_camdelay(args):
-    """Затримка камери з прогонів реальної камери (analysis/camdelay.py)."""
+    """Camera latency from runs with a real camera (analysis/camdelay.py)."""
     from analysis.camdelay import estimate_camera_delay
     from analysis.io import find_runs
     paths = []
@@ -217,26 +217,26 @@ def cmd_camdelay(args):
             continue
         good.append(r["best_s"])
         curve = dict(r["curve"])
-        print(f"{r['run']}: {r['best_s'] * 1000:.0f} мс  (детекцій {r['n']}, контраст {r['contrast']:.1f}; "
-              f"|Δφ| {curve[r['best_s']]:.2f}° проти {curve.get(0.05, float('nan')):.2f}° при 50 мс)")
+        print(f"{r['run']}: {r['best_s'] * 1000:.0f} ms  (detections {r['n']}, contrast {r['contrast']:.1f}; "
+              f"|Δφ| {curve[r['best_s']]:.2f}° vs {curve.get(0.05, float('nan')):.2f}° at 50 ms)")
     if good:
         print()
-        print(f"Медіана за {len(good)} прогонами: {np.median(good) * 1000:.0f} мс "
-              f"(розкид {min(good) * 1000:.0f}–{max(good) * 1000:.0f} мс). Задайте її в "
-              "tracker/config.py: REAL_CAMERA_DELAY_S або --camera-delay.")
+        print(f"Median over {len(good)} runs: {np.median(good) * 1000:.0f} ms "
+              f"(spread {min(good) * 1000:.0f}–{max(good) * 1000:.0f} ms). Set it in "
+              "tracker/config.py: REAL_CAMERA_DELAY_S or --camera-delay.")
     else:
         print()
-        print("Оцінки немає: потрібні прогони з реальною камерою, де людину видно і камера рухалась.")
+        print("No estimate: runs with a real camera are needed where the person is visible and the camera moved.")
 
 
 def resummarize_series(series_dir, backup=True):
-    """Перераховує метрики і справність у summary.csv серії тесту GUI поточними формулами.
+    """Recomputes the metrics and validity in summary.csv of a GUI test series with the current formulas.
 
-    Перераховуються лише колонки метрик (analysis.series.SUMMARY_METRICS) і справності
-    (VALIDITY_COLUMNS) -- нові додаються; параметри прогонів (horizon_ms, latency_ms, block, …)
-    лишаються як були. (До 02.12.2026 перераховувалось усе, крім фіксованого списку параметрів,
-    і колонки, додані пізніше, -- horizon_ms, latency_ms, block -- затирались порожніми.)
-    Оригінал зберігається як summary.orig.csv (якщо такого ще немає -- перший оригінал не перезаписується).
+    Only the metric columns (analysis.series.SUMMARY_METRICS) and validity columns
+    (VALIDITY_COLUMNS) are recomputed -- new ones are added; the run parameters (horizon_ms, latency_ms, block, …)
+    stay as they were. (Before 02.12.2026 everything was recomputed except a fixed list of parameters,
+    and columns added later -- horizon_ms, latency_ms, block -- were overwritten with blanks.)
+    The original is kept as summary.orig.csv (if there is none yet -- the first original is not overwritten).
     """
     import shutil
     from analysis.series import SUMMARY_METRICS, VALIDITY_COLUMNS
@@ -255,7 +255,7 @@ def resummarize_series(series_dir, backup=True):
         s, _ = run_metrics(run)
         for k in keys:
             df.at[i, k] = s.get(k)
-        bad = "" if s.get("valid", True) else f"  ЗІПСОВАНИЙ: {s.get('invalid_reason')}"
+        bad = "" if s.get("valid", True) else f"  INVALID: {s.get('invalid_reason')}"
         print(f"  {name}: e_mean_abs={s.get('e_mean_abs')}, fov_ratio={s.get('fov_ratio')}{bad}")
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return df
@@ -275,49 +275,49 @@ def cmd_export(args):
 
 
 def main(argv=None):
-    # Консоль Windows (cp1251) не друкує символів на кшталт «≈», «τ», «✓» з hypotheses.md.
+    # The Windows console (cp1251) does not print characters like "≈", "τ", "✓" from hypotheses.md.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    parser = argparse.ArgumentParser(description="Аналіз прогонів: метрики, затримка, гіпотези")
+    parser = argparse.ArgumentParser(description="Run analysis: metrics, latency, hypotheses")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("run", help="Метрики одного або кількох прогонів -> summary.json")
+    p = sub.add_parser("run", help="Metrics of one or several runs -> summary.json")
     p.add_argument("paths", nargs="+")
     p.add_argument("--center-deg", type=center_arg, default=DEFAULT_CENTER_DEG,
-                   help="Поріг центральної зони, ° (або fov6 = HFOV/6)")
-    p.add_argument("--plot", action="store_true", help="Графік кутів і похибки прогону")
+                   help="Threshold of the central zone, ° (or fov6 = HFOV/6)")
+    p.add_argument("--plot", action="store_true", help="Plot of the run's angles and error")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("all", help="Усі прогони папки: results.csv, групи, порівняння, гіпотези, графіки")
+    p = sub.add_parser("all", help="All runs of a folder: results.csv, groups, comparison, hypotheses, plots")
     p.add_argument("runs_dir", nargs="?", default="runs")
-    p.add_argument("--out", default=None, help="Куди писати звіт (за замовчуванням <runs_dir>/_report)")
-    p.add_argument("--latency", default=None, help="latency.json (τ для H4 і вибору горизонту)")
-    p.add_argument("--tau", type=float, default=None, help="τ_Σ, с (замість --latency)")
+    p.add_argument("--out", default=None, help="Where to write the report (default <runs_dir>/_report)")
+    p.add_argument("--latency", default=None, help="latency.json (τ for H4 and the horizon choice)")
+    p.add_argument("--tau", type=float, default=None, help="τ_Σ, s (instead of --latency)")
     p.add_argument("--center-deg", type=center_arg, default=DEFAULT_CENTER_DEG)
-    p.add_argument("--plot-runs", action="store_true", help="Також графік кожного прогону")
+    p.add_argument("--plot-runs", action="store_true", help="Also a plot of each run")
     p.set_defaults(func=cmd_all)
 
-    p = sub.add_parser("latency", help="Складові затримки і τ_Σ")
-    p.add_argument("--runs", nargs="*", default=[], help="Звичайні прогони (τ_det, τ_proc, τ_tx)")
-    p.add_argument("--flash", nargs="*", default=[], help="Прогони identify flash (τ_cap)")
-    p.add_argument("--steps", nargs="*", default=[], help="Прогони identify step (τ_act)")
-    p.add_argument("--act-axis", default="pan", help="Вісь, чия τ_act іде в τ_Σ")
+    p = sub.add_parser("latency", help="Latency components and τ_Σ")
+    p.add_argument("--runs", nargs="*", default=[], help="Regular runs (τ_det, τ_proc, τ_tx)")
+    p.add_argument("--flash", nargs="*", default=[], help="identify flash runs (τ_cap)")
+    p.add_argument("--steps", nargs="*", default=[], help="identify step runs (τ_act)")
+    p.add_argument("--act-axis", default="pan", help="Axis whose τ_act goes into τ_Σ")
     p.add_argument("--out", default=os.path.join("runs", "_latency"))
     p.set_defaults(func=cmd_latency)
 
-    p = sub.add_parser("camdelay", help="Затримка реальної камери (CAMERA_DELAY_S) за прогонами")
-    p.add_argument("paths", nargs="+", help="Папки прогонів або серій")
+    p = sub.add_parser("camdelay", help="Real camera latency (CAMERA_DELAY_S) from runs")
+    p.add_argument("paths", nargs="+", help="Folders of runs or series")
     p.set_defaults(func=cmd_camdelay)
 
-    p = sub.add_parser("export", help="Прогін або серія -> .xlsx для звіту")
-    p.add_argument("path", help="Папка прогону (з config.json) або серії")
-    p.add_argument("--out", default=None, help="Файл .xlsx (за замовчуванням у самій папці)")
+    p = sub.add_parser("export", help="A run or a series -> .xlsx for the report")
+    p.add_argument("path", help="Folder of a run (with config.json) or of a series")
+    p.add_argument("--out", default=None, help=".xlsx file (default: in the folder itself)")
     p.add_argument("--center-deg", type=center_arg, default=DEFAULT_CENTER_DEG)
     p.set_defaults(func=cmd_export)
 
-    p = sub.add_parser("summary", help="Перерахувати summary.csv серії тесту GUI (оригінал -> summary.orig.csv)")
-    p.add_argument("series", nargs="+", help="Папки серій runs/test_<час>")
+    p = sub.add_parser("summary", help="Recompute summary.csv of a GUI test series (original -> summary.orig.csv)")
+    p.add_argument("series", nargs="+", help="Series folders runs/test_<time>")
     p.set_defaults(func=cmd_summary)
 
     args = parser.parse_args(argv)

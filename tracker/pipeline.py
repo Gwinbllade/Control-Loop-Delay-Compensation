@@ -1,4 +1,4 @@
-"""Конвеєр обробки кадрів і збирання компонентів (спільне для main.py і gui.py)."""
+"""Frame processing pipeline and component assembly (shared by main.py and gui.py)."""
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -9,16 +9,16 @@ from . import clock, config
 from .lighting import LightMonitor, frame_luma
 from .models import FrameContext
 
-# CAMERA_DELAY_S з config.py -- для симуляції; реальна камера -- REAL_CAMERA_DELAY_S (build_pipeline).
+# CAMERA_DELAY_S from config.py -- for the simulation; the real camera -- REAL_CAMERA_DELAY_S (build_pipeline).
 _SIM_CAMERA_DELAY_S = config.CAMERA_DELAY_S
 
 
 class TrackingPipeline:
-    """Один кадр: Camera -> Detector -> TargetSelector -> Predictor -> PanTiltController.
+    """One frame: Camera -> Detector -> TargetSelector -> Predictor -> PanTiltController.
 
-    Камера -- будь-який об'єкт з read() -> (frame | None, t_cap) і close():
-    tracker.camera.Camera або tracker.sim.SimCamera. selector=None --
-    PrimarySelector (найбільший/найвпевненіший об'єкт, без пам'яті).
+    The camera is any object with read() -> (frame | None, t_cap) and close():
+    tracker.camera.Camera or tracker.sim.SimCamera. selector=None --
+    PrimarySelector (the largest/most confident object, no memory).
     """
 
     def __init__(self, camera, detector, predictor, controller, driver=None, recorder=None,
@@ -33,13 +33,13 @@ class TrackingPipeline:
         self.controller = controller
         self.driver = driver
         self.horizon_s = horizon_s
-        # tracker.runlog.TrackingRecorder або None -- тоді прогін не записується.
+        # tracker.runlog.TrackingRecorder or None -- then the run is not recorded.
         self.recorder = recorder
         self.frames = 0
-        self.light = LightMonitor()  # різкі зміни освітлення (FrameContext.light_t)
+        self.light = LightMonitor()  # abrupt lighting changes (FrameContext.light_t)
 
     def context(self, frame, t_cap):
-        """FrameContext кадру: виміряний кут камери на момент зйомки, задані кути, розмір."""
+        """FrameContext of the frame: measured camera angle at the moment of capture, commanded angles, size."""
         theta = None
         if self.driver is not None:
             theta = self.driver.angles_at(t_cap - config.CAMERA_DELAY_S)
@@ -51,27 +51,27 @@ class TrackingPipeline:
                             light_t=light_t, light_changed=self.light.changed)
 
     def step(self):
-        """Обробляє один кадр. Повертає dict стану або None, якщо кадр не прочитано.
+        """Processes one frame. Returns a state dict or None if the frame was not read.
 
-        Ключі: frame (кадр без накладок -- його бачив детектор), detections
-        (усі об'єкти), detection (обраний селектором), target, pan, tilt
-        (задані кути), measured (виміряні на момент кадру або None), t_cap
-        (час кадру), truth (SimCamera.last_truth або None), ctx (FrameContext).
+        Keys: frame (the frame without overlays -- the detector saw it), detections
+        (all objects), detection (chosen by the selector), target, pan, tilt
+        (commanded angles), measured (measured at the frame moment or None), t_cap
+        (frame time), truth (SimCamera.last_truth or None), ctx (FrameContext).
         """
         frame, t_cap = self.camera.read()
         if frame is None:
             if self.recorder is not None:
                 self.recorder.frame_dropped(t_cap)
             return None
-        # Мітки часу етапів -- для складових затримки (docs/METRICS.md).
-        # τ_det охоплює детекцію і вибір цілі.
+        # Timestamps of the stages -- for the latency components (docs/METRICS.md).
+        # τ_det covers detection and target selection.
         t_det_start = clock.now()
         ctx = self.context(frame, t_cap)
         detections = self.detector.detect(frame, t_cap)
         detection = self.selector.select(detections, frame, t_cap, ctx)
         t_det_end = clock.now()
-        # Слабкі детекції (Detection.weak) -- лише кандидати на продовження цілі: у лозі й
-        # на екрані -- сильні плюс обрана, якщо вона слабка.
+        # Weak detections (Detection.weak) -- only candidates for continuing the target: in the log and
+        # on screen -- the strong ones plus the chosen one if it is weak.
         if any(d.weak for d in detections):
             detections = [d for d in detections if not d.weak]
             if detection is not None and detection.weak:
@@ -90,13 +90,13 @@ class TrackingPipeline:
                 "truth": getattr(self.camera, "last_truth", None), "ctx": ctx}
 
     def home(self, wait=True, details=""):
-        """Домашня позиція (controller.home) з подією home у лозі."""
+        """Home position (controller.home) with a home event in the log."""
         if self.recorder is not None:
             self.recorder.home(details)
         self.controller.home(wait=wait)
 
     def run(self, stop_event=None, on_frame=None, duration=None):
-        """Цикл до stop_event, до duration секунд або поки on_frame(state) не поверне False."""
+        """Loop until stop_event, for duration seconds or until on_frame(state) returns False."""
         start = clock.now()
         while stop_event is None or not stop_event.is_set():
             if duration is not None and clock.now() - start >= duration:
@@ -110,14 +110,14 @@ class TrackingPipeline:
 
 
 def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None, ctx=None, searching=False):
-    """Повертає КОПІЮ кадру з накладками; сам кадр (вхід детектора) не змінюється.
+    """Returns a COPY of the frame with overlays; the frame itself (detector input) is not changed.
 
-    Тонкі жовті рамки -- інші детекції (detections), зелена товста --
-    обрана ціль (з міткою класу і track_id, якщо є; помаранчева з міткою «слабка» --
-    слабка детекція, прийнята як продовження цілі), червона точка -- ціль
-    предиктора, блакитний хрестик -- центр кадру, текст -- задані і виміряні кути,
-    а після різкої зміни освітлення (ctx.light_recent()) -- «світло змінюється»;
-    searching -- камера шукає втрачену ціль (пошук «радаром»).
+    Thin yellow boxes -- other detections (detections), thick green --
+    the chosen target (with the class label and track_id, if present; orange with the label "weak" --
+    a weak detection accepted as a continuation of the target), red dot -- the predictor's
+    target, light blue cross -- the frame center, text -- commanded and measured angles,
+    and after an abrupt lighting change (ctx.light_recent()) -- "light is changing";
+    searching -- the camera is searching for a lost target ("radar" search).
     """
     out = frame.copy()
     for d in detections or ():
@@ -138,11 +138,11 @@ def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None,
     cv2.drawMarker(out, center, (255, 255, 0), cv2.MARKER_CROSS, 16, 1)
     cv2.putText(out, f"pan={int(pan)} tilt={int(tilt)}", (10, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-    # Виміряні потенціометрами кути на момент кадру; "--", якщо зворотного зв'язку немає.
+    # Angles measured by the potentiometers at the frame moment; "--" if there is no feedback.
     fb = "--" if measured is None else f"{measured[0]:.1f} / {measured[1]:.1f}"
     cv2.putText(out, f"fb={fb}", (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
     if ctx is not None and ctx.light_recent():
-        # Латиницею: шрифти Hershey в OpenCV не мають кирилиці.
+    # In Latin letters: the Hershey fonts in OpenCV have no Cyrillic.
         cv2.putText(out, f"light change (luma {ctx.luma:.0f}) - holding target", (10, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 160, 255), 1)
     if searching:
@@ -153,36 +153,36 @@ def draw_overlay(frame, detection, target, pan, tilt, measured, detections=None,
 
 @dataclass
 class PipelineOptions:
-    """Що збирати: джерело кадрів, драйвер серво, параметри симуляції."""
+    """What to assemble: frame source, servo driver, simulation parameters."""
 
     source: str = "camera"  # "camera" | "sim"
-    # "serial" -- справжні серво (Arduino); з main.py і GUI інших варіантів немає.
-    # "virtual" -- модель серво, лише для автоматичної перевірки без обладнання (скрипти).
+    # "serial" -- real servos (Arduino); main.py and the GUI have no other options.
+    # "virtual" -- a servo model, only for automatic checks without hardware (scripts).
     driver: str = "serial"
     port: Optional[str] = None
     camera_index: int = 0
     calibrate: bool = False
     scenario: str = "complex"
-    sim_params: object = None  # tracker.sim.SimParams; None -- за замовчуванням
-    # Компоненти конвеєра -- імена в реєстрах (tracker.registry) і параметри конструкторів.
+    sim_params: object = None  # tracker.sim.SimParams; None -- defaults
+    # Pipeline components -- names in the registries (tracker.registry) and constructor parameters.
     detector: str = "red_blob"
     detector_params: dict = field(default_factory=dict)
     selector: str = "primary"
     selector_params: dict = field(default_factory=dict)
     predictor: str = "ema"
     predictor_params: dict = field(default_factory=dict)
-    horizon_s: float = 0.0  # горизонт прогнозу, с (FrameContext.horizon_s)
-    # На скільки кадр знято раніше, ніж отримано (config.CAMERA_DELAY_S), с; None -- для реальної
-    # камери REAL_CAMERA_DELAY_S, для симуляції CAMERA_DELAY_S з config.py (= --sim-latency за замовч.).
+    horizon_s: float = 0.0  # prediction horizon, s (FrameContext.horizon_s)
+    # How much earlier the frame was taken than received (config.CAMERA_DELAY_S), s; None -- for the real
+    # camera REAL_CAMERA_DELAY_S, for the simulation CAMERA_DELAY_S from config.py (= --sim-latency by default).
     camera_delay_s: Optional[float] = None
-    # Пошук втраченої цілі «радаром» (tracker/control/search.py); None -- config.SEARCH_ENABLED.
+    # "Radar" search for a lost target (tracker/control/search.py); None -- config.SEARCH_ENABLED.
     search: Optional[bool] = None
 
 
 def _warn_unreachable(scenario, params, log):
-    """Попереджає, якщо траєкторія потребує кутів серво поза PAN/TILT_MIN..MAX.
+    """Warns if the trajectory requires servo angles outside PAN/TILT_MIN..MAX.
 
-    Напр. ціль нижче горизонту: tilt 180° (горизонт) -- це вже межа TILT_MAX.
+    E.g. a target below the horizon: tilt 180° (horizon) is already the TILT_MAX limit.
     """
     from .sim import make_trajectory
     from .sim.trajectory import reachable_range
@@ -191,24 +191,24 @@ def _warn_unreachable(scenario, params, log):
     p_lo, p_hi, t_lo, t_hi = reachable_range(traj)
     if (p_lo < config.PAN_MIN or p_hi > config.PAN_MAX
             or t_lo < config.TILT_MIN or t_hi > config.TILT_MAX):
-        log(f"Увага: траєкторії {scenario} потрібні pan {p_lo:.0f}..{p_hi:.0f}°, tilt {t_lo:.0f}..{t_hi:.0f}°, "
-            f"а межі серво pan {config.PAN_MIN}..{config.PAN_MAX}°, tilt {config.TILT_MIN}..{config.TILT_MAX}°. "
-            "Частину шляху камера не дістане (ціль нижче горизонту -- збільште висоту траєкторії).")
+        log(f"Warning: trajectory {scenario} needs pan {p_lo:.0f}..{p_hi:.0f}°, tilt {t_lo:.0f}..{t_hi:.0f}°, "
+            f"while the servo limits are pan {config.PAN_MIN}..{config.PAN_MAX}°, tilt {config.TILT_MIN}..{config.TILT_MAX}°. "
+            "The camera will not reach part of the path (target below the horizon -- increase the trajectory height).")
 
 
 def build_pipeline(opts: PipelineOptions, log=print, driver=None):
-    """Створює компоненти і повертає TrackingPipeline (з полями camera, driver, controller).
+    """Creates the components and returns a TrackingPipeline (with fields camera, driver, controller).
 
-    driver -- уже відкритий драйвер серво (серія прогонів, режим тесту GUI): не створюється
-    заново і не закривається тут при помилці (відкриття порту перезавантажує Arduino на 2–4 с).
+    driver -- an already opened servo driver (series of runs, GUI test mode): it is not created
+    again and not closed here on error (opening the port reboots the Arduino for 2–4 s).
 
-    Для симуляції спершу записує роздільність і кут огляду віртуальної
-    камери в tracker.config (settings.apply_camera_config) -- до створення
-    контролера; frame_size контролеру передається явно. Домашня позиція в
-    симуляції -- settings.SIM_HOME (камера на горизонт); з реальною камерою --
-    та, що в скетчі Arduino (SerialServoDriver.home з рядка READY), інакше
+    For the simulation it first writes the resolution and field of view of the virtual
+    camera into tracker.config (settings.apply_camera_config) -- before creating
+    the controller; frame_size is passed to the controller explicitly. The home position in
+    the simulation is settings.SIM_HOME (camera at the horizon); with the real camera --
+    the one in the Arduino sketch (SerialServoDriver.home from the READY line), otherwise
     config.HOME_PAN/HOME_TILT.
-    Якщо щось не створилося, уже відкрите закривається.
+    If something was not created, what is already opened is closed.
     """
     from .control import PanTiltController, SerialServoDriver
     from .detection import DETECTORS
@@ -219,14 +219,14 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
 
     sim = opts.source == "sim"
     params = opts.sim_params or SimParams()
-    # Затримка камери -- до створення предиктора (він читає її в конструкторі) і регулятора.
+    # Camera latency -- before creating the predictor (it reads it in the constructor) and the controller.
     if opts.camera_delay_s is not None:
         config.CAMERA_DELAY_S = float(opts.camera_delay_s)
     else:
         config.CAMERA_DELAY_S = _SIM_CAMERA_DELAY_S if sim else config.REAL_CAMERA_DELAY_S
     if not sim:
-        log(f"Затримка камери: {config.CAMERA_DELAY_S * 1000:.0f} мс (перевірити за прогонами: "
-            "python analyze.py camdelay runs/<прогін>).")
+        log(f"Camera latency: {config.CAMERA_DELAY_S * 1000:.0f} ms (check against runs: "
+            "python analyze.py camdelay runs/<run>).")
     home = (config.HOME_PAN, config.HOME_TILT)
     if sim or opts.driver == "virtual":
         home = sim_settings.SIM_HOME
@@ -234,7 +234,7 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         sim_settings.apply_camera_config(params.width, params.height, params.hfov_deg)
         _warn_unreachable(opts.scenario, params, log)
     else:
-        sim_settings.restore_camera_config()  # після попереднього запуску симуляції (GUI)
+        sim_settings.restore_camera_config()  # after a previous simulation run (GUI)
 
     camera = None
     own_driver = driver is None
@@ -250,28 +250,28 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
             driver = VirtualServoDriver(home=home)
         else:
             if not opts.port:
-                raise ValueError("Для драйвера serial потрібен COM-порт (--port).")
+                raise ValueError("The serial driver requires a COM port (--port).")
             driver = SerialServoDriver(opts.port)
-            # Домашня позиція реальної установки -- зі скетча (HOME_PAN/HOME_TILT у
-            # pan_tilt_control.ino, поле HOME= рядка READY): скетч сам їде туди при
-            # ввімкненні, і home() не повинен перевести камеру деінде. Симуляція лишає
-            # SIM_HOME: траєкторії сценаріїв починаються з цього напряму.
+            # Home position of the real rig -- from the sketch (HOME_PAN/HOME_TILT in
+            # pan_tilt_control.ino, the HOME= field of the READY line): the sketch drives there by itself on
+            # power-up, and home() must not move the camera elsewhere. The simulation keeps
+            # SIM_HOME: the scenario trajectories start from this direction.
             if not sim:
                 if driver.home is not None:
                     home = driver.home
-                    log(f"Домашня позиція зі скетча Arduino: pan {home[0]}°, tilt {home[1]}°.")
+                    log(f"Home position from the Arduino sketch: pan {home[0]}°, tilt {home[1]}°.")
                 else:
-                    log(f"Скетч не повідомив домашню позицію (HOME= у READY) -- беру з config.py: "
-                        f"pan {home[0]}°, tilt {home[1]}°. Залийте свіжий pan_tilt_control.ino.")
+                    log(f"The sketch did not report the home position (HOME= in READY) -- taking it from config.py: "
+                        f"pan {home[0]}°, tilt {home[1]}°. Upload a fresh pan_tilt_control.ino.")
         if sim:
             from .sim import SimCamera
             camera = SimCamera(driver, opts.scenario, params, home=home)
 
-        # Компоненти конвеєра -- з реєстрів за іменами (новий детектор, селектор
-        # чи предиктор -- новий файл у відповідному пакеті, див. tracker/registry.py).
+        # Pipeline components -- from the registries by name (a new detector, selector
+        # or predictor -- a new file in the corresponding package, see tracker/registry.py).
         if sim and not DETECTORS.meta(opts.detector).get("sim_ok", True):
-            log(f"Увага: детектор {DETECTORS.meta(opts.detector)['title']} розрахований на реальну "
-                "камеру; у симуляції цілі для нього немає.")
+            log(f"Warning: detector {DETECTORS.meta(opts.detector)['title']} is meant for a real "
+                "camera; there is no target for it in the simulation.")
         detector = DETECTORS.create(opts.detector, **opts.detector_params)
         selector = SELECTORS.create(opts.selector, **opts.selector_params)
         predictor = PREDICTORS.create(opts.predictor, **opts.predictor_params)
@@ -281,8 +281,8 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         if opts.calibrate and own_driver and hasattr(driver, "calibrate"):
             driver.calibrate()
         if own_driver and not getattr(driver, "calibrated", False):
-            log("Потенціометри не відкалібровано -- працюю без зворотного зв'язку. "
-                "Запустіть з --calibrate.")
+            log("The potentiometers are not calibrated -- working without feedback. "
+                "Run with --calibrate.")
     except BaseException:
         if driver is not None and own_driver:
             driver.close()

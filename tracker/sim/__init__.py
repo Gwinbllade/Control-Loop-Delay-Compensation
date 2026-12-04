@@ -1,9 +1,9 @@
-"""Симуляція відеопотоку для перевірки трекера без камери (і, за бажанням, без серво).
+"""Video stream simulation for testing the tracker without a camera (and, optionally, without servos).
 
-Віртуальна 3D-сцена рендериться програмно (numpy + cv2) з орієнтацією,
-яку задають кути серво. SimCamera підміняє USB-камеру в звичайному
-конвеєрі; VirtualServoDriver -- модель серво з потенціометрами.
-Конвенція осей і відображення кутів -- tracker/sim/settings.py.
+A virtual 3D scene is rendered in software (numpy + cv2) with the orientation
+given by the servo angles. SimCamera replaces the USB camera in the regular
+pipeline; VirtualServoDriver -- a servo model with potentiometers.
+Axis convention and angle mapping -- tracker/sim/settings.py.
 """
 
 from . import settings

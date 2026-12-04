@@ -1,5 +1,5 @@
-"""Переглядач прогонів (PySide6): дерево runs/, підсумок, графіки, таблиці, порівняння, серія.
+"""Run viewer (PySide6): runs/ tree, summary, plots, tables, comparison, series.
 
-Точка входу -- viewer.py у корені проєкту. Розрахунки -- analysis/ (без Qt), тут лише показ.
-Опис -- docs/VIEWER.md.
+Entry point -- viewer.py in the project root. Computations -- analysis/ (no Qt), only display here.
+Description -- docs/VIEWER.md.
 """

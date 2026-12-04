@@ -1,10 +1,10 @@
-"""Віртуальна камера трекера: рендерить сцену з орієнтацією, яку задають кути серво.
+"""Virtual tracker camera: renders the scene with the orientation given by the servo angles.
 
-Підміняє USB-камеру (duck-typing як tracker.camera.Camera: read(), close()).
-Орієнтацію бере з драйвера: VirtualServoDriver.true_angles_at (справжній
-кут без шуму вимірювання) або angles_at будь-якого драйвера, напр.
-SerialServoDriver з реальними серво (HIL). Якщо вимірювань немає --
-остання надіслана команда, а до першої команди -- домашня позиція.
+Replaces the USB camera (duck typing like tracker.camera.Camera: read(), close()).
+Takes the orientation from the driver: VirtualServoDriver.true_angles_at (the true
+angle without measurement noise) or angles_at of any driver, e.g.
+SerialServoDriver with real servos (HIL). If there are no measurements --
+the last sent command, and before the first command -- the home position.
 """
 
 import threading
@@ -23,7 +23,7 @@ from .trajectory import make_trajectory, reference_angles
 
 @dataclass(frozen=True)
 class SimParams:
-    """Параметри симуляції (CLI --sim-*, ліва панель GUI)."""
+    """Simulation parameters (CLI --sim-*, left GUI panel)."""
 
     width: int = settings.DEFAULT_RES[0]
     height: int = settings.DEFAULT_RES[1]
@@ -34,11 +34,11 @@ class SimParams:
     height_m: float = settings.DEFAULT_HEIGHT_M
     target_size_m: float = settings.DEFAULT_TARGET_SIZE_M
     latency_s: float = settings.DEFAULT_LATENCY_S
-    # Зміна швидкості цілі в процесі руху, 0..1 (trajectory.SpeedProfile): швидкість гуляє
-    # в межах speed_m_s·(1 ± speed_var) з розгонами і гальмуваннями; 0 -- сталий темп.
+    # Change of the target speed during motion, 0..1 (trajectory.SpeedProfile): the speed varies
+    # within speed_m_s·(1 ± speed_var) with accelerations and decelerations; 0 -- constant pace.
     speed_var: float = 0.0
-    # Динамічна затримка камери (tracker/sim/latency.py): "const" -- стала latency_s; "drift", "steps",
-    # "real" -- змінюється в межах latency_min_s..latency_max_s навколо latency_s.
+    # Dynamic camera latency (tracker/sim/latency.py): "const" -- constant latency_s; "drift", "steps",
+    # "real" -- varies within latency_min_s..latency_max_s around latency_s.
     latency_profile: str = "const"
     latency_min_s: float = settings.DYN_LATENCY_MIN_S
     latency_max_s: float = settings.DYN_LATENCY_MAX_S
@@ -48,31 +48,31 @@ class SimParams:
 
 
 class SimCamera:
-    """Джерело кадрів із віртуальної сцени.
+    """Frame source from the virtual scene.
 
-    read() тримає частоту params.fps і повертає (кадр BGR, t_cap), де
-    t_cap = clock.now() у момент повернення. Кадр показує сцену в момент
-    t_display = t_cap − latency_s: і ціль, і орієнтацію камери (кут серво
-    з driver на той самий момент). Так імітується затримка камери --
-    кадр "знято" раніше, ніж отримано. З params.latency_profile != "const" затримка
-    кожного кадру своя (LatencyProfile, час -- від першого кадру).
+    read() keeps the params.fps rate and returns (BGR frame, t_cap), where
+    t_cap = clock.now() at the moment of return. The frame shows the scene at the moment
+    t_display = t_cap − latency_s: both the target and the camera orientation (servo angle
+    from the driver at the same moment). This imitates the camera latency --
+    the frame was "taken" earlier than received. With params.latency_profile != "const" the latency
+    of each frame is its own (LatencyProfile, time -- from the first frame).
 
-    last_truth (dict | None) -- правда про останній кадр:
-        t_display   момент, який показує кадр (clock.now()-шкала), с;
-        t_cap       час, повернутий read();
-        scen_frame  номер кадру сценарію (з 0);
-        x_screen_px, y_screen_px  точна проєкція центру цілі, px (None -- поза кадром);
-        phi_ref_p, phi_ref_t      кути серво (0–180°), при яких ціль точно в центрі;
-        visible     1/0 -- чи намальовано ціль (0 у фазах зникнення C5);
-        segment     мітка фази сценарію (див. trajectory.py);
-        x_world, y_world, z_world  положення центру цілі, м;
-        cam_pan, cam_tilt          кути серво, з якими відрендерено кадр;
-        speed_m_s   справжня лінійна швидкість цілі, м/с (різниця положень за SPEED_DT_S);
-        latency_s   справжня затримка цього кадру, с (t_cap − t_display).
+    last_truth (dict | None) -- the truth about the last frame:
+        t_display   the moment the frame shows (clock.now() scale), s;
+        t_cap       time returned by read();
+        scen_frame  scenario frame number (from 0);
+        x_screen_px, y_screen_px  exact projection of the target center, px (None -- outside the frame);
+        phi_ref_p, phi_ref_t      servo angles (0–180°) at which the target is exactly in the center;
+        visible     1/0 -- whether the target is drawn (0 in the C5 disappearance phases);
+        segment     scenario phase label (see trajectory.py);
+        x_world, y_world, z_world  position of the target center, m;
+        cam_pan, cam_tilt          servo angles with which the frame was rendered;
+        speed_m_s   true linear speed of the target, m/s (position difference over SPEED_DT_S);
+        latency_s   true latency of this frame, s (t_cap − t_display).
     """
 
-    TRAIL_S = 6.0  # скільки секунд траєкторії тримати для оглядової сцени
-    SPEED_DT_S = 0.05  # крок різниці для справжньої швидкості цілі
+    TRAIL_S = 6.0  # how many seconds of the trajectory to keep for the overview scene
+    SPEED_DT_S = 0.05  # difference step for the true target speed
 
     def __init__(self, driver, scenario=settings.DEFAULT_SCENARIO, params=None, home=settings.SIM_HOME):
         self.params = params or SimParams()
@@ -96,26 +96,26 @@ class SimCamera:
         self._t0 = None
         self.frame_index = 0
         self.last_truth = None
-        self.last_render_s = 0.0  # тривалість останнього рендеру, с
+        self.last_render_s = 0.0  # duration of the last render, s
         self._lock = threading.Lock()
         self._trail = deque()
         self._state = None
 
-    # ---- інтерфейс камери ----
+    # ---- camera interface ----
     def read(self):
         now = clock.now()
         if self._next_due is not None and now < self._next_due:
             time.sleep(self._next_due - now)
         t_cap = clock.now()
         if self._next_due is None or t_cap - self._next_due > self._interval:
-            self._next_due = t_cap  # відстали більше ніж на кадр -- не наздоганяємо
+            self._next_due = t_cap  # fell behind by more than a frame -- do not catch up
         self._next_due += self._interval
         if self._t_cap0 is None:
             self._t_cap0 = t_cap
         latency = self.latency.at(t_cap - self._t_cap0, self.frame_index)
         t_display = t_cap - latency
         if self._t0 is None:
-            self._t0 = t_display  # сценарій починається з першого кадру
+            self._t0 = t_display  # the scenario starts from the first frame
         t_scen = max(0.0, t_display - self._t0)
         sample = self.trajectory.sample(t_scen, self.frame_index)
         pan, tilt = self._servo_angles(t_display)
@@ -156,15 +156,15 @@ class SimCamera:
         pass
 
     def _on_screen(self, pos):
-        """Проєкція точки на кадр трекера, px; None -- поза кадром або позаду камери."""
+        """Projection of a point onto the tracker frame, px; None -- outside the frame or behind the camera."""
         xy = self.camera.project(pos)
         if xy is not None and not (0 <= xy[0] < self.params.width and 0 <= xy[1] < self.params.height):
             return None
         return xy
 
-    # ---- для оглядової сцени ----
+    # ---- for the overview scene ----
     def scene_state(self):
-        """Знімок стану для GUI: час сценарію, ціль, орієнтація камери, слід траєкторії."""
+        """State snapshot for the GUI: scenario time, target, camera orientation, trajectory trail."""
         with self._lock:
             if self._state is None:
                 return None
@@ -178,7 +178,7 @@ class SimCamera:
         angles = getter(t)
         if angles is not None:
             return angles
-        # Без вимірювань: остання команда драйвера (VirtualServoDriver.last_command,
-        # SerialServoDriver._last_sent), інакше -- домашня позиція.
+        # Without measurements: the last driver command (VirtualServoDriver.last_command,
+        # SerialServoDriver._last_sent), otherwise -- the home position.
         cmd = getattr(drv, "last_command", None) or getattr(drv, "_last_sent", None)
         return tuple(cmd) if cmd is not None else self._home

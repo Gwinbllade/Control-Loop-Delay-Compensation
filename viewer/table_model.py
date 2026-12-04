@@ -1,7 +1,7 @@
-"""Віртуальна табличка pandas для QTableView: сортування і фільтр без копіювання даних у Qt.
+"""Virtual pandas table for QTableView: sorting and filtering without copying the data into Qt.
 
-Модель зберігає колонки як масиви numpy і порядок рядків (індекси після фільтра і
-сортування). data() бере значення з масиву на запит, тож 100k+ рядків показуються одразу.
+The model stores columns as numpy arrays and the row order (indices after filtering and
+sorting). data() takes a value from the array on request, so 100k+ rows are shown immediately.
 """
 
 import math
@@ -19,7 +19,7 @@ ALL_COLUMNS = -1
 
 
 def format_value(v, digits=12):
-    """Значення для показу: NaN -> порожньо, дійсні -- до digits значущих цифр."""
+    """Value for display: NaN -> empty, floats -- up to digits significant digits."""
     if v is None:
         return ""
     if isinstance(v, (float, np.floating)):
@@ -34,7 +34,7 @@ def format_value(v, digits=12):
 
 
 class DataFrameModel(QAbstractTableModel):
-    """QAbstractTableModel над DataFrame: сортування за колонкою, фільтр виразом."""
+    """QAbstractTableModel over a DataFrame: sorting by column, filtering by expression."""
 
     def __init__(self, df=None, parent=None):
         super().__init__(parent)
@@ -42,14 +42,14 @@ class DataFrameModel(QAbstractTableModel):
         self._arrays = []
         self._numeric = []
         self._index = np.arange(0)
-        self._sort = None  # (колонка, порядок)
+        self._sort = None  # (column, order)
         self._filter = (ALL_COLUMNS, "")
         self._str_cache = {}
-        self.digits = 12  # значущих цифр дійсних (час perf_counter потребує 12)
+        self.digits = 12  # significant digits of floats (perf_counter time needs 12)
         if df is not None:
             self.set_frame(df)
 
-    # ------------------------------------------------------------ дані
+    # ------------------------------------------------------------ data
     def set_frame(self, df):
         self.beginResetModel()
         self._df = (df if df is not None else pd.DataFrame()).reset_index(drop=True)
@@ -68,7 +68,7 @@ class DataFrameModel(QAbstractTableModel):
         return self._df
 
     def visible_frame(self):
-        """Рядки після фільтра і сортування (для експорту видимого)."""
+        """Rows after filtering and sorting (for exporting what is visible)."""
         return self._df.iloc[self._index]
 
     def total_rows(self):
@@ -108,13 +108,13 @@ class DataFrameModel(QAbstractTableModel):
         self._apply()
         self.layoutChanged.emit()
 
-    # ------------------------------------------------------------ фільтр
+    # ------------------------------------------------------------ filter
     def set_filter(self, column, text):
-        """Фільтр: column = ALL_COLUMNS або номер колонки; text -- вираз.
+        """Filter: column = ALL_COLUMNS or a column number; text -- an expression.
 
-        Вирази: «>5», «>=5», «<5», «<=5», «=5», «!=5», «a..b» (діапазон, включно) --
-        для числових колонок; інакше -- пошук підрядка без урахування регістру.
-        Повертає повідомлення про помилку виразу або None.
+        Expressions: ">5", ">=5", "<5", "<=5", "=5", "!=5", "a..b" (range, inclusive) --
+        for numeric columns; otherwise -- case-insensitive substring search.
+        Returns an expression error message or None.
         """
         self.beginResetModel()
         self._filter = (column, text or "")
@@ -144,7 +144,7 @@ class DataFrameModel(QAbstractTableModel):
                     return (x >= lo) & (x <= hi), None
                 op, val = c.group(1), float(c.group(2))
             except ValueError:
-                return np.ones(n, bool), f"Не число у виразі: {text}"
+                return np.ones(n, bool), f"Not a number in the expression: {text}"
             with np.errstate(invalid="ignore"):
                 res = {"<": x < val, ">": x > val, "<=": x <= val, ">=": x >= val,
                        "=": np.isclose(x, val), "!=": ~np.isclose(x, val)}[op]
@@ -168,7 +168,7 @@ class DataFrameModel(QAbstractTableModel):
             if self._numeric[col]:
                 key = pd.to_numeric(series, errors="coerce").to_numpy(float)
                 desc = order == Qt.SortOrder.DescendingOrder
-                # NaN завжди внизу; mergesort -- стабільне сортування.
+                # NaN always at the bottom; mergesort -- stable sorting.
                 k = np.where(np.isnan(key), np.inf, -key if desc else key)
                 idx = idx[np.argsort(k, kind="mergesort")]
             else:
@@ -182,7 +182,7 @@ class DataFrameModel(QAbstractTableModel):
 
 
 class DataTable(QWidget):
-    """Таблиця з рядком фільтра: колонка, вираз, лічильник рядків."""
+    """Table with a filter row: column, expression, row counter."""
 
     filtered = Signal()
 
@@ -208,12 +208,12 @@ class DataTable(QWidget):
 
         self.cb_column = QComboBox()
         self.cb_column.setMinimumWidth(150)
-        self.cb_column.setToolTip("Колонка, до якої застосовується фільтр")
+        self.cb_column.setToolTip("Column the filter is applied to")
         self.ed_filter = QLineEdit()
-        self.ed_filter.setPlaceholderText("Фільтр: текст, >5, <=0.1, =1, !=0, 10..20")
-        self.ed_filter.setToolTip("Числові колонки: >, >=, <, <=, =, != і діапазон a..b.\n"
-                                  "Інакше -- пошук підрядка (без урахування регістру).\n"
-                                  "Клік по заголовку колонки -- сортування.")
+        self.ed_filter.setPlaceholderText("Filter: text, >5, <=0.1, =1, !=0, 10..20")
+        self.ed_filter.setToolTip("Numeric columns: >, >=, <, <=, =, != and the range a..b.\n"
+                                  "Otherwise -- substring search (case-insensitive).\n"
+                                  "Click a column header -- sorting.")
         self.ed_filter.setClearButtonEnabled(True)
         self.lb_count = QLabel()
         self.lb_count.setObjectName("caption")
@@ -223,7 +223,7 @@ class DataTable(QWidget):
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
-        bar.addWidget(QLabel("Фільтр:"))
+        bar.addWidget(QLabel("Filter:"))
         bar.addWidget(self.cb_column)
         bar.addWidget(self.ed_filter, 1)
         bar.addWidget(self.lb_count)
@@ -242,7 +242,7 @@ class DataTable(QWidget):
         self.view.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.cb_column.blockSignals(True)
         self.cb_column.clear()
-        self.cb_column.addItem("усі колонки", ALL_COLUMNS)
+        self.cb_column.addItem("all columns", ALL_COLUMNS)
         for i, c in enumerate(self.model.frame.columns):
             self.cb_column.addItem(str(c), i)
         self.cb_column.blockSignals(False)
@@ -263,5 +263,5 @@ class DataTable(QWidget):
 
     def _update_count(self, msg=None):
         shown, total = self.model.rowCount(), self.model.total_rows()
-        text = f"{shown:,} з {total:,} рядків".replace(",", " ") if shown != total else f"{total:,} рядків".replace(",", " ")
+        text = f"{shown:,} of {total:,} rows".replace(",", " ") if shown != total else f"{total:,} rows".replace(",", " ")
         self.lb_count.setText(text + (f" · {msg}" if msg else ""))

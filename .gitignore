@@ -7,3 +7,4 @@ models/
 /*.onnx
 videos360/
 runs_archive/
+docs/

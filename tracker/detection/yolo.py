@@ -1,16 +1,16 @@
-"""Детектори YOLO (Ultralytics YOLOv5u / v8 / 11 / 26) на готових вагах COCO, без донавчання.
+"""YOLO detectors (Ultralytics YOLOv5u / v8 / 11 / 26) on ready COCO weights, without fine-tuning.
 
-Два бекенди:
-    ultralytics -- пакет ultralytics + torch (GPU через CUDA, якщо torch з CUDA);
-                   модель .pt (ultralytics сам завантажує відомі ваги в models/);
-    onnx        -- cv2.dnn.readNetFromONNX, без torch; модель .onnx, отримана
-                   експортом (python tools/get_models.py); на pip-збірці OpenCV -- лише CPU.
-backend="auto": .onnx -> onnx; .pt і ultralytics встановлено -> ultralytics;
-.pt без ultralytics -> models/<та сама назва>.onnx, якщо є.
+Two backends:
+    ultralytics -- the ultralytics package + torch (GPU via CUDA if torch has CUDA);
+                   a .pt model (ultralytics itself downloads known weights into models/);
+    onnx        -- cv2.dnn.readNetFromONNX, no torch; an .onnx model obtained
+                   by export (python tools/get_models.py); on the pip build of OpenCV -- CPU only.
+backend="auto": .onnx -> onnx; .pt and ultralytics installed -> ultralytics;
+.pt without ultralytics -> models/<same name>.onnx, if present.
 
-Ліцензія ваг і коду Ultralytics -- AGPL-3.0 (див. docs/DETECTION.md).
-Важкі імпорти -- лише в конструкторі: без ultralytics/torch модуль імпортується
-і детектори лишаються в реєстрі (працює ONNX-бекенд).
+License of the Ultralytics weights and code -- AGPL-3.0 (see docs/DETECTION.md).
+Heavy imports -- only in the constructor: without ultralytics/torch the module is imported
+and the detectors stay in the registry (the ONNX backend works).
 """
 
 from pathlib import Path
@@ -26,14 +26,14 @@ DEFAULT_MODEL = "yolo11n.pt"
 
 
 class _UltralyticsBackend:
-    """Обгортка ultralytics.YOLO: кадр BGR -> (xyxy, score, cls) у пікселях кадру."""
+    """Wrapper of ultralytics.YOLO: BGR frame -> (xyxy, score, cls) in frame pixels."""
 
     def __init__(self, path, device, imgsz, half):
-        from ultralytics import YOLO  # noqa: PLC0415 -- лінивий імпорт (torch ≈ 2 с)
+        from ultralytics import YOLO  # noqa: PLC0415 -- lazy import (torch ≈ 2 s)
 
         path = Path(path)
-        # Відомі ваги (yolo11n.pt, yolov8n.pt, yolo26n.pt ...) ultralytics завантажує
-        # сам -- за вказаним шляхом, тобто в models/, а не в поточну теку.
+        # Known weights (yolo11n.pt, yolov8n.pt, yolo26n.pt ...) are downloaded by ultralytics
+        # itself -- to the given path, i.e. into models/, not into the current folder.
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
         self.model = YOLO(str(path), task="detect")
@@ -42,11 +42,11 @@ class _UltralyticsBackend:
         self.imgsz = int(imgsz)
         self._extra = {}
         if self.half:
-            # У нових ultralytics half замінено на quantize=16 (half лише попереджає).
+            # In new ultralytics half is replaced by quantize=16 (half only warns).
             from ultralytics.cfg import DEFAULT_CFG_DICT  # noqa: PLC0415
 
             self._extra = {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
-        self.speed = {}  # останні ultralytics r.speed: preprocess / inference / postprocess, мс
+        self.speed = {}  # last ultralytics r.speed: preprocess / inference / postprocess, ms
         names = self.model.names
         self.names = tuple(names[i] for i in sorted(names)) if isinstance(names, dict) else tuple(names)
         self.name = "ultralytics"
@@ -64,7 +64,7 @@ class _UltralyticsBackend:
 
 
 class _OnnxYoloBackend:
-    """YOLO в ONNX через cv2.dnn: letterbox -> мережа -> decode_yolo -> NMS -> кадр."""
+    """YOLO in ONNX via cv2.dnn: letterbox -> network -> decode_yolo -> NMS -> frame."""
 
     def __init__(self, path, device, imgsz):
         self.net, self.name = onnx_net(path, device)
@@ -94,37 +94,37 @@ def _pick_backend(model, backend):
             alt = resolve_model(Path(path.name).with_suffix(".onnx").name)
             if not alt.is_file():
                 raise RuntimeError(
-                    f"для {path.name} потрібен пакет ultralytics (pip install ultralytics) або "
-                    f"ONNX-модель {alt} (python tools/get_models.py {path.stem} --onnx на машині з "
+                    f"{path.name} requires the ultralytics package (pip install ultralytics) or "
+                    f"the ONNX model {alt} (python tools/get_models.py {path.stem} --onnx on a machine with "
                     "ultralytics).")
             path, backend = alt, "onnx"
     if backend == "onnx" and ext == ".pt":
         path = resolve_model(Path(path.name).with_suffix(".onnx").name)
     if backend not in ("ultralytics", "onnx"):
-        raise ValueError(f"backend має бути auto | ultralytics | onnx, а не '{backend}'")
+        raise ValueError(f"backend must be auto | ultralytics | onnx, not '{backend}'")
     return path, backend
 
 
 @DETECTORS.register(
-    "yolo_coco", title="YOLO: класи COCO",
-    tip="Будь-які з 80 класів COCO (параметр classes: номери або назви, напр. classes=person,car; "
-        "без нього -- усі). Модель за замовчуванням yolo11n.pt, бекенд ultralytics (GPU) або ONNX "
-        "(cv2.dnn). Ваги Ultralytics -- AGPL-3.0. Лише для реальної камери.",
+    "yolo_coco", title="YOLO: COCO classes",
+    tip="Any of the 80 COCO classes (parameter classes: numbers or names, e.g. classes=person,car; "
+        "without it -- all). Default model yolo11n.pt, backend ultralytics (GPU) or ONNX "
+        "(cv2.dnn). Ultralytics weights -- AGPL-3.0. Real camera only.",
     sim_ok=False)
 class YoloDetector(NNDetector):
-    """Детектор YOLO на готових вагах COCO (без донавчання).
+    """YOLO detector on ready COCO weights (without fine-tuning).
 
-    Параметри (усі можна передати --detector-param ключ=значення):
-        model   -- шлях або ім'я ваг: yolo11n.pt (за замовч.), yolo26n.pt, yolov8n.pt,
-                   models/yolo11n.onnx ...; ім'я без теки шукається в models/;
+    Parameters (all can be passed via --detector-param key=value):
+        model   -- path or name of the weights: yolo11n.pt (default), yolo26n.pt, yolov8n.pt,
+                   models/yolo11n.onnx ...; a name without a folder is looked up in models/;
         backend -- "auto" | "ultralytics" | "onnx";
-        conf    -- поріг впевненості (0.4); iou -- поріг NMS (0.5);
-        imgsz   -- розмір входу мережі (640; для ONNX -- той, з яким експортовано);
-        classes -- номери/назви класів (None -- усі);
-        device  -- "auto" (cuda:0, якщо torch бачить GPU) | "cpu" | "cuda:0";
-        half    -- FP16 на GPU (False); max_det -- найбільше рамок (100);
-        aim, upper_frac -- точка наведення (NNDetector); warmup -- прогрів у конструкторі;
-        conf_low -- поріг слабких рамок (DET_CONF_LOW); normalize -- auto | clahe | off (DET_NORMALIZE).
+        conf    -- confidence threshold (0.4); iou -- NMS threshold (0.5);
+        imgsz   -- network input size (640; for ONNX -- the one it was exported with);
+        classes -- class numbers/names (None -- all);
+        device  -- "auto" (cuda:0 if torch sees a GPU) | "cpu" | "cuda:0";
+        half    -- FP16 on GPU (False); max_det -- maximum number of boxes (100);
+        aim, upper_frac -- aim point (NNDetector); warmup -- warm-up in the constructor;
+        conf_low -- threshold of weak boxes (DET_CONF_LOW); normalize -- auto | clahe | off (DET_NORMALIZE).
     """
 
     def __init__(self, model=DEFAULT_MODEL, backend="auto", conf=0.4, iou=0.5, imgsz=640,
@@ -147,18 +147,18 @@ class YoloDetector(NNDetector):
         return self._net(frame, self.infer_conf, self.iou, self.classes, self.max_det)
 
     def describe(self):
-        return f"{type(self).__name__}: {Path(self.model_path).name}, бекенд {self.backend}, пристрій {self.device}"
+        return f"{type(self).__name__}: {Path(self.model_path).name}, backend {self.backend}, device {self.device}"
 
 
 @DETECTORS.register(
-    "yolo_person", title="YOLO: люди",
-    tip="Люди (клас person COCO) на готовій моделі YOLO без донавчання: yolo11n.pt через "
-        "ultralytics (GPU, якщо є CUDA) або ONNX через cv2.dnn. Параметри: model, conf, iou, imgsz, "
-        "device, aim=upper -- наводити на голову/плечі. Лише для реальної камери: у симуляції "
-        "людей немає. Ваги Ultralytics -- AGPL-3.0.",
+    "yolo_person", title="YOLO: people",
+    tip="People (COCO class person) with a ready YOLO model without fine-tuning: yolo11n.pt via "
+        "ultralytics (GPU if CUDA is available) or ONNX via cv2.dnn. Parameters: model, conf, iou, imgsz, "
+        "device, aim=upper -- aim at the head/shoulders. Real camera only: there are no people "
+        "in the simulation. Ultralytics weights -- AGPL-3.0.",
     sim_ok=False)
 class YoloPersonDetector(YoloDetector):
-    """YOLO, що повертає лише людей (клас 0 COCO), label="person"."""
+    """YOLO that returns only people (COCO class 0), label="person"."""
 
     def __init__(self, model=DEFAULT_MODEL, classes=(0,), **params):
         super().__init__(model=model, classes=classes, **params)

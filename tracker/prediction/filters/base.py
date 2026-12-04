@@ -1,49 +1,49 @@
-"""Інтерфейс фільтра стану двовимірної величини і його реєстр.
+"""Interface of a state filter of a two-dimensional quantity and its registry.
 
-Фільтр нічого не знає про кадри, камеру чи серво: він оцінює положення і
-швидкість величини z = (z1, z2) за зашумленими вимірюваннями в моменти t
-(с, clock.now()) і прогнозує її на довільний момент. Одиниці z задає
-режим-обгортка (tracker/prediction/modes.py): у pred_ang -- абсолютні кути
-серво, °; у pred_img -- координати точки в кадрі, перераховані в кутові
-одиниці лінійним множником DEG_PER_PX. Тому параметри фільтрів (q, r, ...)
-в обох режимах задаються в градусах.
+The filter knows nothing about frames, the camera or the servos: it estimates the position and
+velocity of the quantity z = (z1, z2) from noisy measurements at moments t
+(s, clock.now()) and predicts it for an arbitrary moment. The units of z are set by
+the wrapper mode (tracker/prediction/modes.py): in pred_ang -- absolute servo
+angles, °; in pred_img -- coordinates of a point in the frame converted to angular
+units by the linear factor DEG_PER_PX. So the filter parameters (q, r, ...)
+are given in degrees in both modes.
 
-Новий фільтр -- новий файл у цьому пакеті з декоратором
-@FILTERS.register("назва", title=..., tip=...). Режими прогнозу
-(pred_img, pred_ang) автоматично отримують з ним нові предиктори
-pred_img_<назва>, pred_ang_<назва> у tracker.prediction.PREDICTORS.
+A new filter -- a new file in this package with the decorator
+@FILTERS.register("name", title=..., tip=...). The prediction modes
+(pred_img, pred_ang) automatically get new predictors with it,
+pred_img_<name>, pred_ang_<name> in tracker.prediction.PREDICTORS.
 """
 
 from abc import ABC, abstractmethod
 
 from ...registry import Registry
 
-FILTERS = Registry("фільтр")
+FILTERS = Registry("filter")
 
 
 class StateFilter(ABC):
-    """Оцінка стану двовимірної величини z = (z1, z2): положення і швидкість.
+    """State estimate of a two-dimensional quantity z = (z1, z2): position and velocity.
 
-    Цикл використання:
-        update(z, t)        -- нове вимірювання в момент t;
-        coast(t)            -- крок без вимірювання (ціль не знайдено):
-                               стан переноситься на момент t за моделлю руху;
-        predict(t_future)   -- прогноз положення на момент t_future
-                               (стан не змінюється);
-        velocity            -- оцінка швидкості (v1, v2), одиниці z за секунду;
-        position            -- оцінка положення на момент останнього кроку;
-        reset()             -- забути все; наступне update() ініціалізує фільтр.
+    Usage cycle:
+        update(z, t)        -- a new measurement at moment t;
+        coast(t)            -- a step without a measurement (target not found):
+                               the state is propagated to moment t by the motion model;
+        predict(t_future)   -- position prediction for moment t_future
+                               (the state does not change);
+        velocity            -- velocity estimate (v1, v2), units of z per second;
+        position            -- position estimate at the moment of the last step;
+        reset()             -- forget everything; the next update() initializes the filter.
 
-    r_scale в update() -- множники дисперсії шуму вимірювання по осях
-    (напр. у pred_ang шум кута pan зростає як pan_scale² біля зеніту).
-    Фільтр, що не моделює шум явно, може його ігнорувати.
-    z[i] = None -- по осі i вимірювання немає (напр. людина більша за кадр по цій осі,
-    tracker/prediction/measure.py): вісь лише переноситься за моделлю руху, як у coast().
-    Першим update() після reset() передають повне вимірювання.
+    r_scale in update() -- multipliers of the measurement noise variance per axis
+    (e.g. in pred_ang the pan angle noise grows as pan_scale² near the zenith).
+    A filter that does not model the noise explicitly may ignore it.
+    z[i] = None -- no measurement along axis i (e.g. a person larger than the frame along this axis,
+    tracker/prediction/measure.py): the axis is only propagated by the motion model, as in coast().
+    The first update() after reset() is given a full measurement.
     """
 
     def __init__(self):
-        self.t = None  # момент, до якого віднесено поточну оцінку
+        self.t = None  # the moment the current estimate refers to
 
     @property
     def initialized(self):
@@ -68,7 +68,7 @@ class StateFilter(ABC):
         ...
 
     def predict(self, t_future):
-        """Прогноз за моделлю сталої швидкості: z(t) + v·(t_future − t)."""
+        """Prediction by the constant velocity model: z(t) + v·(t_future − t)."""
         (z1, z2), (v1, v2) = self.position, self.velocity
         dt = t_future - self.t
         return z1 + v1 * dt, z2 + v2 * dt

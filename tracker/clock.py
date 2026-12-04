@@ -1,8 +1,8 @@
-"""Єдиний годинник системи.
+"""The single clock of the system.
 
-Усі мітки часу на ПК (кадр, вимірювання кута, команда, лог) беруться
-з clock.now(): монотонний perf_counter, секунди (float). Час Arduino
-(micros()) переводиться в цю шкалу через синхронізацію (ClockSync).
+All timestamps on the PC (frame, angle measurement, command, log) are taken
+from clock.now(): monotonic perf_counter, seconds (float). Arduino time
+(micros()) is converted to this scale via synchronization (ClockSync).
 """
 
 import time

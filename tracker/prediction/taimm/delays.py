@@ -1,29 +1,29 @@
-"""Онлайн-оцінювання складових затримки контуру за даними, які вже є в конвеєрі.
+"""Online estimation of the loop latency components from the data already available in the pipeline.
 
-* ThetaBuffer -- рівномірно передискретизована (5 мс) і згладжена історія
-  виміряних кутів серво θ(t) з FrameContext.theta_at (driver.angles_at).
-* CameraDelayEstimator -- затримка камери τ_cam (на скільки кадр знято
-  раніше за t_cap) за принципом «самоузгодження стабілізованого кута».
-* ActuatorLagEstimator -- ефективне запізнення приводу L (команда регулятора ->
-  виміряний кут вала): передача, очікування SEND_INTERVAL_S, крок Arduino,
-  інерція серво.
+* ThetaBuffer -- a uniformly resampled (5 ms) and smoothed history
+  of the measured servo angles θ(t) from FrameContext.theta_at (driver.angles_at).
+* CameraDelayEstimator -- the camera delay τ_cam (how much earlier the frame was taken
+  than t_cap) by the principle of "self-consistency of the stabilized angle".
+* ActuatorLagEstimator -- the effective actuator lag L (controller command ->
+  measured shaft angle): transmission, waiting for SEND_INTERVAL_S, Arduino step,
+  servo inertia.
 
-Принцип оцінки τ_cam. Ціль на кадрі видно під кутом α відносно оптичної
-осі, яку камера мала в момент зйомки t_cap − τ_cam. Абсолютний кут цілі,
-обчислений з пробною затримкою d,
+Principle of the τ_cam estimate. The target in the frame is seen at an angle α relative to the optical
+axis the camera had at the moment of capture t_cap − τ_cam. The absolute target angle
+computed with a trial delay d,
 
     φ_d(t) = θ(t_cap − d) + α = φ(t_cap − τ_cam) + [θ(t_cap − d) − θ(t_cap − τ_cam)],
 
-містить залишок власного руху камери, що зникає лише при d = τ_cam. Рух
-серво (крок 1° Arduino, округлення команд, ривки регулятора) має значно
-ширший спектр, ніж рух цілі, тому найгладша послідовність φ_d (мінімум
-середнього квадрата другої похідної) відповідає d ≈ τ_cam. Це аналог
-онлайн-часової калібровки камера–IMU (Li, Mourikis, 2014), але без моделі
-сцени: критерій рахується по сітці d і накопичується з забуванням.
+contains a residual of the camera's own motion that vanishes only at d = τ_cam. The servo
+motion (Arduino 1° step, command rounding, controller jerks) has a much
+wider spectrum than the target motion, so the smoothest sequence φ_d (minimum
+of the mean square of the second derivative) corresponds to d ≈ τ_cam. This is an analogue of
+online camera–IMU time calibration (Li, Mourikis, 2014), but without a scene
+model: the criterion is computed over a grid of d and accumulated with forgetting.
 
-Принцип оцінки L. Для рухомого серво мінімізується дисперсія залишку
-θ(t) − u(t − L), де u -- кусково-стала команда регулятора (ZOH); віднімання
-середнього прибирає статичну різницю калібрування.
+Principle of the L estimate. For a moving servo the variance of the residual
+θ(t) − u(t − L) is minimized, where u is the piecewise-constant controller command (ZOH); subtracting
+the mean removes the static calibration difference.
 """
 
 import math
@@ -34,7 +34,7 @@ from ... import config
 
 
 def _pan_scale_vec(tilt):
-    """Векторний варіант geometry.pan_scale (масив tilt, °)."""
+    """Vectorized variant of geometry.pan_scale (array of tilt, °)."""
     c = np.cos(np.radians(np.asarray(tilt, float) - config.TILT_LEVEL_DEG))
     small = np.abs(c) < config.PAN_TILT_COS_MIN
     c = np.where(small, np.copysign(config.PAN_TILT_COS_MIN, c), c)
@@ -42,7 +42,7 @@ def _pan_scale_vec(tilt):
 
 
 def _parabolic_argmin(grid, j):
-    """Мінімум J на сітці з параболічним уточненням між сусідніми вузлами."""
+    """Minimum of J on the grid with parabolic refinement between neighboring nodes."""
     i = int(np.argmin(j))
     if 0 < i < len(grid) - 1:
         a, b, c = j[i - 1], j[i], j[i + 1]
@@ -54,11 +54,11 @@ def _parabolic_argmin(grid, j):
 
 
 class ThetaBuffer:
-    """Історія θ(t) на рівномірній сітці step с, згладжена ковзним середнім (smooth_n вузлів).
+    """History θ(t) on a uniform grid of step s, smoothed by a moving average (smooth_n nodes).
 
-    Нові вузли додаються лише до now − settle_s: angles_at після останнього
-    вимірювання повертає крайнє значення, а його не можна приймати за рух.
-    Згладження перераховується лише для хвоста (нові вузли + півширина вікна).
+    New nodes are added only up to now − settle_s: after the last measurement angles_at
+    returns the edge value, and it must not be taken for motion.
+    The smoothing is recomputed only for the tail (new nodes + half the window width).
     """
 
     def __init__(self, step=0.005, settle_s=0.02, keep_s=3.0, smooth_n=5):
@@ -69,14 +69,14 @@ class ThetaBuffer:
         self.reset()
 
     def reset(self):
-        self.t, self.p, self.q = [], [], []  # сирі вузли
-        self.sp, self.sq = [], []  # згладжені
+        self.t, self.p, self.q = [], [], []  # raw nodes
+        self.sp, self.sq = [], []  # smoothed
         self._arr = None
 
     def update(self, theta_at, now):
-        """Дочитує вузли з драйвера. theta_at(t) -> (pan, tilt) | None."""
+        """Reads the nodes from the driver. theta_at(t) -> (pan, tilt) | None."""
         t_next = self.t[-1] + self.step if self.t else now - 1.0
-        if self.t and t_next < now - 1.0:  # довга перерва -- починаємо заново
+        if self.t and t_next < now - 1.0:  # a long break -- start over
             self.reset()
             t_next = now - 1.0
         n_old = len(self.t)
@@ -99,7 +99,7 @@ class ThetaBuffer:
         return True
 
     def _resmooth(self, i0):
-        """Згладжені значення для вузлів i0.. (на краях -- вікно, обрізане до наявних вузлів)."""
+        """Smoothed values for nodes i0.. (at the edges -- the window clipped to the available nodes)."""
         half = self.smooth_n // 2
         n = len(self.t)
         del self.sp[i0:]
@@ -128,8 +128,8 @@ class ThetaBuffer:
         return self._arr
 
     def at(self, times):
-        """Згладжені (pan, tilt) у моменти times (масив). Після останнього вузла --
-        лінійна екстраполяція не далі ніж на 50 мс."""
+        """Smoothed (pan, tilt) at moments times (array). After the last node --
+        linear extrapolation no farther than 50 ms."""
         t, p, q = self._arrays()
         times = np.asarray(times, float)
         out_p = np.interp(times, t, p)
@@ -145,7 +145,7 @@ class ThetaBuffer:
 
 
 class CameraDelayEstimator:
-    """Оцінка τ_cam мінімізацією «шорсткості» абсолютного кута φ_d по сітці d."""
+    """Estimate of τ_cam by minimizing the "roughness" of the absolute angle φ_d over a grid of d."""
 
     def __init__(self, prior, d_min=0.0, d_max=0.25, d_step=0.005, memory_s=8.0, min_frames=60,
                  min_contrast=0.08, gain=0.05, accel_scale=500.0, spread_gain=0.05):
@@ -156,23 +156,23 @@ class CameraDelayEstimator:
         self.min_frames = min_frames
         self.min_contrast = min_contrast
         self.gain = gain
-        self.accel_scale = accel_scale  # °/с²: кадри з більшим «власним» прискоренням цілі мають меншу вагу
+        self.accel_scale = accel_scale  # °/s²: frames with a larger "own" target acceleration get a smaller weight
         self.J = np.zeros_like(self.grid)
         self.n_eff = 0.0
         self.contrast = 0.0
-        # Збіжність оцінки 0..1: росте, поки argmin J узгоджується з поточною оцінкою
-        # (±15 мс), спадає, коли розходиться (> 30 мс). Предиктор за нею знижує σ_τ.
+        # Convergence of the estimate 0..1: grows while argmin J agrees with the current estimate
+        # (±15 ms), decreases when it diverges (> 30 ms). The predictor lowers σ_τ based on it.
         self.confidence = 0.0
-        # Розкид: СКВ відставання оцінки від argmin J (EWMA квадрата), с. Мала, поки затримка стала
-        # (шум argmin), росте, коли затримка дрейфує або стрибнула, -- предиктор розширює інтервал
-        # прив'язки вимірювання (TaimmPredictor._align_var).
+        # Spread: std of the lag of the estimate behind argmin J (EWMA of the square), s. Small while the latency is constant
+        # (argmin noise), grows when the latency drifts or jumps -- the predictor widens the interval
+        # of the measurement alignment (TaimmPredictor._align_var).
         self.spread_gain = spread_gain
         self._spread2 = 0.0
-        self._hist = []  # останні (t_cap, phi_p[d], phi_t[d])
+        self._hist = []  # last (t_cap, phi_p[d], phi_t[d])
         self._last_t = None
 
     def phi_grid(self, t_cap, u, v, frame_size, buf):
-        """φ_d для всіх d сітки: (φ_p[d], φ_t[d])."""
+        """φ_d for all d of the grid: (φ_p[d], φ_t[d])."""
         w, h = frame_size
         th_p, th_t = buf.at(t_cap - self.grid)
         alpha = config.PAN_DIR * (u - w / 2) * config.DEG_PER_PX_X * _pan_scale_vec(th_t)
@@ -180,7 +180,7 @@ class CameraDelayEstimator:
         return th_p + alpha, th_t + beta
 
     def add(self, t_cap, u, v, frame_size, buf, frame_period):
-        """Новий кадр з детекцією. None замість u -- пропуск (ланцюжок кадрів рветься)."""
+        """A new frame with a detection. None instead of u -- a gap (the chain of frames breaks)."""
         if u is None or not buf.ready or t_cap - self.grid[-1] - 0.02 < buf.t_first:
             self._hist = []
             return
@@ -193,12 +193,12 @@ class CameraDelayEstimator:
         (t1, p1, q1), (t2, p2, q2), (t3, p3, q3) = self._hist
         if t3 - t1 > 3.0 * frame_period or t3 <= t2 or t2 <= t1:
             return
-        # Друга розділена різниця -- оцінка кутового прискорення φ̈_d, °/с².
+        # Second divided difference -- estimate of the angular acceleration φ̈_d, °/s².
         acc_p = 2.0 * ((p3 - p2) / (t3 - t2) - (p2 - p1) / (t2 - t1)) / (t3 - t1)
         acc_t = 2.0 * ((q3 - q2) / (t3 - t2) - (q2 - q1) / (t2 - t1)) / (t3 - t1)
         rough = acc_p ** 2 + acc_t ** 2
-        # Вага кадру: якщо навіть найкраще d дає велике прискорення -- це маневр
-        # цілі або збій детекції, спільний для всіх d; такий кадр лише шумить.
+        # Frame weight: if even the best d gives a large acceleration -- this is a target maneuver
+        # or a detection failure common to all d; such a frame only adds noise.
         weight = 1.0 / (1.0 + rough.min() / self.accel_scale ** 2)
         lam = 1.0 if self._last_t is None else math.exp(-(t3 - self._last_t) / self.memory)
         self._last_t = t3
@@ -219,7 +219,7 @@ class CameraDelayEstimator:
 
     @property
     def spread(self):
-        """СКВ відставання τ̂ від мінімуму критерію, с (0, поки оцінка не почала оновлюватись)."""
+        """Std of the lag of τ̂ behind the minimum of the criterion, s (0 until the estimate starts updating)."""
         return math.sqrt(self._spread2)
 
     def reset_chain(self):
@@ -227,7 +227,7 @@ class CameraDelayEstimator:
 
 
 class ActuatorLagEstimator:
-    """Оцінка ефективного запізнення приводу L: min_L Var[θ(t) − u(t − L)] під час руху."""
+    """Estimate of the effective actuator lag L: min_L Var[θ(t) − u(t − L)] during motion."""
 
     def __init__(self, prior, l_min=0.0, l_max=0.3, l_step=0.01, memory_s=10.0, min_samples=200,
                  motion_deg=1.0, gain=0.05):
@@ -245,7 +245,7 @@ class ActuatorLagEstimator:
         self._t_eval = None
 
     def add_command(self, t, cmd):
-        """Команда регулятора cmd = (pan, tilt), розрахована в момент t."""
+        """Controller command cmd = (pan, tilt) computed at moment t."""
         if self._cmd_t and t <= self._cmd_t[-1]:
             return
         self._cmd_t.append(t)
@@ -255,7 +255,7 @@ class ActuatorLagEstimator:
             del self._cmd[:-200]
 
     def update(self, buf):
-        """Оцінює нові моменти з буфера θ (крок 10 мс), для яких уже відома команда."""
+        """Estimates new moments from the θ buffer (10 ms step) for which the command is already known."""
         if not buf.ready or len(self._cmd_t) < 10:
             return
         t_lo = self._cmd_t[0] + self.grid[-1] + 0.3
@@ -277,9 +277,9 @@ class ActuatorLagEstimator:
         idx_back = np.clip(np.searchsorted(ct, times - 0.3, side="right") - 1, 0, last)
         m = len(times)
         decay = math.exp(-0.01 / self.memory)
-        w_time = decay ** np.arange(m - 1, -1, -1)  # новіші відліки -- більша вага
+        w_time = decay ** np.arange(m - 1, -1, -1)  # newer samples -- larger weight
         for axis in range(2):
-            moving = np.abs(cmd[idx_now, axis] - cmd[idx_back, axis]) >= self.motion  # серво стоїть -- запізнення не видно
+            moving = np.abs(cmd[idx_now, axis] - cmd[idx_back, axis]) >= self.motion  # the servo stands still -- the lag is not visible
             w = w_time * moving
             r = th[:, axis][:, None] - cmd[idx, axis]  # (m, L)
             self.s1[axis] = self.s1[axis] * decay ** m + w @ r

@@ -4,18 +4,18 @@ from typing import List, Optional
 from ..models import Detection
 from ..registry import Registry
 
-# Реєстр детекторів: новий детектор -- новий файл у tracker/detection/ з
-# декоратором @DETECTORS.register("назва", title=..., tip=..., sim_ok=...).
-DETECTORS = Registry("детектор")
+# Detector registry: a new detector -- a new file in tracker/detection/ with
+# the decorator @DETECTORS.register("name", title=..., tip=..., sim_ok=...).
+DETECTORS = Registry("detector")
 
 
 class Detector(ABC):
-    """Інтерфейс детектора: кадр -> список УСІХ знайдених об'єктів.
+    """Detector interface: frame -> list of ALL found objects.
 
-    Один об'єкт обирає селектор цілі (tracker.selection), тому детектор
-    не відкидає «зайві» об'єкти. Важкі залежності (torch тощо) імпортуйте
-    в конструкторі, а не на рівні модуля: інакше без них не запуститься
-    нічого (реєстр лише попередить, але детектора не буде в списку).
+    One object is chosen by the target selector (tracker.selection), so the detector
+    does not discard "extra" objects. Import heavy dependencies (torch etc.)
+    in the constructor, not at module level: otherwise nothing will start
+    without them (the registry only warns, but the detector will not be in the list).
     """
 
     @abstractmethod
@@ -24,7 +24,7 @@ class Detector(ABC):
 
 
 def pick_primary(detections: List[Detection]) -> Optional[Detection]:
-    """Обирає одну ціль для стеження: найвпевненішу, при рівності -- найбільшу."""
+    """Chooses one target to track: the most confident, on a tie -- the largest."""
     if not detections:
         return None
     return max(detections, key=lambda d: (d.confidence, d.area))

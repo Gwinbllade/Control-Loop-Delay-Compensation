@@ -1,9 +1,9 @@
-"""Переглядач прогонів: дерево runs/, підсумок, графіки, таблиці, порівняння, серія, експорт в Excel.
+"""Run viewer: runs/ tree, summary, plots, tables, comparison, series, export to Excel.
 
-  python viewer.py               папка runs/ поруч із проєктом
-  python viewer.py runs/matrix   інша папка (серія або кілька серій)
+  python viewer.py               the runs/ folder next to the project
+  python viewer.py runs/matrix   another folder (a series or several series)
 
-Опис -- docs/VIEWER.md. Потрібні PySide6, pandas, matplotlib, openpyxl.
+Description -- docs/VIEWER.md. Requires PySide6, pandas, matplotlib, openpyxl.
 """
 
 import argparse
@@ -17,8 +17,8 @@ from viewer.window import MainWindow
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Перегляд прогонів і експорт в Excel")
-    parser.add_argument("runs_dir", nargs="?", default=None, help="Папка з прогонами (за замовчуванням runs/)")
+    parser = argparse.ArgumentParser(description="Run viewer and export to Excel")
+    parser.add_argument("runs_dir", nargs="?", default=None, help="Folder with runs (default runs/)")
     args = parser.parse_args(argv)
     runs_dir = args.runs_dir
     if runs_dir is None:

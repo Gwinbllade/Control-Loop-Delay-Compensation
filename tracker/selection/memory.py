@@ -1,32 +1,32 @@
-"""Селектор цілі з пам'яттю про об'єкт: камера супроводжує ПЕРШИЙ зафіксований об'єкт.
+"""Target selector with object memory: the camera follows the FIRST locked object.
 
-Метод, рівняння, вибір параметрів і результати -- docs/MEMORY.md. Коротко:
+Method, equations, parameter choice and results -- docs/MEMORY.md. In short:
 
-* Положення об'єкта ведеться в абсолютних кутах φ = θ + (α, β)
-  (tracker.geometry.absolute_angles; θ -- виміряний кут камери на момент
-  зйомки, без нього -- заданий). Тому поворот самої камери не сприймається
-  як рух об'єкта.
-* Модель руху -- фільтр Калмана зі сталою швидкістю (CV) окремо по pan і
-  tilt (_CVKalman). Під час втрати прогноз швидкості затухає (модель
-  Орнштейна–Уленбека), а невизначеність положення росте.
-* Ознаки ідентичності: положення (строб Махаланобіса), кутовий розмір
-  рамки (EMA), вигляд -- 2D-гістограма H-S вмісту рамки з ядром
-  Єпанечникова (відстань Бхаттачар'ї). Для детекторів з класами (YOLO)
-  зіставляються лише детекції того самого Detection.label.
-* Автомат станів: SEARCH → TENTATIVE → LOCKED ⇄ LOST → (повторна
-  ідентифікація → LOCKED | тайм-аут → RELEASED → SEARCH).
+* The object position is tracked in absolute angles φ = θ + (α, β)
+  (tracker.geometry.absolute_angles; θ -- the measured camera angle at the moment
+  of capture, without it -- the commanded one). So the rotation of the camera itself is not
+  taken as object motion.
+* Motion model -- a constant velocity (CV) Kalman filter separately for pan and
+  tilt (_CVKalman). During a loss the predicted velocity decays (the
+  Ornstein–Uhlenbeck model), and the position uncertainty grows.
+* Identity features: position (Mahalanobis gate), angular size of the
+  box (EMA), appearance -- a 2D H-S histogram of the box contents with the
+  Epanechnikov kernel (Bhattacharyya distance). For detectors with classes (YOLO)
+  only detections with the same Detection.label are matched.
+* State machine: SEARCH → TENTATIVE → LOCKED ⇄ LOST → (re-
+  identification → LOCKED | timeout → RELEASED → SEARCH).
 
-До захоплення селектор поводиться як primary (повертає провідного
-кандидата, на першому кадрі -- найбільший об'єкт), тож камера не стоїть.
-Після захоплення інші об'єкти ігноруються; поки ціль не знайдено, select()
-повертає None (камера тримає позицію).
+Before locking the selector behaves like primary (returns the leading
+candidate, on the first frame -- the largest object), so the camera does not stand still.
+After locking other objects are ignored; while the target is not found, select()
+returns None (the camera holds its position).
 
-track_id у поверненій детекції: 0 -- ще не захоплено (кандидат), 1, 2, … --
-номер захопленої цілі (новий номер -- лише після RELEASED).
+track_id in the returned detection: 0 -- not locked yet (a candidate), 1, 2, … --
+the number of the locked target (a new number -- only after RELEASED).
 
-Події (events.csv через self._event): track_locked, track_lost,
-track_reidentified, switch_rejected (найбільший/найвпевненіший об'єкт
-кадру -- не наша ціль; одна подія на неперервний епізод), track_released.
+Events (events.csv via self._event): track_locked, track_lost,
+track_reidentified, switch_rejected (the largest/most confident object of the
+frame is not our target; one event per continuous episode), track_released.
 """
 
 import math
@@ -41,39 +41,39 @@ from ..detection.base import pick_primary
 from ..geometry import absolute_angles, pan_scale, pixel_to_angles
 from .base import SELECTORS, TargetSelector
 
-# Стани автомата (атрибут MemorySelector.state).
-SEARCH = "SEARCH"  # кандидатів немає
-TENTATIVE = "TENTATIVE"  # є кандидати, жоден ще не підтверджений
-LOCKED = "LOCKED"  # ціль захоплено і зіставлено на останніх кадрах
-LOST = "LOST"  # ціль захоплено, але кілька кадрів поспіль не знайдено
+# State machine states (the MemorySelector.state attribute).
+SEARCH = "SEARCH"  # no candidates
+TENTATIVE = "TENTATIVE"  # there are candidates, none confirmed yet
+LOCKED = "LOCKED"  # the target is locked and matched on the last frames
+LOST = "LOST"  # the target is locked but not found for several frames in a row
 
 AFTER_TIMEOUT = ("keep", "reacquire")
 
 
-# ---------------------------------------------------------------- модель руху
+# ---------------------------------------------------------------- motion model
 def _axis_scale(phi_t):
-    """Масштаб осей (pan, tilt): поворот pan на Δ зсуває напрям на Δ/|pan_scale|.
+    """Axis scale (pan, tilt): turning pan by Δ shifts the direction by Δ/|pan_scale|.
 
-    Шум вимірювання і прискорення задано в «справжніх» кутах (як для tilt),
-    тому для pan вони множаться на |pan_scale(φ_t)| (див. geometry.pan_scale).
+    The measurement and acceleration noise are given in "true" angles (as for tilt),
+    so for pan they are multiplied by |pan_scale(φ_t)| (see geometry.pan_scale).
     """
     return np.array([abs(pan_scale(phi_t)), 1.0])
 
 
 class _CVKalman:
-    """Фільтр Калмана зі сталою швидкістю (CV) для двох незалежних осей.
+    """Constant velocity (CV) Kalman filter for two independent axes.
 
-    Стан осі i: x_i = [φ_i, ω_i]ᵀ (°, °/с). Між кадрами (Δt):
+    State of axis i: x_i = [φ_i, ω_i]ᵀ (°, °/s). Between frames (Δt):
         x⁻ = F x,   P⁻ = F P Fᵀ + s_i²·Q,
         F = [[1, Δt], [0, 1]],   Q = q·[[Δt³/3, Δt²/2], [Δt²/2, Δt]]
-    (білий шум прискорення зі спектральною густиною q). Вимірювання --
-    лише положення: z = φ_i + v, R_i = s_i²·σ_z². s = _axis_scale(φ_t).
+    (white acceleration noise with spectral density q). The measurement is
+    the position only: z = φ_i + v, R_i = s_i²·σ_z². s = _axis_scale(φ_t).
 
-    damp_tau -- прогноз під час втрати: швидкість затухає за Орнштейном–Уленбеком,
+    damp_tau -- prediction during a loss: the velocity decays per Ornstein–Uhlenbeck,
         F = [[1, τ(1 − e^(−Δt/τ))], [0, e^(−Δt/τ)]]
-    (Q лишається як у CV -- консервативна оцінка росту невизначеності).
-    Прогноз завжди рахується від моменту останнього оновлення, тому стан
-    між вимірюваннями не змінюється.
+    (Q stays as in CV -- a conservative estimate of the uncertainty growth).
+    The prediction is always computed from the moment of the last update, so the state
+    does not change between measurements.
     """
 
     def __init__(self, z, t, sigma_z, q, vel_sigma0):
@@ -87,7 +87,7 @@ class _CVKalman:
         self.q = q
 
     def predicted(self, t, damp_tau=None):
-        """(x⁻, P⁻) на момент t; стан фільтра не змінюється."""
+        """(x⁻, P⁻) at the moment t; the filter state does not change."""
         dt = max(0.0, t - self.t)
         if damp_tau:
             a = math.exp(-dt / damp_tau)
@@ -101,7 +101,7 @@ class _CVKalman:
         return x, P
 
     def innovation(self, z, x, P):
-        """Нев'язка ν = z − φ⁻, її дисперсія S по осях і масштаб осей s."""
+        """Innovation ν = z − φ⁻, its variance S per axis and the axis scale s."""
         s = _axis_scale(x[1, 0])
         nu = np.asarray(z, float) - x[:, 0]
         S = P[:, 0, 0] + (self.sigma_z * s) ** 2
@@ -110,7 +110,7 @@ class _CVKalman:
     def update(self, z, t, damp_tau=None):
         x, P = self.predicted(t, damp_tau)
         nu, S, _ = self.innovation(z, x, P)
-        K = P[:, :, 0] / S[:, None]  # (вісь, 2)
+        K = P[:, :, 0] / S[:, None]  # (axis, 2)
         self.x = x + K * nu[:, None]
         self.P = P - K[:, :, None] * P[:, 0, :][:, None, :]
         self.t = t
@@ -124,16 +124,16 @@ class _CVKalman:
         return float(self.x[0, 1]), float(self.x[1, 1])
 
 
-# ---------------------------------------------------------------- вигляд
+# ---------------------------------------------------------------- appearance
 def appearance_hist(frame, det, bins=(16, 8), max_side=48):
-    """Дескриптор вигляду: 2D-гістограма H-S вмісту рамки, нормована до суми 1.
+    """Appearance descriptor: a 2D H-S histogram of the box contents normalized to sum 1.
 
-    Пікселі зважено ядром Єпанечникова k(r) = max(0, 1 − r²) від центру
-    рамки (як у ядерному супроводі Comaniciu–Ramesh–Meer): фон по краях
-    рамки важить менше. Рамку попередньо зменшено до max_side пікселів по
-    довшій стороні (швидкість однакова для малого дрона і людини на весь
-    кадр). Яскравість V не враховується -- стійкість до освітлення.
-    Повертає None, якщо рамка порожня.
+    Pixels are weighted by the Epanechnikov kernel k(r) = max(0, 1 − r²) from the center
+    of the box (as in the kernel tracking of Comaniciu–Ramesh–Meer): the background at the edges
+    of the box weighs less. The box is first downscaled to max_side pixels along
+    the longer side (the speed is the same for a small drone and a person filling the whole
+    frame). Brightness V is not used -- robustness to lighting.
+    Returns None if the box is empty.
     """
     if frame is None:
         return None
@@ -160,31 +160,31 @@ def appearance_hist(frame, det, bins=(16, 8), max_side=48):
 
 
 def bhattacharyya(p, q):
-    """Відстань Бхаттачар'ї між нормованими гістограмами: √(1 − Σ√(p·q)), 0..1."""
+    """Bhattacharyya distance between normalized histograms: √(1 − Σ√(p·q)), 0..1."""
     return math.sqrt(max(0.0, 1.0 - float(np.sum(np.sqrt(p * q)))))
 
 
-# ---------------------------------------------------------------- дані
+# ---------------------------------------------------------------- data
 @dataclass
 class _Meas:
-    """Одна детекція кадру, переведена в кути."""
+    """One detection of the frame converted to angles."""
 
     det: object
     phi: np.ndarray  # (φ_p, φ_t), °
-    size: float  # кутовий розмір √(w°·h°)
-    wh: np.ndarray  # кутові ширина і висота рамки (w°, h°)
-    rank: int  # місце за pick_primary (0 -- його обрав би primary)
+    size: float  # angular size √(w°·h°)
+    wh: np.ndarray  # angular width and height of the box (w°, h°)
+    rank: int  # place by pick_primary (0 -- primary would choose it)
     hist: object = None
     hist_done: bool = False
 
 
 @dataclass
 class _Track:
-    """Кандидат або захоплена ціль."""
+    """A candidate or the locked target."""
 
     kf: _CVKalman
     size: float  # √(ŵ·ĥ)
-    wh: np.ndarray  # згладжені кутові ширина і висота рамки
+    wh: np.ndarray  # smoothed angular width and height of the box
     hist: Optional[np.ndarray]
     label: Optional[str]
     det: object
@@ -192,52 +192,52 @@ class _Track:
     t_last: float
     hits: int = 1
     misses: int = 0
-    merged_since: Optional[float] = None  # з якого часу ціль у злитій рамці (None -- ні)
-    coexisted: bool = False  # (інші об'єкти) бачили на одному кадрі з ціллю -- точно не ціль
+    merged_since: Optional[float] = None  # since when the target is in a merged box (None -- no)
+    coexisted: bool = False  # (other objects) seen on the same frame as the target -- surely not the target
 
 
 @dataclass
 class _Match:
     cost: float
     meas: _Meas
-    d2: float  # квадрат відстані Махаланобіса
-    dist: float  # кутова відстань від прогнозу, ° (pan зведено до справжнього кута)
+    d2: float  # squared Mahalanobis distance
+    dist: float  # angular distance from the prediction, ° (pan reduced to the true angle)
     c_app: float
-    ratio: float  # відношення розмірів ≥ 1
+    ratio: float  # size ratio ≥ 1
     in_maha: bool
 
 
-@SELECTORS.register("memory", title="Пам'ять про об'єкт",
-                    tip="Супровід першого зафіксованого об'єкта: захоплення після "
-                        f"{config.MEMORY_CONFIRM_FRAMES} кадрів поспіль, далі інші об'єкти ігноруються.\n"
-                        "Модель цілі — положення й швидкість в абсолютних кутах (Калман), кутовий розмір "
-                        "і гістограма кольору H-S. Якщо ціль зникла — камера тримає позицію і чекає її "
-                        f"{config.MEMORY_TIMEOUT_S:g} с; повертається — повторна ідентифікація за виглядом.\n"
-                        "Опис методу — docs/MEMORY.md.")
+@SELECTORS.register("memory", title="Object memory",
+                    tip="Follows the first locked object: locking after "
+                        f"{config.MEMORY_CONFIRM_FRAMES} frames in a row, then other objects are ignored.\n"
+                        "Target model -- position and velocity in absolute angles (Kalman), angular size "
+                        "and an H-S color histogram. If the target disappears, the camera holds its position and waits "
+                        f"{config.MEMORY_TIMEOUT_S:g} s for it; when it returns -- re-identification by appearance.\n"
+                        "Method description -- docs/MEMORY.md.")
 class MemorySelector(TargetSelector):
-    """Пам'ять про об'єкт: автомат SEARCH → TENTATIVE → LOCKED ⇄ LOST → RELEASED.
+    """Object memory: state machine SEARCH → TENTATIVE → LOCKED ⇄ LOST → RELEASED.
 
-    Параметри конструктора (за замовчуванням -- MEMORY_* з config.py; у CLI
-    --selector-param ключ=значення):
-        confirm_frames   -- кадрів поспіль для захоплення;
-        timeout_s        -- скільки чекати втрачену ціль;
-        after_timeout    -- "keep" (і далі лише ця ціль, строб на весь кадр,
-                            суворий поріг вигляду) або "reacquire" (забути і
-                            захопити нову за правилом першого підтвердженого);
-        lost_frames      -- кадрів без зіставлення до стану LOST;
-        meas_sigma_deg, accel_q, init_vel_sigma, vel_tau_s -- фільтр Калмана;
+    Constructor parameters (default -- MEMORY_* from config.py; in the CLI
+    --selector-param key=value):
+        confirm_frames   -- frames in a row for locking;
+        timeout_s        -- how long to wait for a lost target;
+        after_timeout    -- "keep" (only this target from then on, gate over the whole frame,
+                            strict appearance threshold) or "reacquire" (forget and
+                            lock a new one by the first-confirmed rule);
+        lost_frames      -- frames without a match before the LOST state;
+        meas_sigma_deg, accel_q, init_vel_sigma, vel_tau_s -- Kalman filter;
         gate_chi2, gate_min_deg, reid_speed_deg_s, reid_gate_max_deg,
-        reid_confirm_frames -- строб;
-        w_pos, w_size, w_app, size_ratio_max, app_max, reid_app_max -- вартість;
+        reid_confirm_frames -- gate;
+        w_pos, w_size, w_app, size_ratio_max, app_max, reid_app_max -- cost;
         hist_bins, hist_alpha, update_cost, max_candidates;
-        merge_ratio, merge_max_s -- злиття рамок (зіставлення без оновлення фільтра);
-        exclusion, others_max_misses -- принцип виключення: інші об'єкти теж ведуться
-                            фільтрами, і детекцію, яку краще пояснює інший об'єкт,
-                            бачений одночасно з ціллю, ціль не забирає.
+        merge_ratio, merge_max_s -- box merging (matching without a filter update);
+        exclusion, others_max_misses -- exclusion principle: other objects are also tracked
+                            by filters, and a detection better explained by another object
+                            seen together with the target is not taken by the target.
 
-    Атрибути для GUI/аналізу: state, track_id (номер захопленої цілі або
-    None), phi і omega (оцінка положення і швидкості цілі, ° і °/с, або
-    None), stats (лічильники подій).
+    Attributes for the GUI/analysis: state, track_id (number of the locked target or
+    None), phi and omega (estimate of the target position and velocity, ° and °/s, or
+    None), stats (event counters).
     """
 
     def __init__(self, confirm_frames=config.MEMORY_CONFIRM_FRAMES, timeout_s=config.MEMORY_TIMEOUT_S,
@@ -256,7 +256,7 @@ class MemorySelector(TargetSelector):
                  merge_max_s=config.MEMORY_MERGE_MAX_S, others_max_misses=config.MEMORY_OTHERS_MAX_MISSES,
                  exclusion=config.MEMORY_EXCLUSION):
         if after_timeout not in AFTER_TIMEOUT:
-            raise ValueError(f"after_timeout має бути одним з {AFTER_TIMEOUT}, а не {after_timeout!r}")
+            raise ValueError(f"after_timeout must be one of {AFTER_TIMEOUT}, not {after_timeout!r}")
         self.confirm_frames = max(1, int(confirm_frames))
         self.timeout_s = float(timeout_s)
         self.after_timeout = after_timeout
@@ -287,24 +287,24 @@ class MemorySelector(TargetSelector):
                       "merged_frames": 0, "excluded": 0}
         self._clear()
 
-    # ---- стан ----
+    # ---- state ----
     def _clear(self):
         self.state = SEARCH
         self.track: Optional[_Track] = None
         self.track_id = None
         self._cands: List[_Track] = []
-        self._others: List[_Track] = []  # інші об'єкти після захоплення (принцип виключення)
-        self._pending = None  # (φ, t, кадрів) -- кандидат на повторну ідентифікацію поза стробом
+        self._others: List[_Track] = []  # other objects after locking (exclusion principle)
+        self._pending = None  # (φ, t, frames) -- a re-identification candidate outside the gate
         self._timed_out = False
         self._rejecting = False
-        self._light = False  # щойно змінилося освітлення -- вигляд не перевіряється
+        self._light = False  # the lighting has just changed -- appearance is not checked
         self._weak_ref = None
 
     def reset(self):
-        """Забути ціль і кандидатів; наступна ціль отримає новий номер."""
+        """Forget the target and candidates; the next target gets a new number."""
         if self.track is not None:
             self.stats["released"] += 1
-            self._event("track_released", f"id={self.track_id} причина=reset")
+            self._event("track_released", f"id={self.track_id} reason=reset")
         self._clear()
 
     @property
@@ -315,11 +315,11 @@ class MemorySelector(TargetSelector):
     def omega(self):
         return None if self.track is None else self.track.kf.omega
 
-    # ---- головний метод ----
+    # ---- main method ----
     def select(self, detections, frame, timestamp, ctx=None):
         detections = self._filter_weak(detections, timestamp)
-        # Після різкої зміни освітлення колір ненадійний: вигляд не перевіряється і не
-        # оновлюється (config.LIGHT_HOLD_S), лишаються положення і розмір.
+        # After an abrupt lighting change the color is unreliable: appearance is neither checked nor
+        # updated (config.LIGHT_HOLD_S), position and size remain.
         self._light = ctx is not None and ctx.light_recent(timestamp)
         meas = self._measure(detections, frame, ctx)
         if self.state in (SEARCH, TENTATIVE):
@@ -334,7 +334,7 @@ class MemorySelector(TargetSelector):
         self._remember(chosen, timestamp)
         return chosen
 
-    # ---- вимірювання ----
+    # ---- measurements ----
     def _measure(self, detections, frame, ctx):
         theta = ctx.angles if ctx is not None else None
         if ctx is not None:
@@ -352,15 +352,15 @@ class MemorySelector(TargetSelector):
             if theta is not None:
                 phi = absolute_angles(u, v, theta, frame_size)
             else:
-                # Кут камери невідомий: кути відносно оптичної осі (поворот камери
-                # тоді не компенсується, див. docs/MEMORY.md, «Обмеження»).
+                # The camera angle is unknown: angles relative to the optical axis (the camera rotation
+                # is then not compensated, see docs/MEMORY.md, "Limitations").
                 phi = pixel_to_angles(u, v, config.TILT_LEVEL_DEG, frame_size)
             wh = np.array([max(det.w, 1) * config.DEG_PER_PX_X, max(det.h, 1) * config.DEG_PER_PX_Y])
             out.append(_Meas(det, np.array(phi, float), math.sqrt(wh[0] * wh[1]), wh, rank[i]))
         return out
 
     def _hist(self, frame, m):
-        if frame is None:  # інші об'єкти ведуться без гістограм
+        if frame is None:  # other objects are tracked without histograms
             return m.hist
         if not m.hist_done:
             m.hist = appearance_hist(frame, m.det, self.hist_bins)
@@ -373,27 +373,27 @@ class MemorySelector(TargetSelector):
                       rank=m.rank, t_last=t)
 
     def _blend(self, tr, m, frame):
-        """Повільне оновлення розміру і вигляду (EMA з hist_alpha)."""
+        """Slow update of size and appearance (EMA with hist_alpha)."""
         a = self.hist_alpha
         tr.wh = np.exp((1 - a) * np.log(tr.wh) + a * np.log(m.wh))
         tr.size = math.sqrt(tr.wh[0] * tr.wh[1])
         if frame is None or self._light:
-            return  # кольори кадру зі зміненою експозицією не вчимо
+            return  # do not learn the colors of a frame with changed exposure
         h = self._hist(frame, m)
         if h is not None:
             tr.hist = h if tr.hist is None else (1 - a) * tr.hist + a * h
             tr.hist = tr.hist / tr.hist.sum()
 
-    # ---- зіставлення ----
+    # ---- matching ----
     def _gate(self, tr, m, x, P, radius, frame, app_limit, maha_gate=True):
-        """Перевіряє детекцію m на строб і пороги; повертає _Match або None.
+        """Checks detection m against the gate and thresholds; returns _Match or None.
 
-        Строб: d² ≤ gate_chi2 (якщо maha_gate) або кутова відстань ≤ radius. У стані
-        LOST maha_gate = False: дисперсія прогнозу за моделлю CV росте як Δt³ і через
-        ~0.5 с охопила б пів кадру, тому радіус задає явна межа кутової швидкості цілі.
+        Gate: d² ≤ gate_chi2 (if maha_gate) or angular distance ≤ radius. In the
+        LOST state maha_gate = False: the prediction variance of the CV model grows as Δt³ and after
+        ~0.5 s would cover half the frame, so the radius is set by an explicit limit on the target angular velocity.
         """
         if m.det.label != tr.label:
-            return None  # лише той самий клас (для детекторів з класами)
+            return None  # only the same class (for detectors with classes)
         nu, S, s = tr.kf.innovation(m.phi, x, P)
         d2 = float(np.sum(nu ** 2 / S))
         dist = math.hypot(nu[0] / s[0], nu[1])
@@ -415,25 +415,25 @@ class MemorySelector(TargetSelector):
         return _Match(cost, m, d2, dist, c_app, ratio, in_maha)
 
     def _search(self, meas, frame, t):
-        """SEARCH/TENTATIVE: ведемо кандидатів, захоплюємо перший підтверджений."""
+        """SEARCH/TENTATIVE: track candidates, lock the first confirmed one."""
         pairs = []
         for ci, c in enumerate(self._cands):
             x, P = c.kf.predicted(t)
             for mi, m in enumerate(meas):
-                # До захоплення вигляд ще не перевіряється (лише накопичується).
+                # Before locking the appearance is not checked yet (only accumulated).
                 match = self._gate(c, m, x, P, self.gate_min_deg, frame, app_limit=math.inf)
                 if match is not None:
                     pairs.append((match.d2, ci, mi))
         pairs.sort()
         matched, used = {}, set()
-        for _, ci, mi in pairs:  # жадібне глобальне зіставлення за відстанню Махаланобіса
+        for _, ci, mi in pairs:  # greedy global matching by Mahalanobis distance
             if ci not in matched and mi not in used:
                 matched[ci] = mi
                 used.add(mi)
         cands = []
         for ci, c in enumerate(self._cands):
             if ci not in matched:
-                continue  # потрібно confirm_frames кадрів ПОСПІЛЬ -- пропуск скидає кандидата
+                continue  # confirm_frames frames IN A ROW are needed -- a miss resets the candidate
             m = meas[matched[ci]]
             c.kf.update(m.phi, t)
             c.hits += 1
@@ -452,13 +452,13 @@ class MemorySelector(TargetSelector):
         if lead.hits >= self.confirm_frames:
             self._lock(lead, t)
             return replace(lead.det, track_id=self.track_id)
-        # До захоплення -- як primary: провідний кандидат (на першому кадрі -- найбільший).
+        # Before locking -- like primary: the leading candidate (on the first frame -- the largest).
         return replace(lead.det, track_id=0)
 
     def _lock(self, c, t):
         self._next_id += 1
         self.track, self.track_id = c, self._next_id
-        # Решта кандидатів -- інші об'єкти, які бачили одночасно з ціллю.
+        # The remaining candidates are other objects seen together with the target.
         self._others = [o for o in self._cands if o is not c]
         for o in self._others:
             o.coexisted = True
@@ -475,7 +475,7 @@ class MemorySelector(TargetSelector):
         x, P = tr.kf.predicted(t, damp)
         if not lost:
             radius, app_limit = self.gate_min_deg, self.app_max
-        elif self._timed_out:  # after_timeout="keep": ціль може бути будь-де, вирішує вигляд
+        elif self._timed_out:  # after_timeout="keep": the target can be anywhere, appearance decides
             radius, app_limit = math.inf, self.reid_app_max
         else:
             radius = min(self.gate_min_deg + self.reid_speed_deg_s * (t - tr.t_last), self.reid_gate_max_deg)
@@ -487,12 +487,12 @@ class MemorySelector(TargetSelector):
         return sorted(out, key=lambda m: m.cost)
 
     def _explained_by_other(self, match, tr, t):
-        """Принцип виключення: детекцію краще пояснює інший об'єкт, бачений разом з ціллю.
+        """Exclusion principle: the detection is better explained by another object seen together with the target.
 
-        Інший об'єкт, що спостерігався на одному кадрі з ціллю (coexisted), -- точно не
-        ціль. Якщо його прогноз пояснює детекцію краще (менша відстань Махаланобіса), ніж
-        прогноз цілі, детекція належить йому. Злиті рамки (перетин) не виключаються --
-        вони належать обом.
+        Another object observed on the same frame as the target (coexisted) is surely not
+        the target. If its prediction explains the detection better (smaller Mahalanobis distance) than
+        the target prediction, the detection belongs to it. Merged boxes (an overlap) are not excluded --
+        they belong to both.
         """
         m = match.meas
         if np.any(m.wh > tr.wh * self.merge_ratio):
@@ -509,7 +509,7 @@ class MemorySelector(TargetSelector):
         return False
 
     def _update_others(self, meas, chosen, frame, t):
-        """Супровід інших об'єктів (без гістограм): ті самі фільтри і строби, що й для кандидатів."""
+        """Tracking of other objects (without histograms): the same filters and gates as for candidates."""
         target_seen = chosen is not None
         rest = [m for m in meas if chosen is None or m.det is not self.track.det]
         pairs = []
@@ -540,7 +540,7 @@ class MemorySelector(TargetSelector):
                 o.misses += 1
                 if o.misses <= self.others_max_misses:
                     others.append(o)
-        # Нові інші об'єкти: лише поки ціль видно (інакше новий «інший» може бути самою ціллю).
+        # New other objects: only while the target is visible (otherwise a new "other" may be the target itself).
         if target_seen:
             for mi in sorted((i for i in range(len(rest)) if i not in used), key=lambda i: rest[i].rank):
                 if len(others) >= self.max_candidates:
@@ -560,22 +560,22 @@ class MemorySelector(TargetSelector):
             tr.misses = 0
             tr.det, tr.rank, tr.t_last = m.det, m.rank, t
             if np.any(m.wh > tr.wh * self.merge_ratio):
-                # Рамка помітно ширша або вища за модель -- ціль злилася з сусідом (перетин;
-                # при вертикальному чи горизонтальному злитті росте лише один вимір).
-                # Центр злитої плями зміщений до сусіда: фільтр не оновлюємо, ведемо
-                # за прогнозом, доки об'єкти не розійдуться. Камера йде за плямою.
+                # The box is noticeably wider or taller than the model -- the target merged with a neighbor (overlap;
+                # in a vertical or horizontal merge only one dimension grows).
+                # The center of the merged blob is shifted toward the neighbor: the filter is not updated, tracking
+                # by the prediction until the objects separate. The camera follows the blob.
                 if tr.merged_since is None:
                     tr.merged_since = t
                 if t - tr.merged_since <= self.merge_max_s:
                     self.stats["merged_frames"] += 1
                     return replace(m.det, track_id=self.track_id)
-                # Задовго для перетину -- ціль справді збільшилась (наблизилась).
+                # Too long for an overlap -- the target really grew (came closer).
                 tr.size, tr.wh = m.size, m.wh.copy()
             tr.merged_since = None
             tr.kf.update(m.phi, t)
             tr.hits += 1
-            # Вигляд і розмір оновлюємо лише при однозначному зіставленні:
-            # під час перетину (злиті рамки, сусід у стробі) модель не псуємо.
+            # Appearance and size are updated only with an unambiguous match:
+            # during an overlap (merged boxes, a neighbor in the gate) the model is not spoiled.
             if len(found) == 1 and best.cost <= self.update_cost:
                 self._blend(tr, m, frame)
             return replace(m.det, track_id=self.track_id)
@@ -597,11 +597,11 @@ class MemorySelector(TargetSelector):
             if self.after_timeout == "reacquire":
                 self.stats["released"] += 1
                 self._event("track_released", f"id={self.track_id} lost_s={lost_s:.2f} "
-                                              "причина=тайм-аут політика=reacquire")
+                                              "reason=timeout policy=reacquire")
                 self._clear()
                 return self._search(meas, frame, t)
-            self._event("track_lost", f"id={self.track_id} lost_s={lost_s:.2f} тайм-аут: "
-                                      "шукаю лише цю ціль за виглядом (after_timeout=keep)")
+            self._event("track_lost", f"id={self.track_id} lost_s={lost_s:.2f} timeout: "
+                                      "searching only for this target by appearance (after_timeout=keep)")
         found = self._candidates(meas, frame, t, lost=True)
         if not found:
             self._pending = None
@@ -609,7 +609,7 @@ class MemorySelector(TargetSelector):
         best = found[0]
         m = best.meas
         if not best.in_maha:
-            # Поза стробом Махаланобіса -- вимагаємо кілька узгоджених кадрів поспіль.
+            # Outside the Mahalanobis gate -- several consistent frames in a row are required.
             if self._pending is not None:
                 phi0, t0, n = self._pending
                 dp, dt_ = (m.phi - phi0) / _axis_scale(m.phi[1])
@@ -634,7 +634,7 @@ class MemorySelector(TargetSelector):
         return replace(m.det, track_id=self.track_id)
 
     def _check_rejected(self, detections, meas, chosen, t):
-        """switch_rejected: primary обрав би інший об'єкт, ніж наша ціль (або ціль не знайдено)."""
+        """switch_rejected: primary would choose another object than our target (or the target is not found)."""
         if self.track is None or not detections:
             self._rejecting = False
             return

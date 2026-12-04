@@ -1,46 +1,46 @@
-"""Синхронізація годинника Arduino (micros()) з годинником ПК (clock.now()).
+"""Synchronization of the Arduino clock (micros()) with the PC clock (clock.now()).
 
-ПК надсилає "T<seq>", Arduino одразу відповідає "T <seq> <micros>".
-Момент, коли Arduino зчитала micros(), лежить між надсиланням запиту і
-отриманням відповіді на ПК; береться середина (половина RTT), поправлена
-на час передавання самих рядків по UART. Зсув "ПК − МК" дрейфує: Uno
-тактується керамічним резонатором (похибка до ~0.5 %, тобто до 5 мс за
-секунду; на установці виміряно ≈2.47 мс/с), тому зсув апроксимується
-прямою за часом МК: з кожного інтервалу в 1 с береться запит з найменшим
-RTT (у нього найменша невизначеність середини), по цих точках -- МНК
-за останні n_bins інтервалів.
+The PC sends "T<seq>", the Arduino immediately replies "T <seq> <micros>".
+The moment the Arduino read micros() lies between sending the request and
+receiving the reply on the PC; the midpoint is taken (half the RTT), corrected
+for the UART transfer time of the lines themselves. The "PC − MCU" offset drifts: the Uno
+is clocked by a ceramic resonator (error up to ~0.5 %, i.e. up to 5 ms per
+second; ≈2.47 ms/s measured on the rig), so the offset is approximated by
+a line over MCU time: from each 1 s interval the request with the smallest
+RTT is taken (its midpoint has the smallest uncertainty), over these points -- least squares
+over the last n_bins intervals.
 
-Якщо нова точка не узгоджується з прямою більше ніж на reset_s (Arduino
-перезавантажилась і micros() почався з нуля, або в буфері порту була
-відповідь зі старої сесії), стан скидається і синхронізація починається
-заново (лічильник n_resets).
+If a new point disagrees with the line by more than reset_s (the Arduino
+rebooted and micros() started from zero, or the port buffer held
+a reply from an old session), the state is reset and the synchronization starts
+over (counter n_resets).
 """
 
 import threading
 
 import numpy as np
 
-WRAP_US = 1 << 32  # micros() переповнюється раз на ~71.6 хв
+WRAP_US = 1 << 32  # micros() overflows once every ~71.6 min
 
 
 class ClockSync:
     def __init__(self, baud, bin_s=1.0, n_bins=60, reset_s=1.0):
-        self._byte_s = 10.0 / baud  # старт + 8 біт + стоп
+        self._byte_s = 10.0 / baud  # start + 8 bits + stop
         self._bin_s = bin_s
-        # Для кожного інтервалу bin_s (за часом МК) -- запит з найменшим RTT:
-        # {номер інтервалу: (t_mcu_s, offset, rtt)}. Останні n_bins інтервалів.
+        # For each bin_s interval (by MCU time) -- the request with the smallest RTT:
+        # {interval number: (t_mcu_s, offset, rtt)}. The last n_bins intervals.
         self._bins = {}
         self._n_bins = n_bins
         self._reset_s = reset_s
         self._lock = threading.Lock()
-        self._ref_us = None  # останній розгорнутий micros(), для обробки переповнення
+        self._ref_us = None  # last unwrapped micros(), for handling the overflow
         self._fit = None  # (a, b, t0): offset = a + b·(t_mcu_s − t0)
-        self.n_updates = 0  # прийнятих відповідей T
-        self.n_resets = 0  # скидань через стрибок часу МК
-        self.last_update = None  # clock.now() останньої прийнятої відповіді T
+        self.n_updates = 0  # accepted T replies
+        self.n_resets = 0  # resets due to an MCU time jump
+        self.last_update = None  # clock.now() of the last accepted T reply
 
     def reset(self):
-        """Забути все (Arduino перезавантажилась): наступна відповідь T почне синхронізацію заново."""
+        """Forget everything (the Arduino rebooted): the next T reply starts the synchronization over."""
         with self._lock:
             self._reset_locked()
 
@@ -50,7 +50,7 @@ class ClockSync:
         self._fit = None
 
     def unwrap(self, t_us):
-        """micros() (32 біти) -> монотонні мікросекунди з урахуванням переповнень."""
+        """micros() (32 bits) -> monotonic microseconds taking overflows into account."""
         with self._lock:
             return self._unwrap(t_us)
 
@@ -58,8 +58,8 @@ class ClockSync:
         if self._ref_us is None:
             self._ref_us = t_us
             return t_us
-        # Обираємо кількість переповнень так, щоб значення було найближче до попереднього:
-        # рядки приходять майже по порядку, різниця завжди набагато менша за 35 хв.
+        # Choose the number of overflows so that the value is closest to the previous one:
+        # lines arrive almost in order, the difference is always much less than 35 min.
         k = round((self._ref_us - t_us) / WRAP_US)
         value = t_us + k * WRAP_US
         if value > self._ref_us:
@@ -67,20 +67,20 @@ class ClockSync:
         return value
 
     def add(self, t_send, t_recv, t_mcu_us, req_bytes, resp_bytes):
-        """Одна пара запит-відповідь. t_send/t_recv -- clock.now() на ПК.
+        """One request-reply pair. t_send/t_recv -- clock.now() on the PC.
 
-        Повертає True, якщо точка не узгодилась з попередніми і стан скинуто
-        (найімовірніше, Arduino перезавантажилась).
+        Returns True if the point disagreed with the previous ones and the state was reset
+        (most likely the Arduino rebooted).
         """
         rtt = t_recv - t_send
-        # Arduino читає micros() після прийому всього запиту і до передавання відповіді.
+        # The Arduino reads micros() after receiving the whole request and before transmitting the reply.
         mid = ((t_send + req_bytes * self._byte_s) + (t_recv - resp_bytes * self._byte_s)) / 2
         with self._lock:
             t_mcu_s = self._unwrap(t_mcu_us) * 1e-6
             jumped = False
             if self._fit is not None and abs(mid - t_mcu_s - self._predict(t_mcu_s)) > self._reset_s:
-                # Стрибок зсуву: micros() почався з нуля (перезавантаження) або точка зі
-                # старої сесії. Стара пряма і біни більше не описують годинник МК.
+                # Offset jump: micros() started from zero (reboot) or a point from
+                # an old session. The old line and bins no longer describe the MCU clock.
                 self._reset_locked()
                 self.n_resets += 1
                 jumped = True
@@ -89,8 +89,8 @@ class ClockSync:
             best = self._bins.get(key)
             if best is None or rtt < best[2]:
                 self._bins[key] = (t_mcu_s, mid - t_mcu_s, rtt)
-            # Лишаємо n_bins останніх інтервалів відносно найновішого. (Раніше видалявся
-            # найменший ключ: точка з далекого "майбутнього" тоді не видалялася ніколи.)
+            # Keep the n_bins last intervals relative to the newest one. (Previously the
+            # smallest key was removed: a point from the far "future" was then never removed.)
             newest = max(self._bins)
             for old in [k for k in self._bins if k <= newest - self._n_bins]:
                 del self._bins[old]
@@ -123,12 +123,12 @@ class ClockSync:
 
     @property
     def drift_ppm(self):
-        """На скільки годинник МК іде швидше за ПК, мільйонні частки."""
+        """How much faster the MCU clock runs than the PC, parts per million."""
         fit = self._fit
         return None if fit is None else -fit[1] * 1e6
 
     def stats(self, now=None):
-        """Стан синхронізації для runtime.json і події clock_sync (dict, значення -- числа або None)."""
+        """Synchronization state for runtime.json and the clock_sync event (dict, values -- numbers or None)."""
         with self._lock:
             bins = list(self._bins.values())
             fit = self._fit
@@ -145,7 +145,7 @@ class ClockSync:
         }
 
     def to_pc(self, t_mcu_us):
-        """micros() Arduino -> час clock.now() ПК, с. None, якщо синхронізації ще немає."""
+        """Arduino micros() -> PC clock.now() time, s. None if there is no synchronization yet."""
         with self._lock:
             if self._fit is None:
                 return None

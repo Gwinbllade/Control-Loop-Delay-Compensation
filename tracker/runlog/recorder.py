@@ -1,8 +1,8 @@
-"""Збирає рядок frames.csv і події з одного кроку конвеєра.
+"""Builds a frames.csv row and events from one pipeline step.
 
-Цикл обробки (main.py) викликає лише record() після кожного кадру, а
-також frame_dropped(), home(), close(). Уся логіка полів і подій -- тут,
-щоб не розмазувати її по циклу і не чіпати регулятор.
+The processing loop (main.py) only calls record() after each frame, and
+also frame_dropped(), home(), close(). All the logic of fields and events is here,
+so as not to smear it over the loop and not to touch the controller.
 """
 
 from collections import deque
@@ -29,7 +29,7 @@ class TrackingRecorder:
         self._periods = deque(maxlen=30)
 
         if logger.enabled:
-            # Слухачі драйвера: виміряні кути, echo команд, події зв'язку.
+            # Driver listeners: measured angles, command echoes, link events.
             driver.sample_listener = logger.servo
             driver.echo_listener = logger.echo
             driver.event_listener = lambda type_, details: logger.event(type_, details)
@@ -41,29 +41,29 @@ class TrackingRecorder:
         self.log.event("home", details)
 
     def frame_dropped(self, t):
-        self.log.event("frame_drop", "кадр не прочитано", t)
+        self.log.event("frame_drop", "frame not read", t)
 
     def record(self, times, detections, detection, target, predictor, controller, ctx=None):
-        """times: t_cap, t_det_start, t_det_end, t_est_end (clock.now()); ctx -- FrameContext кадру."""
+        """times: t_cap, t_det_start, t_det_end, t_est_end (clock.now()); ctx -- FrameContext of the frame."""
         log = self.log
         idx = self.frame_idx
         self.frame_idx += 1
         t_cap = times["t_cap"]
 
-        # Еталон від симуляції (якщо джерело кадрів його дає).
+        # Ground truth from the simulation (if the frame source provides it).
         truth = getattr(self._camera, "last_truth", None)
         if truth is not None:
             log.truth(truth)
 
-        # Пропуски кадрів: проміжок помітно більший за звичайний період.
+        # Frame drops: the gap is noticeably longer than the usual period.
         if self._last_t_cap is not None:
             gap = t_cap - self._last_t_cap
             if len(self._periods) >= 10 and gap > 1.5 * median(self._periods):
-                log.event("frame_drop", f"проміжок {gap * 1000:.1f} мс", t_cap)
+                log.event("frame_drop", f"gap {gap * 1000:.1f} ms", t_cap)
             self._periods.append(gap)
         self._last_t_cap = t_cap
 
-        # Втрата і повторне захоплення цілі (як у EmaPredictor: MAX_MISSED_FRAMES).
+        # Target loss and reacquisition (as in EmaPredictor: MAX_MISSED_FRAMES).
         if detection is None:
             self._missed += 1
             if not self._lost and self._missed > config.MAX_MISSED_FRAMES:
@@ -89,19 +89,19 @@ class TrackingRecorder:
         if ctx is not None and ctx.luma is not None:
             row["luma"] = round(ctx.luma, 1)
             if ctx.light_changed:
-                log.event("light_change", f"яскравість {ctx.luma:.0f}", t_cap)
+                log.event("light_change", f"brightness {ctx.luma:.0f}", t_cap)
         if detection is not None:
             row["weak"] = int(detection.weak)
 
-        # Кути приводів на момент зйомки кадру (та сама поправка, що в регуляторі).
+        # Actuator angles at the moment of capture (the same correction as in the controller).
         t_theta = t_cap - config.CAMERA_DELAY_S
         theta = self._driver.angles_at(t_theta)
         row["t_theta"] = t_theta
         if theta is not None:
             row["theta_p_meas"], row["theta_t_meas"] = theta
 
-        # Кутове відхилення цілі від оптичної осі в кутах серво (за сирою детекцією,
-        # без мертвої зони). Для pan -- з поправкою на нахил камери, як у регуляторі.
+        # Angular offset of the target from the optical axis in servo angles (by the raw detection,
+        # without the dead zone). For pan -- with the camera tilt correction, as in the controller.
         alpha = beta = None
         if detection is not None:
             u, v = detection.center
@@ -116,7 +116,7 @@ class TrackingRecorder:
             if alpha is not None:
                 row["phi_p"], row["phi_t"] = theta[0] + alpha, theta[1] + beta
 
-        # Оцінка швидкості і прогноз -- якщо предиктор їх дає (поточний EmaPredictor ні).
+        # Velocity estimate and prediction -- if the predictor provides them (the current EmaPredictor does not).
         omega = getattr(predictor, "omega", None)
         if omega is not None:
             row["omega_p"], row["omega_t"] = omega
@@ -124,7 +124,7 @@ class TrackingRecorder:
         if phi_pred is not None:
             row["phi_pred_p"], row["phi_pred_t"] = phi_pred
 
-        # Команда, надіслана на цьому кадрі (драйвер не шле дублікати і частіше SEND_INTERVAL_S).
+        # Command sent on this frame (the driver does not send duplicates or more often than SEND_INTERVAL_S).
         send = getattr(controller, "last_send", None)
         if send and send[0]:
             _, t_sent, cmd_id = send
@@ -137,12 +137,12 @@ class TrackingRecorder:
     def close(self):
         dup = getattr(self._camera, "duplicates", None)
         if dup is not None:
-            self.log.extra_runtime["camera_duplicates"] = dup  # відкинуті повтори кадрів (FrameDeduper)
+            self.log.extra_runtime["camera_duplicates"] = dup  # discarded frame repeats (FrameDeduper)
         if self._periods:
             self.log.extra_runtime["frames"] = self.frame_idx
             self.log.extra_runtime["median_frame_period_s"] = median(self._periods)
         sync = getattr(self._driver, "sync", None)
         if sync is not None:
             # drift_ppm, n_bins, span_s, rtt_min_s, n_updates, n_resets, last_update_age_s
-            # (last_update_age_s > кількох секунд -- синхронізація не оновлювалась, див. ClockSync)
+            # (last_update_age_s > a few seconds -- the synchronization was not updated, see ClockSync)
             self.log.extra_runtime["clock_sync"] = sync.stats(clock.now())

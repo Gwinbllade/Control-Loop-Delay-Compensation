@@ -1,17 +1,17 @@
-"""Ідентифікація затримки контуру (п. 2 ТЗ). Пише сирі дані, рахує analyze.py.
+"""Identification of the loop latency (item 2 of the spec). Writes raw data, analyze.py computes.
 
-  python identify.py flash --camera 1                  τ_cap: спалахи на моніторі
-  python identify.py step --port COM3 --axis pan tilt  τ_act: ступінчасті входи серво
+  python identify.py flash --camera 1                  τ_cap: flashes on the monitor
+  python identify.py step --port COM3 --axis pan tilt  τ_act: servo step inputs
 
-flash: на екрані, на який дивиться камера, повноекранне вікно перемикається
-з чорного на біле у відомий момент t_flash; перший кадр, у якому центр кадру
-став світлим, -- t_cap_seen. τ_cap = t_cap_seen − t_flash (включає затримку
-монітора і драйвера відео -- це частина затримки «світ -> кадр» стенда).
+flash: on the screen the camera looks at, a full-screen window switches
+from black to white at a known moment t_flash; the first frame in which the frame center
+became bright is t_cap_seen. τ_cap = t_cap_seen − t_flash (includes the latency
+of the monitor and the video driver -- this is part of the "world -> frame" latency of the rig).
 
-step: серво стоїть у базовому куті, команда стрибком на ±amp; з потоку
-вимірювань (servo.csv, час МК переведено в час ПК) визначаються початок руху
-(|θ − θ0| > 0.5°) і кінець (вхід у ±0.5° від цілі). t_cmd -- момент прийому
-команди на МК (echo), без echo -- момент надсилання.
+step: the servo stands at the base angle, the command jumps by ±amp; from the stream
+of measurements (servo.csv, MCU time converted to PC time) the start of motion
+(|θ − θ0| > 0.5°) and the end (entering ±0.5° of the target) are determined. t_cmd -- the moment
+the command was received on the MCU (echo), without echo -- the moment it was sent.
 """
 
 import argparse
@@ -41,7 +41,7 @@ def run_flash(args):
     from tracker.camera import Camera
     camera = Camera(args.camera)
     logger = _logger(args, "flash", {"camera": args.camera, "n": args.n})
-    frames = []  # (t_cap, яскравість центру кадру)
+    frames = []  # (t_cap, brightness of the frame center)
     running = True
 
     def grab():
@@ -65,27 +65,27 @@ def run_flash(args):
     def show(img, seconds):
         cv2.imshow(win, img)
         cv2.waitKey(1)
-        t_shown = clock.now()  # кадр передано віконній системі
+        t_shown = clock.now()  # the frame was passed to the window system
         end = t_shown + seconds
         while clock.now() < end:
             if cv2.waitKey(5) & 0xFF == ord("q"):
                 raise KeyboardInterrupt
         return t_shown
 
-    print("Наведіть камеру на вікно (центр кадру -- на екран). Старт через 3 с, q -- стоп.")
+    print("Point the camera at the window (frame center -- at the screen). Start in 3 s, q -- stop.")
     rows = []
     try:
         show(black, 3.0)
-        # Рівні яскравості для порогу.
+        # Brightness levels for the threshold.
         t0 = clock.now()
         show(white, 1.0)
         lo = np.median([b for t, b in frames if t0 - 1.5 < t < t0])
         hi = np.median([b for t, b in frames if t0 + 0.5 < t < t0 + 1.0])
         if hi - lo < 30:
-            print(f"Замалий контраст (чорне {lo:.0f}, біле {hi:.0f}) -- камера не бачить екран.")
+            print(f"Contrast too low (black {lo:.0f}, white {hi:.0f}) -- the camera does not see the screen.")
             return
         threshold = (lo + hi) / 2
-        print(f"Чорне {lo:.0f}, біле {hi:.0f}, поріг {threshold:.0f}")
+        print(f"Black {lo:.0f}, white {hi:.0f}, threshold {threshold:.0f}")
         for i in range(args.n):
             show(black, random.uniform(0.6, 1.0))
             t_flash = show(white, 0.4)
@@ -93,9 +93,9 @@ def run_flash(args):
             rows.append({"flash_id": i, "t_flash": t_flash, "t_cap_seen": seen,
                          "tau_cap": None if seen is None else seen - t_flash})
             if seen is not None and i % 10 == 0:
-                print(f"  {i}: τ_cap = {(seen - t_flash) * 1000:.1f} мс")
+                print(f"  {i}: τ_cap = {(seen - t_flash) * 1000:.1f} ms")
     except KeyboardInterrupt:
-        print("Зупинено.")
+        print("Stopped.")
     finally:
         running = False
         thread.join(timeout=1)
@@ -104,12 +104,12 @@ def run_flash(args):
         _write_csv(os.path.join(logger.path, "flash.csv"), rows,
                    ["flash_id", "t_flash", "t_cap_seen", "tau_cap"])
         logger.close()
-        print(f"Збережено {len(rows)} спалахів: {logger.path}. Далі: python analyze.py latency --flash {logger.path}")
+        print(f"Saved {len(rows)} flashes: {logger.path}. Next: python analyze.py latency --flash {logger.path}")
 
 
 # ---------------------------------------------------------------- step
 class _SampleBuffer:
-    """Вимірювання з драйвера: (час, pan, tilt) у шкалі ПК."""
+    """Measurements from the driver: (time, pan, tilt) on the PC scale."""
 
     def __init__(self, logger):
         self._logger = logger
@@ -131,7 +131,7 @@ class _SampleBuffer:
 
 
 def step_times(samples, t_cmd, theta0, target):
-    """Початок руху і момент входу в ±SETTLE_BAND_DEG від цілі (два відліки поспіль)."""
+    """Start of motion and the moment of entering ±SETTLE_BAND_DEG of the target (two samples in a row)."""
     t_start = t_end = None
     after = samples[samples[:, 0] >= t_cmd]
     for i in range(len(after) - 1):
@@ -149,7 +149,7 @@ def run_step(args):
                                     "axes": args.axis, "base": args.base})
     driver = SerialServoDriver(args.port)
     if not driver.calibrated:
-        print("Потенціометри не відкалібровано -- спершу python main.py --port ... --calibrate.")
+        print("The potentiometers are not calibrated -- first python main.py --port ... --calibrate.")
         driver.close()
         logger.close()
         return
@@ -165,7 +165,7 @@ def run_step(args):
             axis = 0 if axis_name == "pan" else 1
             plan = [(amp * sign, rep) for rep in range(args.reps) for amp in args.amps for sign in (1, -1)]
             random.shuffle(plan)
-            print(f"{axis_name}: {len(plan)} кроків")
+            print(f"{axis_name}: {len(plan)} steps")
             driver.park(base["pan"], base["tilt"])
             time.sleep(3.0)
             for k, (amp, rep) in enumerate(plan):
@@ -175,7 +175,7 @@ def run_step(args):
                 t_now = clock.now()
                 before = buf.window(t_now - 0.3, t_now, axis)
                 if len(before) == 0:
-                    print("Немає вимірювань -- перевірте F1/калібрування.")
+                    print("No measurements -- check F1/calibration.")
                     return
                 theta0 = float(np.median(before[:, 1]))
                 cmd_angle = (pan + amp, tilt) if axis == 0 else (pan, tilt + amp)
@@ -194,16 +194,16 @@ def run_step(args):
                 if k % 10 == 0:
                     dead = "--" if t_start is None else f"{(t_start - t_cmd) * 1000:.0f}"
                     full = "--" if t_end is None else f"{(t_end - t_cmd) * 1000:.0f}"
-                    print(f"  {k}/{len(plan)} amp={amp:+}°: початок {dead} мс, кінець {full} мс")
+                    print(f"  {k}/{len(plan)} amp={amp:+}°: start {dead} ms, end {full} ms")
     except KeyboardInterrupt:
-        print("Зупинено.")
+        print("Stopped.")
     finally:
-        driver.park(*(driver.home or (config.HOME_PAN, config.HOME_TILT)))  # домашня позиція скетча
+        driver.park(*(driver.home or (config.HOME_PAN, config.HOME_TILT)))  # home position of the sketch
         driver.close()
         _write_csv(os.path.join(logger.path, "steps.csv"), rows,
                    ["axis", "amp", "rep", "t_cmd", "t_cmd_echo", "t_start", "t_end", "theta0", "theta_final"])
         logger.close()
-        print(f"Збережено {len(rows)} кроків: {logger.path}. Далі: python analyze.py latency --steps {logger.path}")
+        print(f"Saved {len(rows)} steps: {logger.path}. Next: python analyze.py latency --steps {logger.path}")
 
 
 def _write_csv(path, rows, fields):
@@ -214,24 +214,24 @@ def _write_csv(path, rows, fields):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Ідентифікація затримки контуру (τ_cap, τ_act)")
+    parser = argparse.ArgumentParser(description="Identification of the loop latency (τ_cap, τ_act)")
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
     sub = parser.add_subparsers(dest="kind", required=True)
 
-    p = sub.add_parser("flash", help="τ_cap: спалахи на моніторі перед камерою")
+    p = sub.add_parser("flash", help="τ_cap: flashes on a monitor in front of the camera")
     p.add_argument("--camera", type=int, default=0)
-    p.add_argument("--n", type=int, default=100, help="Кількість спалахів (не менше 100)")
+    p.add_argument("--n", type=int, default=100, help="Number of flashes (at least 100)")
 
-    p = sub.add_parser("step", help="τ_act: ступінчасті входи серво")
+    p = sub.add_parser("step", help="τ_act: servo step inputs")
     p.add_argument("--port", required=True)
     p.add_argument("--axis", nargs="+", choices=("pan", "tilt"), default=["pan", "tilt"])
     p.add_argument("--amps", nargs="+", type=float, default=[5, 10, 20, 40])
-    p.add_argument("--reps", type=int, default=20, help="Повторів на кожну амплітуду і знак")
+    p.add_argument("--reps", type=int, default=20, help="Repeats for each amplitude and sign")
     p.add_argument("--base", nargs=2, type=float, default=[config.HOME_PAN, 90.0],
-                   metavar=("PAN", "TILT"), help="Базові кути, від яких робляться кроки ±amp")
-    p.add_argument("--window", type=float, default=1.0, help="Скільки секунд записувати після кроку")
-    p.add_argument("--rest", type=float, default=1.5, help="Пауза в базовому куті перед кроком, с")
+                   metavar=("PAN", "TILT"), help="Base angles from which the ±amp steps are made")
+    p.add_argument("--window", type=float, default=1.0, help="How many seconds to record after a step")
+    p.add_argument("--rest", type=float, default=1.5, help="Pause at the base angle before a step, s")
 
     args = parser.parse_args(argv)
     if args.kind == "flash":

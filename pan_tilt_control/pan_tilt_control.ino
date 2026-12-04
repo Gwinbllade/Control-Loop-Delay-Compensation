@@ -1,96 +1,96 @@
 /*
   Pan-Tilt controller for Arduino (Robotale 2 kit)
   ------------------------------------------------
-  Приймає по Serial (USB) абсолютні кути pan/tilt у форматі:
-      "<pan>,<tilt>\n"      напр. "95,120\n"
-  і плавно повертає два сервоприводи MG995 (pan на D10, tilt на D9).
+  Receives absolute pan/tilt angles over Serial (USB) in the format:
+      "<pan>,<tilt>\n"      e.g. "95,120\n"
+  and smoothly rotates two MG995 servos (pan on D10, tilt on D9).
 
-  Зворотний зв'язок: провід повзунка внутрішнього потенціометра кожного серво
-  виведено на аналоговий вхід (1 кОм послідовно + 100 нФ на GND):
-      pan  (нижній)  -> A0
-      tilt (верхній) -> A1
-  Після калібрування (команда "K") скетч переводить показ АЦП у градуси
-  і на запит "F1" безперервно надсилає виміряні кути.
+  Feedback: the wiper wire of each servo's internal potentiometer
+  is connected to an analog input (1 kOhm in series + 100 nF to GND):
+      pan  (lower)  -> A0
+      tilt (upper)  -> A1
+  After calibration (command "K") the sketch converts the ADC reading to degrees
+  and, on request "F1", continuously sends the measured angles.
 
-  Старт без ривка: якщо калібрування є, скетч до attach() читає потенціометри
-  і починає рух з того кута, де вал стоїть насправді, а додому їде повільно.
-  Без калібрування положення вала невідоме -- серво стрибне в HOME.
+  Start without a jerk: if calibration exists, the sketch reads the potentiometers before attach()
+  and starts moving from the angle where the shaft actually is, then slowly goes home.
+  Without calibration the shaft position is unknown -- the servo will jump to HOME.
 
-  Живлення сервоприводів — ВІД ОКРЕМОГО блока 5.1В/4А (Sunny) через
-  вимикач KCD4 і згладжуючі конденсатори 1000мкФ (див. схему).
-  Arduino живиться від USB (від ПК).
-  ОБОВ'ЯЗКОВО: GND Arduino з'єднаний з GND силового блока (спільна маса),
-  інакше сигнал на серво буде "плавати" і керування буде нестабільним.
-  Спільна маса потрібна і для потенціометрів: без неї показ АЦП неправильний.
-  Вмикайте живлення серво ДО підключення USB: інакше на старті потенціометри
-  без живлення покажуть нісенітницю, і серво поїдуть у HOME стрибком.
+  Servo power comes FROM A SEPARATE 5.1V/4A block (Sunny) through
+  a KCD4 switch and 1000 uF smoothing capacitors (see the schematic).
+  Arduino is powered from USB (from the PC).
+  REQUIRED: Arduino GND must be connected to the GND of the power block (common ground),
+  otherwise the servo signal will "float" and control will be unstable.
+  A common ground is also needed for the potentiometers: without it the ADC reading is wrong.
+  Turn on servo power BEFORE connecting USB: otherwise at startup unpowered potentiometers
+  will show nonsense, and the servos will jump to HOME.
 
-  Команди:
-    "<pan>,<tilt>\n"  — задати цільові кути (швидкий рух, для трекінгу)
-    "P<pan>,<tilt>\n" — те саме, але повільно (паркування, домашня позиція)
-    "C\n"             — повільно повернути обидва серво в HOME_PAN, HOME_TILT
-    "?\n"             — вивести задані і виміряні кути
-    "K\n"             — калібрування потенціометрів у межах кожної осі (~10 с)
-    "F1\n" / "F0\n"   — увімкнути / вимкнути потік виміряних кутів
-    "T<seq>\n"        — запит часу для синхронізації годинників ПК і Arduino
-  До команди кутів можна додати мітку: "95,120#17\n" (і "P95,120#17\n") —
-  тоді одразу після розбору скетч відповідає "E 17 <micros>" (echo): ПК
-  дізнається, коли саме команда дійшла до Arduino (складова затримки τ_tx).
+  Commands:
+    "<pan>,<tilt>\n"  — set target angles (fast move, for tracking)
+    "P<pan>,<tilt>\n" — same, but slow (parking, home position)
+    "C\n"             — slowly return both servos to HOME_PAN, HOME_TILT
+    "?\n"             — print the set and measured angles
+    "K\n"             — calibrate the potentiometers within the limits of each axis (~10 s)
+    "F1\n" / "F0\n"   — enable / disable the stream of measured angles
+    "T<seq>\n"        — time request for synchronizing the PC and Arduino clocks
+  A label can be added to an angle command: "95,120#17\n" (and "P95,120#17\n") —
+  then right after parsing the sketch replies "E 17 <micros>" (echo): the PC
+  learns when the command reached the Arduino (latency component tau_tx).
 
-  Рядки, які скетч надсилає на ПК і які розбирає Python:
-    "READY CAL=1 PAN=0-180 TILT=15-180 HOME=90,150" — скетч запущено; CAL=1 — калібрування є;
-                       далі межі кутів, щоб Python перевірив, що вони збігаються з config.py,
-                       і домашня позиція: Python наводить камеру саме сюди (HOME_PAN/HOME_TILT нижче)
-    "A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>" — раз на FEEDBACK_PERIOD_MS:
-                       t_us — micros() у момент вимірювання, adc — усереднений показ АЦП,
-                       cmd — кут, на який серво виставлено зараз (servo.write),
-                       pan/tilt — виміряні кути, град ("nan" без калібрування)
-    "T <seq> <micros>" — відповідь на запит часу
-    "E <id> <micros>"  — echo команди з міткою
-    "CAL OK" / "CAL FAIL" — результат калібрування
-  Решта рядків — повідомлення для людини.
+  Lines that the sketch sends to the PC and that Python parses:
+    "READY CAL=1 PAN=0-180 TILT=15-180 HOME=90,150" — sketch started; CAL=1 — calibration exists;
+                       then the angle limits, so Python can check that they match config.py,
+                       and the home position: Python points the camera exactly there (HOME_PAN/HOME_TILT below)
+    "A <t_us>,<adc_p>,<adc_t>,<cmd_p>,<cmd_t>,<pan>,<tilt>" — once every FEEDBACK_PERIOD_MS:
+                       t_us — micros() at the moment of measurement, adc — averaged ADC reading,
+                       cmd — the angle the servo is currently set to (servo.write),
+                       pan/tilt — measured angles, deg ("nan" without calibration)
+    "T <seq> <micros>" — reply to the time request
+    "E <id> <micros>"  — echo of a command with a label
+    "CAL OK" / "CAL FAIL" — calibration result
+  All other lines are messages for a human.
 */
 
 #include <EEPROM.h>
 #include <Servo.h>
 
-// ---- Пін-конфігурація ----
+// ---- Pin configuration ----
 const uint8_t PAN_PIN  = 10;
 const uint8_t TILT_PIN = 9;
 const uint8_t PAN_FB_PIN  = A0;
 const uint8_t TILT_FB_PIN = A1;
 
-// ---- Межі кутів у шкалі серво (0..180 -- увесь хід, імпульс 500..2500 мкс) ----
-// Серво ніколи не виходить за ці межі, калібрування теж іде лише всередині.
-// Pan: HOME_PAN ± 90°. Tilt: від стіни (0° + запас) вгору -- кут росте вгору.
-// Яке положення камери відповідає якому куту, задає те, як качалка сидить
-// на шліцах вала -- див. README, розділ "Межі кутів і домашня позиція".
-// Мають збігатися з PAN/TILT_MIN/MAX у tracker/config.py.
+// ---- Angle limits on the servo scale (0..180 -- full travel, pulse 500..2500 us) ----
+// The servo never goes beyond these limits; calibration also runs only inside them.
+// Pan: HOME_PAN ± 90°. Tilt: from the wall (0° + margin) upward -- the angle grows upward.
+// Which camera position corresponds to which angle is determined by how the bracket sits
+// on the shaft splines -- see README, section "Angle limits and home position".
+// Must match PAN/TILT_MIN/MAX in tracker/config.py.
 const int PAN_MIN  = 0;
 const int PAN_MAX  = 180;
-const int TILT_MIN = 15;   // нижня межа: нижче камера не опускається (запас від стіни)
+const int TILT_MIN = 15;   // lower limit: the camera does not go below this (margin from the wall)
 const int TILT_MAX = 180;
 
-// ---- Домашня позиція (при ввімкненні і по команді "C") ----
-// Має бути всередині меж. Скетч надсилає її в READY (HOME=...), і Python
-// використовує саме її; HOME_PAN / HOME_TILT у tracker/config.py -- лише запасні
-// значення для старої прошивки без HOME=.
+// ---- Home position (at power-on and on command "C") ----
+// Must be within the limits. The sketch sends it in READY (HOME=...), and Python
+// uses exactly that one; HOME_PAN / HOME_TILT in tracker/config.py are only fallback
+// values for old firmware without HOME=.
 const int HOME_PAN  = 90;
-const int HOME_TILT = 150; // камера прямо вперед на горизонт (TILT_MAX; 90 -- зеніт)
+const int HOME_TILT = 150; // camera straight ahead at the horizon (TILT_MAX; 90 -- zenith)
 
-// ---- Плавність руху ----
-const int STEP_DELAY_MS = 4;   // трекінг: пауза між мікрокроками, 4мс ~ 250 град/с
-const int PARK_DELAY_MS = 20;  // паркування і калібрування: 20мс ~ 50 град/с
-const int STEP_SIZE     = 1;   // градусів за один мікрокрок
+// ---- Motion smoothness ----
+const int STEP_DELAY_MS = 4;   // tracking: pause between microsteps, 4 ms ~ 250 deg/s
+const int PARK_DELAY_MS = 20;  // parking and calibration: 20 ms ~ 50 deg/s
+const int STEP_SIZE     = 1;   // degrees per one microstep
 
-// ---- Зворотний зв'язок ----
-// Як часто надсилати виміряні кути: 10 мс = 100 Гц (вимога логування -- не менше 50 Гц).
-// Рядок A ~45 байт, тобто ~40 % пропускної здатності 115200 бод.
-// Має бути в кілька разів меншим за FEEDBACK_TIMEOUT_S у tracker/config.py.
+// ---- Feedback ----
+// How often to send the measured angles: 10 ms = 100 Hz (logging requirement -- at least 50 Hz).
+// Line A is ~45 bytes, i.e. ~40 % of the 115200 baud throughput.
+// Must be several times smaller than FEEDBACK_TIMEOUT_S in tracker/config.py.
 const unsigned long FEEDBACK_PERIOD_MS = 10;
-const int FEEDBACK_SAMPLES = 8;               // скільки відліків АЦП усереднювати
-// Якщо на старті виміряний кут далі від меж, ніж на стільки градусів, --
-// показ не довіряємо (напр., живлення серво ще не ввімкнене, АЦП ~0).
+const int FEEDBACK_SAMPLES = 8;               // how many ADC samples to average
+// If at startup the measured angle is further from the limits than this many degrees --
+// the reading is not trusted (e.g., servo power not yet on, ADC ~0).
 const int START_TOLERANCE_DEG = 90;
 
 Servo panServo;
@@ -100,23 +100,23 @@ int currentPan  = HOME_PAN;
 int currentTilt = HOME_TILT;
 int targetPan   = HOME_PAN;
 int targetTilt  = HOME_TILT;
-bool slowMove = true;  // true -- рух зі швидкістю паркування
+bool slowMove = true;  // true -- move at parking speed
 
 String inputBuffer = "";
 
-// ---- Калібрування: N_CAL точок у межах кожної осі ----
-// Формат спільний зі скетчем servo_feedback_test.ino: калібрування,
-// зроблене в одному скетчі, працює і в іншому (якщо межі однакові).
+// ---- Calibration: N_CAL points within the limits of each axis ----
+// The format is shared with the servo_feedback_test.ino sketch: calibration
+// done in one sketch works in the other too (if the limits match).
 const int N_CAL = 7;
 const int AXIS_PAN  = 0;
 const int AXIS_TILT = 1;
 
 struct CalData {
   uint32_t magic;
-  float angle[2][N_CAL];  // [вісь][точка] -- кут, град
-  float raw[2][N_CAL];    // [вісь][точка] -- показ АЦП у цьому куті
+  float angle[2][N_CAL];  // [axis][point] -- angle, deg
+  float raw[2][N_CAL];    // [axis][point] -- ADC reading at this angle
 };
-// 0x...04: після angle і raw у EEPROM можуть лежати ще дані старої версії скетча -- вони ігноруються.
+// 0x...04: after angle and raw in EEPROM there may be data from an old sketch version -- they are ignored.
 const uint32_t CAL_MAGIC = 0x50544604;
 CalData cal;
 bool calibrated = false;
@@ -126,24 +126,24 @@ void setup() {
   Serial.begin(115200);
   calibrated = loadCal();
 
-  // Стартуємо з реального положення вала, щоб не було ривка.
+  // Start from the real shaft position to avoid a jerk.
   if (calibrated) {
     currentPan = startAngle(AXIS_PAN);
     currentTilt = startAngle(AXIS_TILT);
   }
-  // Явні межі імпульсу (мкс) замість стандартних 544-2400 --
-  // дає серво реально доїхати до 0/180 замість застрягання перед упором.
-  // write() ДО attach() -- тоді перший же імпульс одразу веде в currentPan/Tilt
-  // (інакше бібліотека спершу шле 1500мкс і серво смикається).
+  // Explicit pulse limits (us) instead of the standard 544-2400 --
+  // lets the servo actually reach 0/180 instead of getting stuck before the stop.
+  // write() BEFORE attach() -- then the very first pulse already leads to currentPan/Tilt
+  // (otherwise the library first sends 1500 us and the servo jerks).
   panServo.write(currentPan);
   tiltServo.write(currentTilt);
   panServo.attach(PAN_PIN, 500, 2500);
   tiltServo.attach(TILT_PIN, 500, 2500);
-  // Перезаписуємо вже з правильними межами імпульсу 500-2500мкс.
+  // Overwrite with the correct pulse limits 500-2500 us.
   panServo.write(currentPan);
   tiltServo.write(currentTilt);
 
-  // Додому -- повільно, в loop(). Python дочекається, поки серво доїдуть.
+  // Going home -- slowly, in loop(). Python will wait until the servos arrive.
   targetPan = HOME_PAN;
   targetTilt = HOME_TILT;
   slowMove = true;
@@ -160,7 +160,7 @@ void setup() {
   Serial.print(TILT_MIN);
   Serial.print('-');
   Serial.print(TILT_MAX);
-  // Домашня позиція: Python бере її звідси (не з config.py) і на старті, і при виході.
+  // Home position: Python takes it from here (not from config.py), both at startup and on exit.
   Serial.print(F(" HOME="));
   Serial.print(HOME_PAN);
   Serial.print(',');
@@ -219,8 +219,8 @@ void processLine(String line) {
   if (line == "F1") { streamFeedback = true;  return; }
   if (line == "F0") { streamFeedback = false; return; }
 
-  // Синхронізація часу: "T<seq>" -> "T <seq> <micros>". micros() беремо
-  // одразу, бо ПК рахує зсув як середину між надсиланням і отриманням.
+  // Time sync: "T<seq>" -> "T <seq> <micros>". micros() is taken
+  // right away, because the PC computes the offset as the midpoint between sending and receiving.
   if (line.charAt(0) == 'T') {
     unsigned long t = micros();
     Serial.print(F("T "));
@@ -230,7 +230,7 @@ void processLine(String line) {
     return;
   }
 
-  // Мітка команди "#<id>" -- відповідаємо echo з часом прийому.
+  // Command label "#<id>" -- we reply with an echo carrying the receive time.
   int hashIndex = line.indexOf('#');
   if (hashIndex != -1) {
     unsigned long t = micros();
@@ -248,7 +248,7 @@ void processLine(String line) {
   }
 
   int commaIndex = line.indexOf(',');
-  if (commaIndex == -1) return; // некоректний формат, ігноруємо
+  if (commaIndex == -1) return; // invalid format, ignore
 
   int panVal  = line.substring(0, commaIndex).toInt();
   int tiltVal = line.substring(commaIndex + 1).toInt();
@@ -276,7 +276,7 @@ void stepTowardsTarget() {
   }
 }
 
-// ======== Зворотний зв'язок ========
+// ======== Feedback ========
 
 uint8_t fbPin(int axis) {
   return axis == AXIS_PAN ? PAN_FB_PIN : TILT_FB_PIN;
@@ -288,14 +288,14 @@ int homeAngle(int axis) { return axis == AXIS_PAN ? HOME_PAN : HOME_TILT; }
 
 float readRaw(int axis, int n) {
   uint8_t pin = fbPin(axis);
-  analogRead(pin);  // перше читання після перемикання каналу АЦП неточне
+  analogRead(pin);  // the first read after switching the ADC channel is inaccurate
   long sum = 0;
   for (int i = 0; i < n; i++) sum += analogRead(pin);
   return (float)sum / n;
 }
 
-// Кусково-лінійна інтерполяція між точками калібрування.
-// За межами калібрування -- екстраполяція крайнім відрізком.
+// Piecewise-linear interpolation between calibration points.
+// Outside the calibration range -- extrapolation with the end segment.
 float rawToAngle(int axis, float raw) {
   const float *r = cal.raw[axis];
   const float *a = cal.angle[axis];
@@ -313,9 +313,9 @@ float readAngle(int axis) {
   return rawToAngle(axis, readRaw(axis, FEEDBACK_SAMPLES));
 }
 
-// Кут, з якого починати після ввімкнення: виміряний, обмежений межами осі.
-// Якщо вал за межами (крутили рукою), серво стрибне лише до найближчої межі.
-// Якщо показ явно неправильний -- HOME (як без калібрування).
+// Angle to start from after power-on: measured, clamped to the axis limits.
+// If the shaft is outside the limits (turned by hand), the servo jumps only to the nearest limit.
+// If the reading is clearly wrong -- HOME (as without calibration).
 int startAngle(int axis) {
   float a = rawToAngle(axis, readRaw(axis, 64));
   if (isnan(a) || a < axisMin(axis) - START_TOLERANCE_DEG || a > axisMax(axis) + START_TOLERANCE_DEG) {
@@ -324,9 +324,9 @@ int startAngle(int axis) {
   return constrain((int)(a + 0.5), axisMin(axis), axisMax(axis));
 }
 
-// Потік вимірювань для Python: час, сирий АЦП, поточна команда серво і
-// виміряні кути. Без калібрування кути "nan" (Python їх відкидає для
-// регулятора, але АЦП і команду записує в лог).
+// Measurement stream for Python: time, raw ADC, current servo command and
+// measured angles. Without calibration the angles are "nan" (Python discards them for the
+// controller, but still logs the ADC and the command).
 void sendFeedback() {
   static unsigned long lastSend = 0;
   if (!streamFeedback) return;
@@ -334,7 +334,7 @@ void sendFeedback() {
   if (now - lastSend < FEEDBACK_PERIOD_MS) return;
   lastSend = now;
 
-  // Час вимірювання -- середина між початком і кінцем читання двох каналів (~2 мс).
+  // Measurement time -- midpoint between the start and end of reading two channels (~2 ms).
   unsigned long t0 = micros();
   float rawPan = readRaw(AXIS_PAN, FEEDBACK_SAMPLES);
   float rawTilt = readRaw(AXIS_TILT, FEEDBACK_SAMPLES);
@@ -356,7 +356,7 @@ void sendFeedback() {
   if (calibrated) Serial.println(rawToAngle(AXIS_TILT, rawTilt), 1); else Serial.println(F("nan"));
 }
 
-// ======== Калібрування ========
+// ======== Calibration ========
 
 bool loadCal() {
   EEPROM.get(0, cal);
@@ -367,7 +367,7 @@ bool loadCal() {
   return true;
 }
 
-// Блокуючий повільний рух однієї осі (швидкість паркування).
+// Blocking slow movement of one axis (parking speed).
 void moveAxisBlocking(int axis, int angle) {
   int &cur = (axis == AXIS_PAN) ? currentPan : currentTilt;
   Servo &servo = (axis == AXIS_PAN) ? panServo : tiltServo;
@@ -378,8 +378,8 @@ void moveAxisBlocking(int axis, int angle) {
   }
 }
 
-// Калібрує одну вісь: N_CAL точок рівномірно від axisMin до axisMax.
-// Друга вісь стоїть -- якщо змінюється її показ, а не цієї, проводи A0/A1 переплутані.
+// Calibrates one axis: N_CAL points evenly from axisMin to axisMax.
+// The other axis stays still -- if its reading changes instead of this one, the A0/A1 wires are swapped.
 bool calibrateAxis(int axis, const __FlashStringHelper *name) {
   int other = 1 - axis;
   int lo = axisMin(axis), hi = axisMax(axis);
@@ -422,8 +422,8 @@ bool calibrateAxis(int axis, const __FlashStringHelper *name) {
     return false;
   }
 
-  // Кожен відрізок має бути в один бік і не набагато коротший за середній.
-  // Інакше серво не дійшло до точки (уперлося) або контакт поганий.
+  // Each segment must go in one direction and not be much shorter than the average.
+  // Otherwise the servo did not reach the point (it is stuck) or the contact is poor.
   bool inc = r[N_CAL - 1] > r[0];
   float minStep = 0.3 * span / (N_CAL - 1);
   for (int i = 1; i < N_CAL; i++) {
@@ -446,8 +446,8 @@ void calibrate() {
   Serial.println(F("Калібрування потенціометрів..."));
   bool panOk = calibrateAxis(AXIS_PAN, F("pan"));
   bool tiltOk = panOk && calibrateAxis(AXIS_TILT, F("tilt"));
-  // Після невдачі зворотний зв'язок вимкнено до перезавантаження; в EEPROM
-  // лишається попереднє калібрування.
+  // After a failure the feedback is disabled until reset; the EEPROM
+  // keeps the previous calibration.
   calibrated = panOk && tiltOk;
   if (calibrated) {
     cal.magic = CAL_MAGIC;

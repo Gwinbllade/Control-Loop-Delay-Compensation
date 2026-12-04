@@ -1,15 +1,15 @@
-"""Складові затримки контуру (п. 2 ТЗ): τ_cap, τ_det, τ_proc, τ_tx, τ_act, τ_Σ."""
+"""Components of the loop latency (item 2 of the spec): τ_cap, τ_det, τ_proc, τ_tx, τ_act, τ_Σ."""
 
 import numpy as np
 
 BOOTSTRAP_N = 20000
 NAMES_UA = {
-    "tau_cap": "τ_cap, захоплення кадру",
-    "tau_det": "τ_det, детекція",
-    "tau_proc": "τ_proc, оцінка і регулятор",
-    "tau_tx": "τ_tx, передавання команди на МК",
-    "tau_act": "τ_act, стала частина відпрацювання серво (a)",
-    "tau_sum": "τ_Σ, сумарна",
+    "tau_cap": "τ_cap, frame capture",
+    "tau_det": "τ_det, detection",
+    "tau_proc": "τ_proc, estimation and controller",
+    "tau_tx": "τ_tx, command transmission to the MCU",
+    "tau_act": "τ_act, constant part of the servo response (a)",
+    "tau_sum": "τ_Σ, total",
 }
 
 
@@ -24,11 +24,11 @@ def stats(x):
 
 
 def tx_samples(cmds, baud=115200):
-    """τ_tx по кожній команді.
+    """τ_tx for each command.
 
-    З echo: t_cmd_mcu − t_cmd_ready (echo-мітка МК ставиться після прийому
-    всього рядка, тож передавання по UART уже враховано). Без echo:
-    (t_cmd_sent − t_cmd_ready) + довжина рядка / швидкість UART.
+    With echo: t_cmd_mcu − t_cmd_ready (the MCU echo stamp is set after receiving
+    the whole line, so the UART transfer is already included). Without echo:
+    (t_cmd_sent − t_cmd_ready) + line length / UART speed.
     """
     if len(cmds) == 0:
         return np.array([])
@@ -44,7 +44,7 @@ def tx_samples(cmds, baud=115200):
 
 
 def run_samples(run):
-    """Вибірки τ_det, τ_proc, τ_tx з frames.csv і cmds.csv одного прогону."""
+    """Samples of τ_det, τ_proc, τ_tx from frames.csv and cmds.csv of one run."""
     f = run.frames
     out = {}
     if len(f):
@@ -64,7 +64,7 @@ def flash_samples(flash):
 
 
 def fit_actuation(steps):
-    """τ_act = a + b·|Δθ| по кожній осі (t_end − t_cmd); також мертвий час t_start − t_cmd."""
+    """τ_act = a + b·|Δθ| for each axis (t_end − t_cmd); also the dead time t_start − t_cmd."""
     out = {}
     for axis, part in steps.groupby("axis"):
         amp = part["amp"].abs().to_numpy(float)
@@ -83,7 +83,7 @@ def fit_actuation(steps):
             m = amp == a_val
             per_amp[f"{a_val:g}"] = {"total": stats(total[m]), "dead": stats(dead[m]),
                                      "not_settled": int((~np.isfinite(total[m])).sum())}
-        # Оцінка сталої частини по кожному кроку: t_end − t_cmd − b·|Δθ| (для τ_Σ).
+        # Estimate of the constant part for each step: t_end − t_cmd − b·|Δθ| (for τ_Σ).
         const = total - (fit["b"] or 0.0) * amp if fit["b"] is not None else dead
         out[axis] = {"fit": fit, "dead_time": stats(dead), "per_amp": per_amp,
                      "const_samples": const[np.isfinite(const)].tolist()}
@@ -91,7 +91,7 @@ def fit_actuation(steps):
 
 
 def total_delay(samples, seed=0):
-    """τ_Σ = сума незалежних складових: розподіл бутстрепом (випадкова вибірка з кожної)."""
+    """τ_Σ = sum of independent components: distribution by bootstrap (random sample from each)."""
     rng = np.random.default_rng(seed)
     parts = {k: np.asarray(v, float)[np.isfinite(v)] for k, v in samples.items()}
     parts = {k: v for k, v in parts.items() if len(v)}
@@ -104,7 +104,7 @@ def total_delay(samples, seed=0):
 
 
 def latency_report(run_list=(), flash_runs=(), step_runs=(), act_axis="pan"):
-    """Звіт про затримку з кількох джерел -> (dict для latency.json, вибірки для графіків)."""
+    """Latency report from several sources -> (dict for latency.json, samples for plots)."""
     samples = {"tau_cap": [], "tau_det": [], "tau_proc": [], "tau_tx": []}
     for run in run_list:
         for k, v in run_samples(run).items():
@@ -139,12 +139,12 @@ def latency_report(run_list=(), flash_runs=(), step_runs=(), act_axis="pan"):
 
 
 def latency_table(report):
-    """Рядки таблиці для розділу 4: складова, mean, std, median, p95, min, max, N (мс)."""
+    """Table rows for section 4: component, mean, std, median, p95, min, max, N (ms)."""
     rows = []
     comps = dict(report["components"])
     comps["tau_sum"] = report["tau_sum"]
     for key, st in comps.items():
-        row = {"складова": NAMES_UA.get(key, key), "key": key}
+        row = {"component": NAMES_UA.get(key, key), "key": key}
         for f in ("mean", "std", "median", "p95", "min", "max"):
             row[f"{f}_ms"] = None if st[f] is None else round(st[f] * 1000, 2)
         row["N"] = st["N"]

@@ -2,14 +2,14 @@ from ..detection.base import pick_primary
 from .base import SELECTORS, TargetSelector
 
 
-@SELECTORS.register("primary", title="Найбільший / найвпевненіший",
-                    tip="На кожному кадрі окремо: об'єкт з найбільшою впевненістю, при рівності — "
-                        "найбільший. Пам'яті немає: якщо об'єктів кілька, камера може перескакувати.")
+@SELECTORS.register("primary", title="Largest / most confident",
+                    tip="On each frame separately: the object with the highest confidence, on a tie — "
+                        "the largest. No memory: with several objects the camera may jump between them.")
 class PrimarySelector(TargetSelector):
-    """Без пам'яті: pick_primary на кожному кадрі (поведінка до появи селекторів).
+    """No memory: pick_primary on each frame (behavior before selectors appeared).
 
-    Слабка детекція (Detection.weak) -- лише якщо сильних немає і вона на місці останньої
-    цілі (TargetSelector._filter_weak).
+    A weak detection (Detection.weak) -- only if there are no strong ones and it is at the place
+    of the last target (TargetSelector._filter_weak).
     """
 
     def select(self, detections, frame, timestamp, ctx=None):

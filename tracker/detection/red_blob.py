@@ -6,14 +6,14 @@ from ..models import Detection
 from .base import DETECTORS, Detector
 
 
-@DETECTORS.register("red_blob", title="Червона пляма (HSV)",
-                    tip="Об'єкти червоного кольору за порогами HSV (RED_HSV_RANGES), без ML. "
-                        "Ціль симуляції — червоний дрон.", sim_ok=True)
+@DETECTORS.register("red_blob", title="Red blob (HSV)",
+                    tip="Red objects by HSV thresholds (RED_HSV_RANGES), no ML. "
+                        "The simulation target is a red drone.", sim_ok=True)
 class RedBlobDetector(Detector):
-    """Детекція червоних плям по кольору в HSV (тест без ML).
+    """Detection of red blobs by color in HSV (test without ML).
 
-    Повертає всі плями з площею >= min_area, від найбільшої до найменшої.
-    З селектором primary поведінка та сама, що й раніше (береться найбільша).
+    Returns all blobs with area >= min_area, from the largest to the smallest.
+    With the primary selector the behavior is the same as before (the largest is taken).
     """
 
     def __init__(self, hsv_ranges=config.RED_HSV_RANGES, min_area=config.MIN_CONTOUR_AREA):

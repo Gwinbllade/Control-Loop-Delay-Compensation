@@ -1,95 +1,95 @@
-"""Налаштування симуляції (віртуальна сцена і віртуальні серво).
+"""Simulation settings (virtual scene and virtual servos).
 
-Конвенція осей світу (права трійка, метри):
-    x -- праворуч, y -- вперед (від установки в бік сцени), z -- вгору.
-    Установка стоїть у початку координат, центр обертання камери --
-    на висоті PIVOT_HEIGHT_M над землею. Оптичний центр камери збігається
-    з центром обертання (зміщення об'єктива не моделюється).
+World axis convention (right-handed, meters):
+    x -- right, y -- forward (from the rig towards the scene), z -- up.
+    The rig stands at the origin, the camera center of rotation is
+    at the height PIVOT_HEIGHT_M above the ground. The optical center of the camera coincides
+    with the center of rotation (lens offset is not modeled).
 
-Орієнтація камери -- два кути (у градусах):
-    yaw   -- курс, 0 = вздовж +y, додатний -- поворот ліворуч (проти
-             годинникової стрілки, якщо дивитися згори);
-    pitch -- нахил, 0 = горизонт, додатний -- вгору.
+Camera orientation -- two angles (in degrees):
+    yaw   -- heading, 0 = along +y, positive -- turning left (counter-
+             clockwise when viewed from above);
+    pitch -- elevation, 0 = horizon, positive -- up.
 
-Відображення "кут серво -> орієнтація камери" (map_servo_to_camera):
+Mapping "servo angle -> camera orientation" (map_servo_to_camera):
     yaw   = -PAN_DIR  * (pan  - PAN_FORWARD_DEG)
     pitch = -TILT_DIR * (tilt - TILT_LEVEL_DEG)
-Знаки обрано так, щоб замкнений контур збігався: регулятор зсуває pan на
-off_pan = PAN_DIR·(x − cx)·DEG_PER_PX_X, і саме такий зсув повертає камеру
-до цілі (ціль праворуч від центру -> камера повертає праворуч). Те саме
-для tilt (y кадру росте донизу: ціль нижче центру -> камера опускається).
-Якщо змінити знак PAN_DIR чи TILT_DIR у config.py, відображення
-зміниться разом із ним.
+The signs are chosen so that the closed loop converges: the controller shifts pan by
+off_pan = PAN_DIR·(x − cx)·DEG_PER_PX_X, and exactly such a shift turns the camera
+towards the target (target to the right of the center -> the camera turns right). The same
+for tilt (frame y grows downwards: target below the center -> the camera goes down).
+If the sign of PAN_DIR or TILT_DIR in config.py is changed, the mapping
+changes along with it.
 """
 
 import math
 
 from .. import config
 
-# ---- Відображення кутів серво ----
-# Беруться з config.py (там їх використовує і регулятор):
-# PAN_FORWARD_DEG -- pan, при якому камера дивиться вздовж +y;
-# TILT_LEVEL_DEG -- tilt, при якому камера дивиться на горизонт. Як на реальній
-# установці: 180° -- прямо вперед, 90° -- у зеніт, 0° -- назад (кут меншає --
-# камера піднімається). Нижче горизонту камера не опускається: TILT_MAX = 180.
+# ---- Servo angle mapping ----
+# Taken from config.py (the controller uses them there too):
+# PAN_FORWARD_DEG -- pan at which the camera looks along +y;
+# TILT_LEVEL_DEG -- tilt at which the camera looks at the horizon. As on the real
+# rig: 180° -- straight ahead, 90° -- at the zenith, 0° -- backwards (the angle decreases --
+# the camera goes up). The camera does not go below the horizon: TILT_MAX = 180.
 PAN_FORWARD_DEG = config.PAN_FORWARD_DEG
 TILT_LEVEL_DEG = config.TILT_LEVEL_DEG
-# Домашня позиція в симуляції: прямо вперед на горизонт.
+# Home position in the simulation: straight ahead at the horizon.
 SIM_HOME = (PAN_FORWARD_DEG, TILT_LEVEL_DEG)
 
-# ---- Геометрія установки ----
-PIVOT_HEIGHT_M = 1.2  # висота центру обертання камери над землею
+# ---- Rig geometry ----
+PIVOT_HEIGHT_M = 1.2  # height of the camera center of rotation above the ground
 
-# ---- Значення за замовчуванням (CLI і GUI) ----
+# ---- Default values (CLI and GUI) ----
 DEFAULT_FPS = 30.0
 DEFAULT_RES = (640, 480)
 DEFAULT_HFOV_DEG = 60.0
-DEFAULT_DISTANCE_M = 8.0  # середня відстань від установки до цілі
-DEFAULT_SPEED_M_S = 2.0  # середня лінійна швидкість цілі, м/с (C1 її не використовує)
-DEFAULT_HEIGHT_M = 3.0  # висота центру траєкторії над землею
-DEFAULT_TARGET_SIZE_M = 0.6  # розмах "дрона" (від пропелера до пропелера)
-DEFAULT_LATENCY_S = config.CAMERA_DELAY_S  # імітована затримка камери
-# Межі динамічної затримки камери (SimParams.latency_profile != "const", tracker/sim/latency.py):
-# як у справжньої USB-камери за живими прогонами (docs/REAL_CAMERA.md), центр -- SimParams.latency_s.
+DEFAULT_DISTANCE_M = 8.0  # mean distance from the rig to the target
+DEFAULT_SPEED_M_S = 2.0  # mean linear speed of the target, m/s (C1 does not use it)
+DEFAULT_HEIGHT_M = 3.0  # height of the trajectory center above the ground
+DEFAULT_TARGET_SIZE_M = 0.6  # span of the "drone" (from propeller to propeller)
+DEFAULT_LATENCY_S = config.CAMERA_DELAY_S  # simulated camera latency
+# Limits of the dynamic camera latency (SimParams.latency_profile != "const", tracker/sim/latency.py):
+# as for a real USB camera in live runs (docs/REAL_CAMERA.md), center -- SimParams.latency_s.
 DYN_LATENCY_MIN_S = 0.13
 DYN_LATENCY_MAX_S = 0.24
 DEFAULT_SCENARIO = "complex"
 SCENARIOS = ("complex", "complex_front", "C1", "C2", "C3", "C4", "C5", "sweep", "overhead", "dome", "random")
 
-# ---- Віртуальні серво (VirtualServoDriver) ----
-VSERVO_RATE_HZ = 100.0  # частота моделювання і вимірювань
-VSERVO_DELAY_S = 0.03  # транспортна затримка команди (USB + MCU)
-VSERVO_MAX_SPEED_DEG_S = 250.0  # як у скетчі: 1° кожні 4 мс
-VSERVO_PARK_SPEED_DEG_S = 50.0  # повільний рух (park), як PARK_DELAY_MS = 20
-VSERVO_TAU_S = 0.05  # стала часу інерції першого порядку
-VSERVO_NOISE_DEG = 0.3  # СКВ шуму вимірювання кута
+# ---- Virtual servos (VirtualServoDriver) ----
+VSERVO_RATE_HZ = 100.0  # simulation and measurement rate
+VSERVO_DELAY_S = 0.03  # transport delay of a command (USB + MCU)
+VSERVO_MAX_SPEED_DEG_S = 250.0  # as in the sketch: 1° every 4 ms
+VSERVO_PARK_SPEED_DEG_S = 50.0  # slow motion (park), like PARK_DELAY_MS = 20
+VSERVO_TAU_S = 0.05  # time constant of the first-order inertia
+VSERVO_NOISE_DEG = 0.3  # std of the angle measurement noise
 
 
 def vfov_from_hfov(hfov_deg, width, height):
-    """Вертикальний кут огляду пінхол-камери з тією ж фокусною відстанню."""
+    """Vertical field of view of a pinhole camera with the same focal length."""
     return math.degrees(2 * math.atan(math.tan(math.radians(hfov_deg) / 2) * height / width))
 
 
-# Значення з config.py, щоб повернути їх для реальної камери (GUI може
-# запускати то симуляцію, то реальну камеру в одному процесі).
+# Values from config.py, to restore them for the real camera (the GUI may
+# run the simulation and the real camera alternately in one process).
 _CAMERA_DEFAULTS = {name: getattr(config, name) for name in (
     "FRAME_WIDTH", "FRAME_HEIGHT", "CAMERA_HFOV_DEG", "CAMERA_VFOV_DEG", "DEG_PER_PX_X", "DEG_PER_PX_Y")}
 
 
 def restore_camera_config():
-    """Повертає в tracker.config параметри камери, задані в config.py."""
+    """Restores in tracker.config the camera parameters set in config.py."""
     for name, value in _CAMERA_DEFAULTS.items():
         setattr(config, name, value)
 
 
 def apply_camera_config(width, height, hfov_deg):
-    """Записує роздільність і кут огляду віртуальної камери в tracker.config.
+    """Writes the resolution and field of view of the virtual camera into tracker.config.
 
-    Викликати ДО створення детектора, контролера та інших компонентів:
-    PanTiltController читає DEG_PER_PX_X/Y з config під час кожного кроку,
-    а значення за замовчуванням у конструкторах (frame_size) зчитуються ще
-    при імпорті -- тому frame_size контролеру треба передавати явно.
-    VFOV рахується з пропорції кадру (пінхол), а не задається окремо.
+    Call BEFORE creating the detector, the controller and other components:
+    PanTiltController reads DEG_PER_PX_X/Y from config on every step,
+    while the default values in the constructors (frame_size) are read already
+    at import -- so frame_size must be passed to the controller explicitly.
+    VFOV is computed from the frame aspect ratio (pinhole), not set separately.
     """
     config.FRAME_WIDTH = int(width)
     config.FRAME_HEIGHT = int(height)
@@ -100,14 +100,14 @@ def apply_camera_config(width, height, hfov_deg):
 
 
 def map_servo_to_camera(pan, tilt):
-    """Кути серво (шкала 0–180°) -> (yaw, pitch) камери, градуси."""
+    """Servo angles (0–180° scale) -> camera (yaw, pitch), degrees."""
     yaw = -config.PAN_DIR * (pan - PAN_FORWARD_DEG)
     pitch = -config.TILT_DIR * (tilt - TILT_LEVEL_DEG)
     return yaw, pitch
 
 
 def map_camera_to_servo(yaw, pitch):
-    """Обернене до map_servo_to_camera: (yaw, pitch) -> (pan, tilt)."""
+    """Inverse of map_servo_to_camera: (yaw, pitch) -> (pan, tilt)."""
     pan = PAN_FORWARD_DEG - config.PAN_DIR * yaw
     tilt = TILT_LEVEL_DEG - config.TILT_DIR * pitch
     return pan, tilt
@@ -118,7 +118,7 @@ def pivot_position():
 
 
 def direction_to_yaw_pitch(dx, dy, dz):
-    """Напрям (світові осі) -> (yaw, pitch) у градусах; atan2, без особливостей."""
+    """Direction (world axes) -> (yaw, pitch) in degrees; atan2, no singularities."""
     yaw = math.degrees(math.atan2(-dx, dy))
     pitch = math.degrees(math.atan2(dz, math.hypot(dx, dy)))
     return yaw, pitch
