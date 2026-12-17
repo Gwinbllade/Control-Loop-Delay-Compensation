@@ -64,6 +64,11 @@ VSERVO_PARK_SPEED_DEG_S = 50.0  # slow motion (park), like PARK_DELAY_MS = 20
 VSERVO_TAU_S = 0.05  # time constant of the first-order inertia
 VSERVO_NOISE_DEG = 0.3  # std of the angle measurement noise
 
+# ---- 360-відео (tracker/sim/panorama.py) ----
+# Скільки пам'яті під кадри для повтору «туди-назад» (pingpong): назад відео грає з RAM;
+# що не влізло -- декодується назад блоками з перемотуванням (повільніше).
+VIDEO_CACHE_MB = 2048
+
 
 def vfov_from_hfov(hfov_deg, width, height):
     """Vertical field of view of a pinhole camera with the same focal length."""

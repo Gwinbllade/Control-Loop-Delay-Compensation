@@ -78,6 +78,29 @@ def parse_args(argv=None):
                      help=f"Change of the target speed during motion, 0..{MAX_SPEED_VAR:g}: the speed varies within "
                           "--sim-speed·(1 ± fraction) with accelerations and decelerations (default 0 -- constant pace; "
                           "C1 does not use it)")
+    sim.add_argument("--sim-video", default=None, metavar="ФАЙЛ",
+                     help="360-відео (equirectangular, 2:1) як фон віртуальної камери замість 3D-сцени "
+                          "(docs/VIDEO360.md)")
+    sim.add_argument("--sim-video-target", choices=["drone", "video"], default="drone",
+                     help="Ціль: drone -- віртуальний дрон за --scenario поверх відео (за замовч.); "
+                          "video -- об'єкт у самому відео (детектори людей/облич дозволені)")
+    sim.add_argument("--sim-video-truth", default=None, metavar="CSV",
+                     help="Розмітка цілі у відео для --sim-video-target video: t або frame, lon_deg/lat_deg "
+                          "або u_px/v_px, visible; без неї phi_ref порожній")
+    sim.add_argument("--sim-video-yaw", type=float, default=0.0, metavar="°",
+                     help="Куди дивиться «перед» відео (центр панорами): yaw світу, додатний -- ліворуч; "
+                          "0 -- домашня позиція симуляції")
+    sim.add_argument("--sim-video-pitch", type=float, default=0.0, metavar="°",
+                     help="Підняти «перед» відео (вирівнювання горизонту)")
+    sim.add_argument("--sim-video-roll", type=float, default=0.0, metavar="°",
+                     help="Поворот відео навколо його осі «вперед» (завалений горизонт)")
+    sim.add_argument("--sim-video-start", type=float, default=0.0, metavar="С",
+                     help="З якої секунди відео починати")
+    sim.add_argument("--sim-video-loop", choices=["restart", "pingpong", "off"], default="restart",
+                     help="Що в кінці відео: restart -- знову з початку (за замовч.); pingpong -- туди-назад "
+                          "(кожен другий повтор у зворотному напрямку); off -- лишається останній кадр")
+    sim.add_argument("--sim-video-max-width", type=int, default=None, metavar="PX",
+                     help="Зменшити панораму до цієї ширини (8K -- швидше і менше пам'яті)")
 
     comp = parser.add_argument_group("pipeline components (registries tracker/registry.py)")
     comp.add_argument("--detector", choices=DETECTORS.names(), default="red_blob",
@@ -138,6 +161,10 @@ def parse_args(argv=None):
         parser.error(f"--sim-speed-var must be within 0..{MAX_SPEED_VAR:g}")
     if args.source == "sim" and args.scenario is None:
         args.scenario = sim_settings.DEFAULT_SCENARIO
+    if args.sim_video and args.source != "sim":
+        parser.error("--sim-video працює лише з --source sim")
+    if (args.sim_video_target == "video" or args.sim_video_truth) and not args.sim_video:
+        parser.error("--sim-video-target video і --sim-video-truth потребують --sim-video")
     return args
 
 
@@ -148,7 +175,12 @@ def main(argv=None):
     sim_params = SimParams(width=args.sim_res[0], height=args.sim_res[1], hfov_deg=args.sim_hfov,
                            distance_m=args.sim_distance, speed_m_s=args.sim_speed,
                            height_m=args.sim_height, target_size_m=args.target_size,
-                           latency_s=args.sim_latency, speed_var=args.sim_speed_var)
+                           latency_s=args.sim_latency, speed_var=args.sim_speed_var,
+                           video_path=args.sim_video,
+                           video_target=args.sim_video_target, video_truth=args.sim_video_truth,
+                           video_yaw_deg=args.sim_video_yaw, video_pitch_deg=args.sim_video_pitch,
+                           video_roll_deg=args.sim_video_roll, video_start_s=args.sim_video_start,
+                           video_loop=args.sim_video_loop, video_max_width=args.sim_video_max_width)
     opts = PipelineOptions(source=args.source, driver="serial", port=args.port,
                            camera_index=args.camera, calibrate=args.calibrate,
                            scenario=args.scenario or sim_settings.DEFAULT_SCENARIO, sim_params=sim_params,

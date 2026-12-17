@@ -198,6 +198,32 @@ def _warn_unreachable(scenario, params, log):
             "Частину шляху камера не досягне (ціль нижче горизонту — збільште висоту траєкторії).")
 
 
+def _log_video(camera, params, log):
+    """Повідомлення про 360-відео: розмір, частота, режим цілі, чіткість кадру."""
+    v = camera.video
+    w, h = v.src_size
+    dur = f"{v.duration_s:.1f} с" if v.duration_s else "тривалість невідома"
+    target = "об'єкт у відео" if params.video_is_target else "віртуальний дрон"
+    log(f"360-відео: {w}×{h}, {v.fps:.0f} кадр/с, {dur}; ціль -- {target}"
+        + (f", розмітка {camera.truth.path}" if camera.truth is not None else "")
+        + (" (без розмітки -- метрики похибки не рахуються)" if params.video_is_target
+           and camera.truth is None else "") + ".")
+    if v.crop is not None:
+        log(f"360-відео: чорні смуги обрізано -- панорама {w}×{h} з кадру {v.file_size[0]}×{v.file_size[1]}.")
+    if v.loop == "pingpong":
+        need = v.cache_need_mb()
+        if need > v.cache_mb:
+            log(f"Увага: для повтору «туди-назад» потрібно ~{need / 1024:.1f} ГБ пам'яті під кадри, а кеш "
+                f"{v.cache_mb / 1024:.1f} ГБ -- частина зворотного ходу декодуватиметься з перемотуванням "
+                "і йтиме ривками. Зменште «Ширину панорами» (--sim-video-max-width) або вкоротіть відео.")
+    pano_w = min(w, params.video_max_width) if params.video_max_width else w
+    need = params.width / params.hfov_deg  # px/° кадру трекера
+    have = pano_w / 360.0  # px/° панорами
+    if have < 0.8 * need:
+        log(f"Увага: панорама дає {have:.1f} px/°, а кадр {params.width} px з HFOV {params.hfov_deg:.0f}° "
+            f"потребує {need:.1f} px/° -- картинка буде розмитою (потрібна ширина ≥ {need * 360:.0f} px).")
+
+
 def build_pipeline(opts: PipelineOptions, log=print, driver=None):
     """Creates the components and returns a TrackingPipeline (with fields camera, driver, controller).
 
@@ -234,7 +260,8 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         home = sim_settings.SIM_HOME
     if sim:
         sim_settings.apply_camera_config(params.width, params.height, params.hfov_deg)
-        _warn_unreachable(opts.scenario, params, log)
+        if not params.video_is_target:  # ціль з 360-відео рухається не за сценарієм
+            _warn_unreachable(opts.scenario, params, log)
     else:
         sim_settings.restore_camera_config()  # after a previous simulation run (GUI)
 
@@ -268,10 +295,13 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         if sim:
             from .sim import SimCamera
             camera = SimCamera(driver, opts.scenario, params, home=home)
+            if camera.video is not None:
+                _log_video(camera, params, log)
 
         # Pipeline components -- from the registries by name (a new detector, selector
         # or predictor -- a new file in the corresponding package, see tracker/registry.py).
-        if sim and not DETECTORS.meta(opts.detector).get("sim_ok", True):
+        # A target from 360 video is a real object: people/face detectors make sense there.
+        if sim and not params.video_is_target and not DETECTORS.meta(opts.detector).get("sim_ok", True):
             log(f"Увага: детектор {DETECTORS.meta(opts.detector)['title']} призначений для реальної "
                 "камери; у симуляції цілі для нього немає.")
         detector = DETECTORS.create(opts.detector, **opts.detector_params)

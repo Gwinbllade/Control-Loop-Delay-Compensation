@@ -35,6 +35,9 @@ TRUTH_FIELDS = [
     # Servo angles the frame was rendered with = the true optical axis (differs from the potentiometer reading
     # only with SimParams.render_scale / render_backlash_deg); the "view" error is computed from them.
     "cam_pan", "cam_tilt",
+    # Time of the shown 360-video frame from its start, s (SimParams.video_path, docs/VIDEO360.md);
+    # empty -- the software-rendered scene.
+    "video_t",
 ]
 
 # events.csv
