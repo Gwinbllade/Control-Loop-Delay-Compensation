@@ -20,10 +20,13 @@ def git_info():
     """Commit hash and whether there are uncommitted changes (code version for config.json)."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+    # Без консолі (GUI через pythonw) кожен виклик git у Windows відкривав би окреме консольне вікно.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
     def run(*args):
         try:
             return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
-                                  timeout=5).stdout.strip()
+                                  timeout=5, creationflags=flags).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return ""
     commit = run("rev-parse", "HEAD")

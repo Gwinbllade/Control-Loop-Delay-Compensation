@@ -1,6 +1,5 @@
 """Pan-tilt controller: target position in the frame -> servo angles."""
 
-import time
 from typing import Optional
 
 from .. import clock, config
@@ -79,8 +78,14 @@ class PanTiltController:
 
     def __init__(self, driver: ServoDriver,
                  frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
-                 home=(config.HOME_PAN, config.HOME_TILT), search=None):
+                 home=(config.HOME_PAN, config.HOME_TILT), search=None, ki=0.0, feedback=True,
+                 ki_limit=60.0):
+        """ki -- integral gain, 1/s² (0 -- the proportional controller as before); ki_limit -- the integral term
+        contributes at most this much speed, °/s (anti-windup); feedback=False -- ignore the potentiometers
+        (the typical cheap tracker: error = offset in the frame, gain TRACK_GAIN)."""
         self._driver = driver
+        self.ki, self.ki_limit = float(ki), float(ki_limit)
+        self._integral = [0.0, 0.0]
         self._center_x = frame_size[0] / 2
         self._center_y = frame_size[1] / 2
         self._home = home
@@ -88,7 +93,8 @@ class PanTiltController:
         self.measured = None  # measured (pan, tilt) at the moment of the last frame or None
         self._pan_offset = _OffsetEstimator()
         self._tilt_offset = _OffsetEstimator()
-        self._feedback_ok = True  # False -- the feedback was found faulty
+        self._feedback_ok = bool(feedback)  # False -- the feedback is off or was found faulty
+        self._use_feedback = bool(feedback)
         self._fault_since = None
         self._last_time = None
         # For logging: when the command was computed and what the driver returned (sent, t_sent, cmd_id).
@@ -109,6 +115,7 @@ class PanTiltController:
         if wait:
             self._wait_settled()
         self._last_time = None
+        self._integral = [0.0, 0.0]
         self.searching = False
         self._lost_since = None
         self._seen = False
@@ -122,9 +129,9 @@ class PanTiltController:
         start = clock.now()
         while self._measured_now(clock.now()) is None:
             if clock.now() - start > config.FEEDBACK_TIMEOUT_S:
-                time.sleep(config.HOME_SETTLE_S)
+                clock.sleep(config.HOME_SETTLE_S)
                 return
-            time.sleep(0.02)
+            clock.sleep(0.02)
         deadline = clock.now() + config.HOME_TIMEOUT_S
         while clock.now() < deadline:
             measured = self._measured_now(clock.now())
@@ -132,7 +139,7 @@ class PanTiltController:
                     and abs(measured[0] - self.pan) <= config.HOME_TOLERANCE_DEG
                     and abs(measured[1] - self.tilt) <= config.HOME_TOLERANCE_DEG):
                 return
-            time.sleep(0.02)
+            clock.sleep(0.02)
         print("The servos did not reach the home position within HOME_TIMEOUT_S.")
 
     def _measured_now(self, t):
@@ -172,6 +179,7 @@ class PanTiltController:
         self.measured = None
 
         if target is None:
+            self._integral = [0.0, 0.0]
             self._search_step(now, dt)
         else:
             self._target_seen(target, now)
@@ -206,6 +214,9 @@ class PanTiltController:
             # Target in the dead zone -- the axis stands still, even if the servo has not arrived yet
             # (only the feedforward moves it, if present).
             ff_pan, ff_tilt = feedforward(target)
+            if self.ki:
+                ff_pan += self._integrate(0, pan_err if err_x else 0.0, dt)
+                ff_tilt += self._integrate(1, tilt_err if err_y else 0.0, dt)
             if err_x or ff_pan:
                 pan_fb = gain * pan_err if err_x else 0.0
                 pan_speed = clamp(pan_fb + ff_pan, -config.MAX_SPEED_DEG_S, config.MAX_SPEED_DEG_S)
@@ -226,6 +237,12 @@ class PanTiltController:
                 self.event_listener(type_, details)
             except Exception as exc:  # noqa: BLE001 -- the log is not more important than control
                 print(f"Controller listener error: {exc}")
+
+    def _integrate(self, axis, err, dt):
+        """Integral term of the PI controller, °/s, with the windup limit."""
+        lim = self.ki_limit / self.ki
+        self._integral[axis] = clamp(self._integral[axis] + err * dt, -lim, lim)
+        return self.ki * self._integral[axis]
 
     def _target_seen(self, target, now):
         """The target is present: end the search and remember where it was moving (the next search starts from there)."""

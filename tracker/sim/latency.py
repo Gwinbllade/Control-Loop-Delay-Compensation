@@ -23,8 +23,8 @@ import math
 import numpy as np
 
 PROFILES = ("const", "drift", "steps", "real")
-PROFILE_NAMES = {"const": "constant", "drift": "slow drift", "steps": "jumps",
-                 "real": "like a real camera"}
+PROFILE_NAMES = {"const": "стала", "drift": "повільний дрейф", "steps": "стрибки",
+                 "real": "як у реальної камери"}
 DRIFT_PERIODS_S = (17.0, 41.0)  # drift periods, s (incommensurate -- the motion does not repeat)
 DRIFT_WEIGHTS = (0.6, 0.4)
 STEP_HOLD_S = (8.0, 15.0)  # how long the level holds between jumps, s

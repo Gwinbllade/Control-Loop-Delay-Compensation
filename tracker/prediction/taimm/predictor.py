@@ -45,10 +45,10 @@ ALIGN_MODES = ("online", "fixed", "none")
 
 @PREDICTORS.register(
     "taimm", mode="pred_ang", filter="taimm",
-    title="TA-IMM-FF: time-aligned IMM + feedforward",
-    tip="Prediction in absolute angles φ = θ + (α, β): the measurement is tied to the moment of capture, "
-        "the camera and actuator delays are estimated online, the horizon is adaptive, IMM (CV + Singer) for "
-        "maneuvers, feedforward by the target velocity into the controller, coasting through gaps.")
+    title="TA-IMM-FF: часоузгоджений IMM + прямий зв'язок",
+    tip="Прогноз в абсолютних кутах φ = θ + (α, β): вимірювання прив'язано до моменту зйомки, "
+        "затримки камери і приводу оцінюються онлайн, горизонт адаптивний, IMM (CV + Зінгер) для "
+        "маневрів, прямий зв'язок за швидкістю цілі в регулятор, ведення наосліп через пропуски.")
 class TaimmPredictor(Predictor):
     """TA-IMM-FF predictor (default parameters -- the TAIMM_* group in config.py).
 

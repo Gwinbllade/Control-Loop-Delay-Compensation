@@ -48,6 +48,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   2.18° проти 2.22 / 2.24° за відфільтрованим кутом); виграш на C1, невідомій затримці і на змінній (`steps`/`real`)
   проти α-β (проти Калмана 0.3–0.4° — менше за розкид між сесіями); старт гірший. Таблиці — `docs/RESULTS.md`, звіт — `runs/final_20261204/tables/analysis.txt`. Різниці менші за
   ~0.5° між сесіями не вважати доведеними (`RESULTS.md`, 3.9).
+- Реалізовано (04.12.2026, рішення користувача, за критичним аналізом чернетки МКР — `docs/EXPERIMENT_PLAN.md`):
+  **двійник справжніх серво** (`tracker/sim/servo_twin.py`, `tools/fit_twin.py` → `runs/twin/twin_model.npz`;
+  віртуальний час `clock.VirtualClock`, усе очікування через `clock.sleep`) і **кампанія у випадковому порядку**
+  (`tools/run_campaign.py`, плани `tools/plans/`; на серво перевірено лише з підміненим драйвером). Перевірка проти
+  HIL на відкладених умовах (`tools/validate_twin.py`): 49 з 57 комірок у межах 0.3° / 10 %, порядок методів 71/76,
+  **критерій не пройдено**; TA-IMM-FF на C1 двійник показує хибно (6.9° проти 4.5°). Двійник — лише для відсіву
+  варіантів з ефектом ≥ 0.5°; числа для роботи — лише з HIL, не змішувати.
+- Підготовлено (04.12.2026, рішення користувача — одна кампанія, що закриває зауваження рецензента): **підсумкова
+  кампанія** `tools/plans/final_campaign.json` (452 прогони ≈ 6.9 год на серво; блоки R, A, U, S, D; продовження — та сама команда), план і
+  гіпотези зафіксовано до запуску — `docs/FINAL_CAMPAIGN.md`; аналіз — `tools/analyze_campaign.py`. Основний режим —
+  реалістична камера: **8 кадр/с, затримка 130–240 мс (`real`, seed 202), регулятор вважає 160 мс**. Основна метрика
+  `e_view_mean` — за кутами, з якими відрендерено кадр (`truth.csv: cam_pan/cam_tilt`), не за потенціометром. Нове в
+  коді: `PanTiltController(ki=, feedback=)` (ПІ і «без потенціометрів», `PipelineOptions.controller_params`),
+  `SimParams.latency_seed / render_scale / render_backlash_deg` (розбіжність потенціометра й оптичної осі), у
+  `run_campaign.py` — методи на умову, параметри регулятора, `e_view_*`; поріг розриву кадрів — не менше
+  періоду кадру + 70 мс. Методи для 8 кадр/с налаштовано на двійнику (`runs/campaigns/tune_8fps_twin`): ПІ ki = 24,
+  Калман у кадрі h = 150, α-β h = 200 α = 0.6, Калман у кутах q = 200 h = 200 зі спільними запобіжниками,
+  TA-IMM-FF r = 0.1.
+- Проведено (05.12.2026, дві сесії — 4–5.12 і 5.12, 12:25–16:02) **підсумкову кампанію** `runs/campaigns/final_campaign_hil` (452 прогони, 451 справний): висновки — `docs/FINAL_CAMPAIGN.md`, розділ 8; перевірки після кампанії (глітчі > 10 %, сесії) — `tools/campaign_sensitivity.py`. Кутові методи (Калман у кутах 5.78°, TA-IMM-FF 5.97°) краще за реактивний / ПІ / Калман у кадрі; TA-IMM-FF проти Калмана у кутах — не встановлено (+0.19°); TA-IMM-FF виграє за неточно відомої чи змінної затримки, але **відмовляє при апріорній 50 мс і справжній 240 мс** (τ̂ не рухається, 38°); без IMM — гірше на 4.5°.
 
 Коментарі, документація і повідомлення в коді — українською. Дотримуйтеся цього.
 
@@ -79,6 +98,11 @@ python analyze.py summary runs/test_<час>   # перерахувати summar
 python tools/run_series.py --port COM3 --scenario complex_front --speeds 2 6 --repeats 5 --duration 60 --accel-var 50 --group runs/<група>   # серія без GUI, предиктор за предиктором
 python tools/run_series.py --port COM3 --predictors taimm --predictor-param sigma_tau=0.05 sigma_m=150 coast_clamp=0 --tag old --group runs/<група>   # варіант параметрів предиктора
 python tools/replay_taimm.py runs/<серія> --param align_interval=False reinit_max_sd=none cam_memory=8   # TA-IMM-FF офлайн, стара версія проти нової
+python tools/fit_twin.py                  # двійник приводу з записаних прогонів -> runs/twin/twin_model.npz
+python tools/run_campaign.py tools/plans/ablation_taimm.json --twin runs/twin/twin_model.npz --jobs 6   # кампанія на двійнику (--port COM3 -- на серво)
+python tools/validate_twin.py             # двійник проти HIL на умовах, не використаних у підгонці
+python tools/run_campaign.py tools/plans/final_campaign.json --port COM3   # підсумкова кампанія на серво (≈ 8 год; повторний запуск продовжує)
+python tools/analyze_campaign.py runs/campaigns/final_campaign_hil       # звіт за docs/FINAL_CAMPAIGN.md
 python tools/get_models.py [--list] [імена] [--onnx]   # ваги детекторів у models/
 python tools/bench_detectors.py           # швидкість детекторів на фото
 ```
@@ -107,6 +131,12 @@ viewer/     window.py                MainWindow: дерево, вкладки, �
             style.py                 тема Qt, кольори графіків DARK/LIGHT
 tools/      get_models.py            завантаження ваг детекторів у models/, експорт ONNX
             resync_servo_time.py     офлайн-перерахунок t_mcu_pc / t_cmd_mcu у прогонах з поганою синхронізацією годинника
+            fit_twin.py              підгонка двійника приводу за servo.csv / frames.csv / cmds.csv (блоки A, E, F)
+            run_campaign.py          кампанія «умови × методи × повтори» у випадковому порядку (двійник або серво), results.csv
+            validate_twin.py         порівняння двійника з HIL (блоки B, C, D, G, J), критерій з docs/EXPERIMENT_PLAN.md, 1.3
+            plans/                   плани кампаній (JSON): final_campaign.json, tune_realistic_twin.json, ablation_taimm.json
+            analyze_campaign.py      попередньо зареєстрований аналіз кампанії -> report/report.md
+            campaign_sensitivity.py  перевірки після кампанії: глітчі потенціометрів > 10 %, дві сесії -> report/sensitivity.txt
             run_series.py            серія тесту без GUI (цикл SeriesWorker), предиктор за предиктором; повтори, розгін
             replay_taimm.py          офлайн-переграш TA-IMM-FF на записаному прогоні (ті самі входи; порівняння версій без серво)
             bench_detectors.py       заміри детекторів на фото
@@ -140,7 +170,7 @@ docs/SYSTEM_MODEL.md                 модель системи для діаг
 docs/img/                            рисунки до документації
 tracker/
   __init__.py                        лише docstring з описом конвеєра
-  clock.py                           now = time.perf_counter -- єдиний годинник ПК
+  clock.py                           now = time.perf_counter -- єдиний годинник ПК; sleep, VirtualClock/install (симульований час двійника)
   lighting.py                        frame_luma(), LightMonitor -- яскравість кадру і різкі зміни світла (FrameContext.luma/light_t)
   registry.py                        Registry: реєстри компонентів, discover(), parse_params()
   geometry.py                        піксель <-> кут серво, pan_scale, absolute_angles / absolute_to_pixel
@@ -184,6 +214,7 @@ tracker/
               trajectory.py          траєкторії complex, complex_front, C1–C5, …, SpeedProfile, make_trajectory(), reference_angles()
               latency.py             LatencyProfile -- динамічна затримка камери (const/drift/steps/real)
               virtual_driver.py      VirtualServoDriver — модель серво з потенціометрами
+              servo_twin.py          TwinServoDriver -- двійник справжніх серво з записів (кроки скетча, модель вала, залишок), у віртуальному часі
               sim_camera.py          SimCamera, SimParams — віртуальна камера замість USB
               overview.py            OrbitCamera, OverviewRenderer — оглядова сцена для GUI
 pan_tilt_control/pan_tilt_control.ino        робочий скетч Arduino (C++)

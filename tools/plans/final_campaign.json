@@ -1,0 +1,475 @@
+{
+ "comment": "Final campaign (docs/FINAL_CAMPAIGN.md). Realistic-camera methods tuned on the twin at 8 fps: tools/plans/tune_realistic_twin.json -> runs/campaigns/tune_8fps_twin.",
+ "seed": 2026,
+ "repeats": 3,
+ "defaults": {
+  "scenario": "complex_front",
+  "speed": 4,
+  "distance": 12,
+  "height": 3,
+  "fps": 8,
+  "latency_ms": 160,
+  "latency_profile": "real",
+  "assumed_delay_ms": 160,
+  "latency_seed": 202,
+  "duration_s": 30
+ },
+ "conditions": [
+  {
+   "id": "R_cf3",
+   "block": "R",
+   "speed": 3,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_cf5",
+   "block": "R",
+   "speed": 5,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed",
+    "abl_no_imm",
+    "abl_no_ff",
+    "abl_ff_always",
+    "abl_fixed_horizon",
+    "abl_fixed_lag",
+    "abl_no_interval",
+    "abl_no_coast_clamp"
+   ]
+  },
+  {
+   "id": "R_d9",
+   "block": "R",
+   "distance": 9,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_d15",
+   "block": "R",
+   "distance": 15,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_var50",
+   "block": "R",
+   "speed_var": 50,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_sphere",
+   "block": "R",
+   "scenario": "complex",
+   "speed": 3,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_c2",
+   "block": "R",
+   "scenario": "C2",
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_c3",
+   "block": "R",
+   "scenario": "C3",
+   "speed": 5,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed",
+    "abl_no_imm",
+    "abl_no_ff",
+    "abl_ff_always",
+    "abl_fixed_horizon",
+    "abl_fixed_lag",
+    "abl_no_interval",
+    "abl_no_coast_clamp"
+   ]
+  },
+  {
+   "id": "R_c4",
+   "block": "R",
+   "scenario": "C4",
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_c5",
+   "block": "R",
+   "scenario": "C5",
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "R_c1",
+   "block": "R",
+   "scenario": "C1",
+   "duration_s": 60,
+   "methods": [
+    "ema",
+    "ema_nofb",
+    "ema_pi",
+    "img_kalman",
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed",
+    "abl_no_imm",
+    "abl_no_ff",
+    "abl_ff_always",
+    "abl_fixed_horizon",
+    "abl_fixed_lag",
+    "abl_no_interval",
+    "abl_no_coast_clamp"
+   ]
+  },
+  {
+   "id": "U_t130_exact",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 130,
+   "latency_profile": "const",
+   "assumed_delay_ms": 130,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "U_t130_once",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 130,
+   "latency_profile": "const",
+   "assumed_delay_ms": 160,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "U_t130_none",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 130,
+   "latency_profile": "const",
+   "assumed_delay_ms": 50,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "U_t240_exact",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 240,
+   "latency_profile": "const",
+   "assumed_delay_ms": 240,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "U_t240_once",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 240,
+   "latency_profile": "const",
+   "assumed_delay_ms": 160,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed",
+    "abl_no_imm",
+    "abl_no_ff",
+    "abl_ff_always",
+    "abl_fixed_horizon",
+    "abl_fixed_lag",
+    "abl_no_interval",
+    "abl_no_coast_clamp"
+   ]
+  },
+  {
+   "id": "U_t240_none",
+   "block": "U",
+   "distance": 10,
+   "latency_ms": 240,
+   "latency_profile": "const",
+   "assumed_delay_ms": 50,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "U_var_none",
+   "block": "U",
+   "distance": 10,
+   "assumed_delay_ms": 50,
+   "duration_s": 60,
+   "methods": [
+    "ab",
+    "kalman",
+    "taimm",
+    "taimm_fixed"
+   ]
+  },
+  {
+   "id": "S_scale_p3",
+   "block": "S",
+   "speed": 5,
+   "render_scale": 0.03,
+   "methods": [
+    "ema",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "S_scale_m3",
+   "block": "S",
+   "speed": 5,
+   "render_scale": -0.03,
+   "methods": [
+    "ema",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "S_backlash1",
+   "block": "S",
+   "speed": 5,
+   "render_backlash_deg": 1.0,
+   "methods": [
+    "ema",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  },
+  {
+   "id": "D_long",
+   "block": "D",
+   "speed_var": 50,
+   "distance": 10,
+   "duration_s": 600,
+   "repeats": 2,
+   "methods": [
+    "ema",
+    "ab",
+    "kalman",
+    "taimm"
+   ]
+  }
+ ],
+ "methods": [
+  {
+   "id": "ema",
+   "predictor": "ema"
+  },
+  {
+   "id": "ema_nofb",
+   "predictor": "ema",
+   "controller": {
+    "feedback": false
+   }
+  },
+  {
+   "id": "ema_pi",
+   "predictor": "ema",
+   "controller": {
+    "ki": 24
+   }
+  },
+  {
+   "id": "img_kalman",
+   "predictor": "pred_img_kalman",
+   "horizon_ms": 150
+  },
+  {
+   "id": "ab",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 200,
+   "params": {
+    "alpha": 0.6
+   }
+  },
+  {
+   "id": "kalman",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 200,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 200
+   }
+  },
+  {
+   "id": "taimm",
+   "predictor": "taimm",
+   "params": {
+    "r": 0.1
+   }
+  },
+  {
+   "id": "taimm_fixed",
+   "predictor": "taimm",
+   "params": {
+    "align": "fixed",
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_no_imm",
+   "predictor": "taimm",
+   "params": {
+    "imm": false,
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_no_ff",
+   "predictor": "taimm",
+   "params": {
+    "ff": false,
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_ff_always",
+   "predictor": "taimm",
+   "params": {
+    "ff_hi": "none",
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_fixed_horizon",
+   "predictor": "taimm",
+   "params": {
+    "horizon": 0.25,
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_fixed_lag",
+   "predictor": "taimm",
+   "params": {
+    "lag": "fixed",
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_no_interval",
+   "predictor": "taimm",
+   "params": {
+    "align_interval": false,
+    "r": 0.1
+   }
+  },
+  {
+   "id": "abl_no_coast_clamp",
+   "predictor": "taimm",
+   "params": {
+    "coast_clamp": false,
+    "r": 0.1
+   }
+  }
+ ]
+}

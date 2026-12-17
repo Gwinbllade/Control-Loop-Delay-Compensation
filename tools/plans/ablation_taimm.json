@@ -1,0 +1,21 @@
+{
+  "seed": 1,
+  "repeats": 5,
+  "defaults": {"scenario": "complex_front", "speed": 4, "duration_s": 30, "horizon_ms": 250},
+  "conditions": [
+    {"id": "base"},
+    {"id": "c1", "scenario": "C1", "duration_s": 60},
+    {"id": "unknown200", "latency_ms": 200},
+    {"id": "dynamic", "latency_ms": 185, "assumed_delay_ms": 185, "latency_profile": "real", "duration_s": 60}
+  ],
+  "methods": [
+    {"id": "full", "predictor": "taimm"},
+    {"id": "no_imm", "predictor": "taimm", "params": {"imm": false}},
+    {"id": "no_ff", "predictor": "taimm", "params": {"ff": false}},
+    {"id": "ff_always", "predictor": "taimm", "params": {"ff_hi": "none"}},
+    {"id": "fixed_horizon", "predictor": "taimm", "params": {"horizon": 0.25}},
+    {"id": "fixed_delay", "predictor": "taimm", "params": {"align": "fixed"}},
+    {"id": "no_interval", "predictor": "taimm", "params": {"align_interval": false}},
+    {"id": "no_coast_clamp", "predictor": "taimm", "params": {"coast_clamp": false}}
+  ]
+}

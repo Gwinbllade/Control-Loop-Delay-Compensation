@@ -306,10 +306,10 @@ def register_mode(mode, base, title, tip):
         cls = type(_class_name(base, flt), (base,), {"FILTER": flt, "__doc__": doc,
                                                      "__module__": base.__module__})
         PREDICTORS.add(name, cls, mode=mode, filter=flt, title=f"{title}: {fmeta['title']}",
-                       tip=f"{tip} Filter: {fmeta['tip']}")
+                       tip=f"{tip} Фільтр: {fmeta['tip']}")
 
 
-register_mode("pred_img", PredImgPredictor, "Prediction in the frame",
-              "Naive prediction in frame pixels: the camera motion is perceived as target motion.")
-register_mode("pred_ang", PredAngPredictor, "Prediction in angles",
-              "Prediction in absolute target angles φ = θ + (α, β), independent of the camera rotation.")
+register_mode("pred_img", PredImgPredictor, "Прогноз у кадрі",
+              "Наївний прогноз у пікселях кадру: рух камери сприймається як рух цілі.")
+register_mode("pred_ang", PredAngPredictor, "Прогноз у кутах",
+              "Прогноз в абсолютних кутах цілі φ = θ + (α, β), незалежно від повороту камери.")

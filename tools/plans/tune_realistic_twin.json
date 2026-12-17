@@ -1,0 +1,220 @@
+{
+ "comment": "Pre-campaign tuning on the servo twin, realistic camera: 8 fps (thesis 3.5.3), 130-240 ms around 160, controller assumes 160. Tuning conditions are not used in the final campaign. Rule: the variant with the lowest mean e_view_mean over both conditions; within 0.1 deg -- the simpler/default one.",
+ "seed": 9,
+ "repeats": 2,
+ "defaults": {
+  "fps": 8,
+  "latency_ms": 160,
+  "latency_profile": "real",
+  "assumed_delay_ms": 160,
+  "latency_seed": 101
+ },
+ "conditions": [
+  {
+   "id": "tune_cf4",
+   "block": "T",
+   "scenario": "complex_front",
+   "speed": 4
+  },
+  {
+   "id": "tune_c3",
+   "block": "T",
+   "scenario": "C3",
+   "speed": 4
+  }
+ ],
+ "methods": [
+  {
+   "id": "ema",
+   "predictor": "ema"
+  },
+  {
+   "id": "ema_nofb",
+   "predictor": "ema",
+   "controller": {
+    "feedback": false
+   }
+  },
+  {
+   "id": "ema_pi8",
+   "predictor": "ema",
+   "controller": {
+    "ki": 8
+   }
+  },
+  {
+   "id": "ema_pi16",
+   "predictor": "ema",
+   "controller": {
+    "ki": 16
+   }
+  },
+  {
+   "id": "ema_pi24",
+   "predictor": "ema",
+   "controller": {
+    "ki": 24
+   }
+  },
+  {
+   "id": "img_kalman_h150",
+   "predictor": "pred_img_kalman",
+   "horizon_ms": 150
+  },
+  {
+   "id": "img_kalman_h250",
+   "predictor": "pred_img_kalman",
+   "horizon_ms": 250
+  },
+  {
+   "id": "ab_h150",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 150
+  },
+  {
+   "id": "ab_h200",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 200
+  },
+  {
+   "id": "ab_h250",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 250
+  },
+  {
+   "id": "ab_h200_a06",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 200,
+   "params": {
+    "alpha": 0.6
+   }
+  },
+  {
+   "id": "ab_h200_safe",
+   "predictor": "pred_ang_ab",
+   "horizon_ms": 200,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8
+   }
+  },
+  {
+   "id": "kalman_q100_h150_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 150,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 100
+   }
+  },
+  {
+   "id": "kalman_q100_h200_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 200,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 100
+   }
+  },
+  {
+   "id": "kalman_q200_h150_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 150,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 200
+   }
+  },
+  {
+   "id": "kalman_q200_h200_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 200,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 200
+   }
+  },
+  {
+   "id": "kalman_q500_h150_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 150,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 500
+   }
+  },
+  {
+   "id": "kalman_q500_h200_safe",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 200,
+   "params": {
+    "max_shift_deg": 9,
+    "max_coast_s": 0.5,
+    "gate_deg": 8,
+    "q": 500
+   }
+  },
+  {
+   "id": "kalman_h250",
+   "predictor": "pred_ang_kalman",
+   "horizon_ms": 250
+  },
+  {
+   "id": "taimm",
+   "predictor": "taimm"
+  },
+  {
+   "id": "taimm_sm300",
+   "predictor": "taimm",
+   "params": {
+    "sigma_m": 300
+   }
+  },
+  {
+   "id": "taimm_qcv100",
+   "predictor": "taimm",
+   "params": {
+    "q_cv": 100
+   }
+  },
+  {
+   "id": "taimm_r01",
+   "predictor": "taimm",
+   "params": {
+    "r": 0.1
+   }
+  },
+  {
+   "id": "taimm_minf10",
+   "predictor": "taimm",
+   "params": {
+    "cam_min_frames": 10
+   }
+  },
+  {
+   "id": "taimm_lead02",
+   "predictor": "taimm",
+   "params": {
+    "lead_fov": 0.2
+   }
+  },
+  {
+   "id": "taimm_lead04",
+   "predictor": "taimm",
+   "params": {
+    "lead_fov": 0.4
+   }
+  }
+ ]
+}

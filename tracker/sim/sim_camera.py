@@ -8,12 +8,11 @@ the last sent command, and before the first command -- the home position.
 """
 
 import threading
-import time
 from collections import deque
 from dataclasses import dataclass, replace
 import numpy as np
 
-from .. import clock
+from .. import clock, config
 from . import settings
 from .render import Mesh, PinholeCamera, Renderer
 from .scene import Scene, drone_mesh
@@ -42,6 +41,12 @@ class SimParams:
     latency_profile: str = "const"
     latency_min_s: float = settings.DYN_LATENCY_MIN_S
     latency_max_s: float = settings.DYN_LATENCY_MAX_S
+    latency_seed: int = 23  # schedule of the dynamic latency (LatencyProfile); 23 -- the series of 03–04.12.2026
+    # Mismatch "potentiometer reading -> true optical axis" (reviewer remark A2): the frame is rendered not with the
+    # measured angle θ but with ref + (θ − ref)·(1 + render_scale) (ref -- forward / horizon) and with a backlash
+    # of render_backlash_deg (the axis lags θ by up to half of it). 0, 0 -- as before: the axis equals θ.
+    render_scale: float = 0.0
+    render_backlash_deg: float = 0.0
 
     def with_(self, **kw):
         return replace(self, **kw)
@@ -89,7 +94,8 @@ class SimCamera:
             self.latency = LatencyProfile("const", p.latency_s)
         else:
             lo, hi = min(p.latency_min_s, p.latency_s), max(p.latency_max_s, p.latency_s)
-            self.latency = LatencyProfile(p.latency_profile, p.latency_s, lo, hi)
+            self.latency = LatencyProfile(p.latency_profile, p.latency_s, lo, hi, seed=p.latency_seed)
+        self._play = None  # backlash state of the optical axis, (pan, tilt)
         self._t_cap0 = None
         self._interval = 1.0 / p.fps
         self._next_due = None
@@ -105,7 +111,7 @@ class SimCamera:
     def read(self):
         now = clock.now()
         if self._next_due is not None and now < self._next_due:
-            time.sleep(self._next_due - now)
+            clock.sleep(self._next_due - now)
         t_cap = clock.now()
         if self._next_due is None or t_cap - self._next_due > self._interval:
             self._next_due = t_cap  # fell behind by more than a frame -- do not catch up
@@ -118,7 +124,7 @@ class SimCamera:
             self._t0 = t_display  # the scenario starts from the first frame
         t_scen = max(0.0, t_display - self._t0)
         sample = self.trajectory.sample(t_scen, self.frame_index)
-        pan, tilt = self._servo_angles(t_display)
+        pan, tilt = self._optical_axis(*self._servo_angles(t_display))
         yaw, pitch = settings.map_servo_to_camera(pan, tilt)
         self.camera.set_pose(settings.pivot_position(), yaw, pitch)
 
@@ -171,6 +177,24 @@ class SimCamera:
             state = dict(self._state)
             state["trail"] = np.array([p[1:] for p in self._trail], float).reshape(-1, 3)
         return state
+
+    def _optical_axis(self, pan, tilt):
+        """Measured servo angles -> the angles the camera really looks at (render_scale, render_backlash_deg)."""
+        p = self.params
+        if p.render_scale:
+            pan = config.PAN_FORWARD_DEG + (pan - config.PAN_FORWARD_DEG) * (1.0 + p.render_scale)
+            tilt = config.TILT_LEVEL_DEG + (tilt - config.TILT_LEVEL_DEG) * (1.0 + p.render_scale)
+        if p.render_backlash_deg:
+            half = p.render_backlash_deg / 2.0
+            if self._play is None:
+                self._play = [pan, tilt]
+            for i, v in enumerate((pan, tilt)):
+                if v - self._play[i] > half:
+                    self._play[i] = v - half
+                elif self._play[i] - v > half:
+                    self._play[i] = v + half
+            pan, tilt = self._play
+        return pan, tilt
 
     def _servo_angles(self, t):
         drv = self._driver

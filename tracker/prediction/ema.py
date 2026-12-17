@@ -5,9 +5,9 @@ from .base import PREDICTORS, Predictor
 from .measure import HoldStage, TargetMeasure
 
 
-@PREDICTORS.register("ema", mode="reactive", filter="ema", title="No prediction (EMA)",
-                     tip="Reactive mode: only exponential smoothing of the box center, no prediction. "
-                         "For a person/face -- the same aim point and holding as in the prediction modes.")
+@PREDICTORS.register("ema", mode="reactive", filter="ema", title="Без прогнозу (EMA)",
+                     tip="Реактивний режим: лише експоненційне згладжування центру рамки, без прогнозу. "
+                         "Для людини/обличчя — та сама точка наведення й утримання, що й у режимах прогнозу.")
 class EmaPredictor(Predictor):
     """No prediction: only smooths the target position (EMA).
 

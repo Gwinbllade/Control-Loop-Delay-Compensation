@@ -105,6 +105,10 @@ def run_validity(run):
         reasons.append(f"frames {loss:.0%}")
     gap = max_frame_gap(run.frames)
     gap_max = run.cfg("FRAME_GAP_MAX_S")
+    fps = sim.get("fps") if isinstance(sim, dict) else None
+    if gap_max is not None and fps:
+        # At 10 fps one period is already 100 ms: a gap is a frame period + 70 ms (at 30 fps it stays 120 ms).
+        gap_max = max(gap_max, 1.0 / float(fps) + 0.07)
     if gap is not None and gap_max is not None and gap > gap_max:
         reasons.append(f"gap {gap * 1000:.0f} ms")
     ev = run.events

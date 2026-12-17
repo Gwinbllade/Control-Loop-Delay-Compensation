@@ -177,6 +177,8 @@ class PipelineOptions:
     camera_delay_s: Optional[float] = None
     # "Radar" search for a lost target (tracker/control/search.py); None -- config.SEARCH_ENABLED.
     search: Optional[bool] = None
+    # PanTiltController parameters: ki (PI controller), feedback (False -- without potentiometers).
+    controller_params: dict = field(default_factory=dict)
 
 
 def _warn_unreachable(scenario, params, log):
@@ -191,9 +193,9 @@ def _warn_unreachable(scenario, params, log):
     p_lo, p_hi, t_lo, t_hi = reachable_range(traj)
     if (p_lo < config.PAN_MIN or p_hi > config.PAN_MAX
             or t_lo < config.TILT_MIN or t_hi > config.TILT_MAX):
-        log(f"Warning: trajectory {scenario} needs pan {p_lo:.0f}..{p_hi:.0f}°, tilt {t_lo:.0f}..{t_hi:.0f}°, "
-            f"while the servo limits are pan {config.PAN_MIN}..{config.PAN_MAX}°, tilt {config.TILT_MIN}..{config.TILT_MAX}°. "
-            "The camera will not reach part of the path (target below the horizon -- increase the trajectory height).")
+        log(f"Увага: траєкторії {scenario} потрібні pan {p_lo:.0f}..{p_hi:.0f}°, tilt {t_lo:.0f}..{t_hi:.0f}°, "
+            f"а межі серво — pan {config.PAN_MIN}..{config.PAN_MAX}°, tilt {config.TILT_MIN}..{config.TILT_MAX}°. "
+            "Частину шляху камера не досягне (ціль нижче горизонту — збільште висоту траєкторії).")
 
 
 def build_pipeline(opts: PipelineOptions, log=print, driver=None):
@@ -225,8 +227,8 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
     else:
         config.CAMERA_DELAY_S = _SIM_CAMERA_DELAY_S if sim else config.REAL_CAMERA_DELAY_S
     if not sim:
-        log(f"Camera latency: {config.CAMERA_DELAY_S * 1000:.0f} ms (check against runs: "
-            "python analyze.py camdelay runs/<run>).")
+        log(f"Затримка камери: {config.CAMERA_DELAY_S * 1000:.0f} мс (перевірте за тестами: "
+            "python analyze.py camdelay runs/<тест>).")
     home = (config.HOME_PAN, config.HOME_TILT)
     if sim or opts.driver == "virtual":
         home = sim_settings.SIM_HOME
@@ -259,10 +261,10 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
             if not sim:
                 if driver.home is not None:
                     home = driver.home
-                    log(f"Home position from the Arduino sketch: pan {home[0]}°, tilt {home[1]}°.")
+                    log(f"Домашня позиція зі скетча Arduino: pan {home[0]}°, tilt {home[1]}°.")
                 else:
-                    log(f"The sketch did not report the home position (HOME= in READY) -- taking it from config.py: "
-                        f"pan {home[0]}°, tilt {home[1]}°. Upload a fresh pan_tilt_control.ino.")
+                    log(f"Скетч не повідомив домашню позицію (HOME= у READY) — беру з config.py: "
+                        f"pan {home[0]}°, tilt {home[1]}°. Залийте свіжий pan_tilt_control.ino.")
         if sim:
             from .sim import SimCamera
             camera = SimCamera(driver, opts.scenario, params, home=home)
@@ -270,19 +272,19 @@ def build_pipeline(opts: PipelineOptions, log=print, driver=None):
         # Pipeline components -- from the registries by name (a new detector, selector
         # or predictor -- a new file in the corresponding package, see tracker/registry.py).
         if sim and not DETECTORS.meta(opts.detector).get("sim_ok", True):
-            log(f"Warning: detector {DETECTORS.meta(opts.detector)['title']} is meant for a real "
-                "camera; there is no target for it in the simulation.")
+            log(f"Увага: детектор {DETECTORS.meta(opts.detector)['title']} призначений для реальної "
+                "камери; у симуляції цілі для нього немає.")
         detector = DETECTORS.create(opts.detector, **opts.detector_params)
         selector = SELECTORS.create(opts.selector, **opts.selector_params)
         predictor = PREDICTORS.create(opts.predictor, **opts.predictor_params)
         controller = PanTiltController(driver, frame_size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
-                                       home=home, search=opts.search)
+                                       home=home, search=opts.search, **opts.controller_params)
 
         if opts.calibrate and own_driver and hasattr(driver, "calibrate"):
             driver.calibrate()
         if own_driver and not getattr(driver, "calibrated", False):
-            log("The potentiometers are not calibrated -- working without feedback. "
-                "Run with --calibrate.")
+            log("Потенціометри не відкалібровано — робота без зворотного зв'язку. "
+                "Запустіть з --calibrate.")
     except BaseException:
         if driver is not None and own_driver:
             driver.close()

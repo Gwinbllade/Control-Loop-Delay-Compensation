@@ -22,21 +22,21 @@ from .validity import run_validity
 # Summary columns: run_metrics key -> (label, format, "higher is better"). The results window
 # shows only columns with data (e.g. ω_max -- only C1, overshoot -- only with target stops).
 SUMMARY_METRICS = [
-    ("e_mean_abs", "Error, °", "{:.2f}", False),
+    ("e_mean_abs", "Похибка, °", "{:.2f}", False),
     ("e_p95", "p95, °", "{:.2f}", False),
-    ("fov_ratio", "Target in frame", "{:.0%}", True),
-    ("center_ratio", "In center", "{:.0%}", True),
-    ("n_losses", "Losses", "{:.1f}", False),
-    ("detect_ratio", "Detection", "{:.0%}", True),
-    ("e_rms", "RMS error, °", "{:.2f}", False),
-    ("pred_err_rms", "Prediction error, °", "{:.2f}", False),
-    ("omega_max", "ω_max, °/s", "{:.0f}", True),
-    ("omega_max_lf", "ω_max (≤5 % without target), °/s", "{:.0f}", True),
-    ("lost_frac_fast", "Without target at 80–90 °/s", "{:.0%}", False),
-    ("overshoot_deg", "Overshoot, °", "{:.2f}", False),
-    ("settle_s", "Settling ±1°, s", "{:.2f}", False),
-    ("t_reacq_mean", "Loss duration, s", "{:.2f}", False),
-    ("t_reappear_detect_mean", "Detection after reappearance, s", "{:.2f}", False),
+    ("fov_ratio", "Ціль у кадрі", "{:.0%}", True),
+    ("center_ratio", "У центрі", "{:.0%}", True),
+    ("n_losses", "Втрати", "{:.1f}", False),
+    ("detect_ratio", "Детекція", "{:.0%}", True),
+    ("e_rms", "СКП, °", "{:.2f}", False),
+    ("pred_err_rms", "Похибка прогнозу, °", "{:.2f}", False),
+    ("omega_max", "ω_max, °/с", "{:.0f}", True),
+    ("omega_max_lf", "ω_max (≤5 % без цілі), °/с", "{:.0f}", True),
+    ("lost_frac_fast", "Без цілі на 80–90 °/с", "{:.0%}", False),
+    ("overshoot_deg", "Перерегулювання, °", "{:.2f}", False),
+    ("settle_s", "Встановлення ±1°, с", "{:.2f}", False),
+    ("t_reacq_mean", "Тривалість втрати, с", "{:.2f}", False),
+    ("t_reappear_detect_mean", "Детекція після появи, с", "{:.2f}", False),
 ]
 # Run validity: not quality metrics, but a flag whether to include the run in the comparison.
 VALIDITY_COLUMNS = ["valid", "invalid_reason", "stall_s", "frame_loss_ratio", "max_frame_gap_s", "cpu_load"]
@@ -139,7 +139,7 @@ def wait_servo_ready(driver, home, timeout=None, stop=None):
         if m is not None and not getattr(driver, "stalled", False) and \
                 max(abs(m[0] - home[0]), abs(m[1] - home[1])) <= config.HOME_TOLERANCE_DEG:
             return True
-        time.sleep(0.1)
+        clock.sleep(0.1)
     return False
 
 

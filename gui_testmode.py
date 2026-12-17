@@ -46,10 +46,10 @@ from tracker.sim.trajectory import MAX_SPEED_VAR
 # Summary columns: run_metrics key -> (label, format, "higher is better") -- analysis/series.py.
 METRICS = SUMMARY_METRICS
 # Plan parameters by which one can group: row key -> label
-FACTORS = [("block", "Block"), ("predictor", "Predictor"), ("scenario", "Scenario"), ("speed", "Speed, m/s"),
-           ("speed_var", "Speed change ±, %"), ("distance", "Distance, m"), ("height", "Height, m"),
-           ("horizon_ms", "Horizon, ms"), ("latency_ms", "Camera delay, ms"),
-           ("latency_profile", "Delay profile"), ("assumed_delay_ms", "Controller assumes, ms")]
+FACTORS = [("block", "Блок"), ("predictor", "Предиктор"), ("scenario", "Сценарій"), ("speed", "Швидкість, м/с"),
+           ("speed_var", "Зміна швидкості ±, %"), ("distance", "Відстань, м"), ("height", "Висота, м"),
+           ("horizon_ms", "Горизонт, мс"), ("latency_ms", "Затримка камери, мс"),
+           ("latency_profile", "Профіль затримки"), ("assumed_delay_ms", "Регулятор вважає, мс")]
 # The controller and the predictors assume the camera delay equals CAMERA_DELAY_S of the simulation (config.py), whatever
 # the true delay of the virtual camera is -- this checks robustness to its wrong estimate.
 ASSUMED_DELAY_MS = int(round(settings.DEFAULT_LATENCY_S * 1000))
@@ -187,21 +187,21 @@ def _block(key, title, goal, **kw):
 def preset_blocks():
     """Blocks A–I of the full predictor evaluation (docs/FRONT_EXPERIMENTS.md, section 7)."""
     return [
-        _block("A", "A. Main: speed", "main comparison with statistics (6 repeats -- paired Wilcoxon "
-               "may give p < 0.05)", speeds=[2.0, 4.0, 6.0], repeats=6),
-        _block("B", "B. Whole sphere", "zenith and the camera \"upside down\" behind", scenarios=["complex"],
+        _block("A", "A. Основне: швидкість", "основне порівняння зі статистикою (6 повторів — парний Вілкоксон "
+               "може дати p < 0.05)", speeds=[2.0, 4.0, 6.0], repeats=6),
+        _block("B", "B. Уся сфера", "зеніт і камера «догори ногами» позаду", scenarios=["complex"],
                speeds=[2.0, 6.0]),
-        _block("C", "C. Maneuvers", "C2 smooth motion, C3 abrupt turns, C4 stops (overshoot), "
-               "C5 target disappearance", scenarios=["C2", "C3", "C4", "C5"]),
-        _block("D", "D. Limit ω (C1)", "ω_max -- up to which angular speed the target is not lost",
+        _block("C", "C. Маневри", "C2 плавний рух, C3 різкі повороти, C4 зупинки (перерегулювання), "
+               "C5 зникнення цілі", scenarios=["C2", "C3", "C4", "C5"]),
+        _block("D", "D. Граничне ω (C1)", "ω_max — до якої кутової швидкості ціль не губиться",
                scenarios=["C1"], duration_s=60.0),
-        _block("E", "E. Acceleration and braking", "speed maneuver", speed_vars=[0, 50, 90]),
-        _block("F", "F. Distance", "angular speed and target size", distances=[8.0, 12.0, 16.0]),
-        _block("G", "G. Delay estimate error", "true camera delay larger than the one the controller knows",
+        _block("E", "E. Розгін і гальмування", "маневр швидкістю", speed_vars=[0, 50, 90]),
+        _block("F", "F. Відстань", "кутова швидкість і розмір цілі", distances=[8.0, 12.0, 16.0]),
+        _block("G", "G. Похибка оцінки затримки", "справжня затримка камери більша, ніж знає регулятор",
                latencies_ms=[ASSUMED_DELAY_MS, 100, 200]),
-        _block("H", "H. Prediction horizon", "optimal horizon of each method", predictors=list(PREDICTIVE),
+        _block("H", "H. Горизонт прогнозу", "оптимальний горизонт кожного методу", predictors=list(PREDICTIVE),
                horizons_ms=[0, 125, 250, 375]),
-        _block("I", "I. Long-term stability", "drift and error accumulation over 10 min", speed_vars=[50],
+        _block("I", "I. Довготривала стабільність", "дрейф і накопичення похибки за 10 хв", speed_vars=[50],
                duration_s=600.0, repeats=1),
     ]
 
@@ -221,9 +221,9 @@ def dynamic_delay_block():
     const -- control: the delay is constant and known exactly. 60 s -- so that several delay changes occur
     and the initial transient passes; 6 repeats -- paired Wilcoxon.
     """
-    return _block("J", "J. Dynamic camera delay",
-                  "frame delay varies within 130–240 ms (drift, jumps, as in a real camera); "
-                  "the controller assumes it constant", predictors=list(ANGLE_PREDICTORS),
+    return _block("J", "J. Динамічна затримка камери",
+                  "затримка кадру змінюється в межах 130–240 мс (дрейф, стрибки, як у реальної камери); "
+                  "регулятор вважає її сталою", predictors=list(ANGLE_PREDICTORS),
                   latencies_ms=[DYN_CENTER_MS], latency_profiles=list(PROFILES), assumed_delay_ms=DYN_CENTER_MS,
                   duration_s=60.0, repeats=6)
 
@@ -233,14 +233,14 @@ def presets():
     blocks = preset_blocks()
     core = [b for b in blocks if b.key in ("A", "C", "D")]
     return [
-        ("Full predictor evaluation (blocks A–I)", PresetPlan("Full predictor evaluation", blocks)),
-        ("Core: A + C + D", PresetPlan("Core predictor evaluation", core)),
-        ("Dynamic camera delay (angle methods, block J)",
-         PresetPlan("Dynamic camera delay", [dynamic_delay_block()])),
-        ("Smoke: rig check (8 predictors × 15 s)",
+        ("Повна оцінка предикторів (блоки A–I)", PresetPlan("Повна оцінка предикторів", blocks)),
+        ("Ядро: A + C + D", PresetPlan("Ядро оцінки предикторів", core)),
+        ("Динамічна затримка камери (кутові методи, блок J)",
+         PresetPlan("Динамічна затримка камери", [dynamic_delay_block()])),
+        ("Smoke: перевірка установки (8 предикторів × 15 с)",
          TestPlan(scenarios=["complex_front"], predictors=list(ALL_PREDICTORS), speeds=[4.0], distances=[12.0],
                   duration_s=15.0, repeats=1)),
-    ] + [(f"Block {b.title}", b.plan) for b in blocks]
+    ] + [(f"Блок {b.title}", b.plan) for b in blocks]
 
 
 def is_reactive(predictor):
@@ -270,7 +270,7 @@ def load_plan(series_dir):
     """
     path = os.path.join(series_dir, "plan.json")
     if not os.path.isfile(path):
-        raise ValueError("the folder has no plan.json -- this is not a test series")
+        raise ValueError("у папці немає plan.json — це не серія тестів")
     with open(path, encoding="utf-8") as fh:
         d = json.load(fh)
     plan_keys = {f for f in TestPlan.__dataclass_fields__}
@@ -280,10 +280,10 @@ def load_plan(series_dir):
                                                     TestPlan(**{k: v for k, v in b["plan"].items() if k in plan_keys}))
                                           for b in d["blocks"]])
         if "tool" in d or not set(d) <= plan_keys:
-            raise ValueError("plan.json is not from the test window (e.g. tools/run_series.py) -- resume is not supported")
+            raise ValueError("plan.json не з вікна тесту (напр. tools/run_series.py) — продовження не підтримується")
         return TestPlan(**d)
     except (KeyError, TypeError) as exc:
-        raise ValueError(f"could not read plan.json: {exc}")
+        raise ValueError(f"не вдалося прочитати plan.json: {exc}")
 
 
 def planned_runs(plan):
@@ -346,12 +346,12 @@ def _parse_list(text, cast, lo, hi):
     """'0, 2, 4' -> [0, 2, 4]; ValueError with an explanation if something is wrong."""
     items = [t for t in text.replace(";", ",").split(",") if t.strip()]
     if not items:
-        raise ValueError("empty list")
+        raise ValueError("порожній список")
     out = []
     for t in items:
         v = cast(t.strip().replace(" ", ""))
         if not lo <= v <= hi:
-            raise ValueError(f"{v} is out of the range {lo}…{hi}")
+            raise ValueError(f"{v} поза діапазоном {lo}…{hi}")
         if v not in out:
             out.append(v)
     return out
@@ -366,29 +366,30 @@ class TestDialog(QDialog):
         preset = plan if isinstance(plan, PresetPlan) else None
         if preset is not None:
             plan = TestPlan()
-        self.setWindowTitle("Test mode: a series of runs on synthetic scenes")
+        self.setWindowTitle("Режим тесту: серія тестів на штучних сценах")
         self.setModal(True)
         self.setMinimumWidth(820)  # lists of scenarios and predictors -- without clipping the names
         self._names = scenario_names
         self._port = port_text
         v = QVBoxLayout(self)
-        intro = QLabel("Each combination of the selected values -- a separate run in a virtual scene with "
-                       "real servos. Runs are recorded in runs/test_<time>/, after the series -- a summary "
-                       "of metrics grouped by any parameter.")
+        intro = QLabel("Кожна комбінація обраних значень — окремий тест у віртуальній сцені зі "
+                       "справжніми серво. Тести записуються в runs/test_<час>/, після серії — зведення "
+                       "метрик з групуванням за будь-яким параметром.")
         intro.setWordWrap(True)
         v.addWidget(intro)
 
         # Presets: the default -- "Full predictor evaluation" (blocks A–I one after another in one series)
         row = QHBoxLayout()
-        self.bt_preset = QPushButton("Preset ▾")
-        self.bt_preset.setToolTip("Ready-made plans. The default -- \"Full predictor evaluation\": blocks A–I one after another in one "
-                                  "series (each changes one factor).\nA separate block or the smoke check fill "
-                                  "the fields that can be changed. Description -- docs/FRONT_EXPERIMENTS.md, section 7.")
+        self.bt_preset = QPushButton("Пресет ▾")
+        self.bt_preset.setToolTip("Готові плани. За замовчуванням — «Повна оцінка предикторів»: блоки A–I один за "
+                                  "одним в одній серії (кожен змінює один фактор).\nОкремий блок або smoke-"
+                                  "перевірка заповнюють поля, які можна змінити. Опис — "
+                                  "docs/FRONT_EXPERIMENTS.md, розділ 7.")
         menu = QMenu(self.bt_preset)
         for k, (title, pl) in enumerate(presets()):
             mins = pl.estimate_s() / 60
-            act = menu.addAction(f"{title} · {len(pl.runs())} runs · ≈ "
-                                 + (f"{mins / 60:.1f} h" if mins >= 90 else f"{mins:.0f} min"))
+            act = menu.addAction(f"{title} · {len(pl.runs())} тестів · ≈ "
+                                 + (f"{mins / 60:.1f} год" if mins >= 90 else f"{mins:.0f} хв"))
             if k == 0:
                 f = act.font()
                 f.setBold(True)
@@ -401,19 +402,19 @@ class TestDialog(QDialog):
         self.lb_preset = QLabel()
         self.lb_preset.setWordWrap(True)
         row.addWidget(self.lb_preset, 1)
-        self.bt_manual = QPushButton("Edit manually")
-        self.bt_manual.setToolTip("Leave the blocks preset and set the plan with the fields below "
-                                  "(the fields are filled with the base block A).")
+        self.bt_manual = QPushButton("Редагувати вручну")
+        self.bt_manual.setToolTip("Вийти з пресета блоків і задати план полями нижче "
+                                  "(поля заповнюються базовим блоком A).")
         self.bt_manual.clicked.connect(lambda: self.apply_preset(None))
         row.addWidget(self.bt_manual)
         # Resume an interrupted series (Stop, failure, power loss) from where it stopped -- in the same folder.
-        self.bt_resume = QPushButton("⟲ Resume series ▾")
+        self.bt_resume = QPushButton("⟲ Продовжити серію ▾")
         self.bt_resume.setToolTip(
-            "Resume an interrupted series from where it stopped (in the same folder runs/test_<time>/).\n"
-            "Completed runs are taken from the series journal (progress.jsonl) or summary.csv and are not repeated; "
-            "an incomplete run\nis set aside as <name>__aborted<k> and run again. The plan -- from the series plan.json "
-            "the resolution and field of view -- from its runs;\nthe port, radar search -- from the main panel. "
-            "At the start -- servo calibration. At the end summary.csv -- for the whole series.")
+            "Продовжити перервану серію з місця зупинки (у тій самій папці runs/test_<час>/).\n"
+            "Виконані тести беруться з журналу серії (progress.jsonl) або summary.csv і не повторюються; "
+            "недописаний тест\nвідкладається як <назва>__aborted<k> і виконується знову. План — з plan.json "
+            "серії, роздільність і кут огляду — з її тестів;\nпорт і пошук радаром — з головної панелі. "
+            "На старті — калібрування серво. Наприкінці summary.csv — за всю серію.")
         self._resume_menu = QMenu(self.bt_resume)
         self._resume_menu.aboutToShow.connect(self._fill_resume_menu)
         self.bt_resume.setMenu(self._resume_menu)
@@ -426,7 +427,7 @@ class TestDialog(QDialog):
         v.addLayout(grid)
 
         # Scenarios
-        g = QGroupBox("Scenarios (target trajectories)")
+        g = QGroupBox("Сценарії (траєкторії цілі)")
         gl = QVBoxLayout(g)
         self.ls_scen = self._check_list([(k, scenario_names.get(k, k)) for k in settings.SCENARIOS],
                                         plan.scenarios)
@@ -435,7 +436,7 @@ class TestDialog(QDialog):
         self._groups.append(g)
 
         # Predictors
-        g = QGroupBox("Predictors (delay compensation methods)")
+        g = QGroupBox("Предиктори (методи компенсації затримки)")
         gl = QVBoxLayout(g)
         names = [n for n in PREDICTORS.names() if n not in hidden_predictors]
         self.ls_pred = self._check_list([(n, PREDICTORS.meta(n)["title"]) for n in names],
@@ -445,79 +446,79 @@ class TestDialog(QDialog):
         f = QFormLayout()
         self.ed_horizon = QLineEdit(", ".join(str(x) for x in plan.horizons_ms))
         self.ed_horizon.setToolTip(
-            "Prediction horizons, ms separated by commas (0–1000), e.g. \"0, 125, 250, 375\" -- a search for the optimal horizon.\n"
-            "A reactive predictor (without prediction) has no horizon and runs once; TA-IMM-FF "
-            "leads by its own adaptive horizon, and this one affects only the prediction error.")
-        f.addRow("Horizons, ms", self.ed_horizon)
+            "Горизонти прогнозу, мс через кому (0–1000), напр. «0, 125, 250, 375» — пошук оптимального горизонту.\n"
+            "Реактивний предиктор (без прогнозу) горизонту не має і виконується один раз; TA-IMM-FF "
+            "випереджає на власний адаптивний горизонт, а цей впливає лише на похибку прогнозу.")
+        f.addRow("Горизонти, мс", self.ed_horizon)
         gl.addLayout(f)
         grid.addWidget(g, 0, 1)
         self._groups.append(g)
 
         # Trajectory
-        g = QGroupBox("Target motion and trajectory")
+        g = QGroupBox("Рух цілі і траєкторія")
         f = QFormLayout(g)
         self.ed_speed = QLineEdit(", ".join(f"{x:g}" for x in plan.speeds))
-        self.ed_speed.setToolTip("Mean linear target speed, m/s, separated by commas (0.2–30). C1 does not use it.")
-        f.addRow("Speed, m/s", self.ed_speed)
+        self.ed_speed.setToolTip("Середня лінійна швидкість цілі, м/с, через кому (0.2–30). C1 не використовує.")
+        f.addRow("Швидкість, м/с", self.ed_speed)
         max_var = int(round(MAX_SPEED_VAR * 100))
         self.ed_speed_var = QLineEdit(", ".join(str(x) for x in plan.speed_vars))
         self.ed_speed_var.setToolTip(
-            f"Target speed change during the motion, % separated by commas (0–{max_var}), e.g. \"0, 50, 90\".\n"
-            "Every 1.5–4 s the target smoothly accelerates or brakes to a new speed from the range "
-            "\"speed × (1 ± N %)\"; the path shape is the same, the mean speed ≈ the set one.\n"
-            "The schedule is the same in all runs -- predictors are compared on the same motion. "
-            "0 -- constant pace. C1 does not use it.")
-        f.addRow("Speed change ±, %", self.ed_speed_var)
+            f"Зміна швидкості цілі в процесі руху, % через кому (0–{max_var}), напр. «0, 50, 90».\n"
+            "Кожні 1.5–4 с ціль плавно розганяється або гальмує до нової швидкості з діапазону "
+            "«швидкість × (1 ± N %)»; форма шляху та сама, середня швидкість ≈ заданої.\n"
+            "Розклад однаковий в усіх тестах — предиктори порівнюються на однаковому русі. "
+            "0 — сталий темп. C1 не використовує.")
+        f.addRow("Зміна швидкості ±, %", self.ed_speed_var)
         self.ed_dist = QLineEdit(", ".join(f"{x:g}" for x in plan.distances))
-        self.ed_dist.setToolTip("Mean distance from the rig to the target, m, separated by commas (1–100).")
-        f.addRow("Distance, m", self.ed_dist)
+        self.ed_dist.setToolTip("Середня відстань від установки до цілі, м, через кому (1–100).")
+        f.addRow("Відстань, м", self.ed_dist)
         self.ed_height = QLineEdit(", ".join(f"{x:g}" for x in plan.heights))
-        self.ed_height.setToolTip("Height of the trajectory center above the ground, m, separated by commas (2.5–50; the camera at 1.2 m "
-                                  "and below the horizon does not go down).")
-        f.addRow("Height, m", self.ed_height)
+        self.ed_height.setToolTip("Висота центру траєкторії над землею, м, через кому (2.5–50; камера на висоті "
+                                  "1.2 м і нижче горизонту не опускається).")
+        f.addRow("Висота, м", self.ed_height)
         self.ed_latency = QLineEdit(", ".join(str(x) for x in plan.latencies_ms))
         self.ed_latency.setToolTip(
-            "True delay of the virtual camera, ms separated by commas (0–500): the frame shows the scene as it "
-            f"was that many ms ago.\nThe controller and predictors assume the delay equal to {ASSUMED_DELAY_MS} ms "
-            "(CAMERA_DELAY_S of the simulation), so other values check the robustness of methods to a wrong delay estimate "
-            "delay\n(e.g. \"50, 100, 200\"; TA-IMM-FF estimates the delay itself). The \"Camera latency\" field "
-            "of the main panel has no effect in test mode.")
-        f.addRow("Camera delay, ms", self.ed_latency)
+            "Справжня затримка віртуальної камери, мс через кому (0–500): кадр показує сцену такою, якою вона "
+            f"була стільки мс тому.\nРегулятор і предиктори вважають затримку рівною {ASSUMED_DELAY_MS} мс "
+            "(CAMERA_DELAY_S симуляції), тож інші значення перевіряють стійкість методів до хибної оцінки "
+            "затримки\n(напр. «50, 100, 200»; TA-IMM-FF оцінює затримку сам). Поле «Латентність камери» "
+            "головної панелі в режимі тесту не діє.")
+        f.addRow("Затримка камери, мс", self.ed_latency)
         lo_ms = int(round(settings.DYN_LATENCY_MIN_S * 1000))
         hi_ms = int(round(settings.DYN_LATENCY_MAX_S * 1000))
         self.ed_lprof = QLineEdit(", ".join(plan.latency_profiles))
         self.ed_lprof.setToolTip(
-            "How the camera delay changes during a run, separated by commas (tracker/sim/latency.py):\n"
-            + "\n".join(f"  {k} -- {v}" for k, v in PROFILE_NAMES.items())
-            + f"\nDynamic profiles -- within {lo_ms}–{hi_ms} ms around \"Camera delay\" (the center); the schedule "
-            "is the same in all runs.\nDrift -- sinusoids 17/41 s; jumps -- every 8–15 s by at least 45 % "
-            "of the range; real -- jumps + drift + jitter ±12 ms.")
-        f.addRow("Delay profiles", self.ed_lprof)
+            "Як змінюється затримка камери під час тесту, через кому (tracker/sim/latency.py):\n"
+            + "\n".join(f"  {k} — {v}" for k, v in PROFILE_NAMES.items())
+            + f"\nДинамічні профілі — у межах {lo_ms}–{hi_ms} мс навколо «Затримки камери» (центр); розклад "
+            "однаковий в усіх тестах.\nДрейф — синусоїди 17/41 с; стрибки — кожні 8–15 с щонайменше на 45 % "
+            "діапазону; real — стрибки + дрейф + тремтіння ±12 мс.")
+        f.addRow("Профілі затримки", self.ed_lprof)
         self.ed_assumed = QLineEdit("" if plan.assumed_delay_ms is None else str(plan.assumed_delay_ms))
-        self.ed_assumed.setPlaceholderText(f"{ASSUMED_DELAY_MS} (as in the simulation)")
+        self.ed_assumed.setPlaceholderText(f"{ASSUMED_DELAY_MS} (як у симуляції)")
         self.ed_assumed.setToolTip(
-            "The camera delay the controller and predictors assume (CAMERA_DELAY_S), ms; empty -- "
-            f"{ASSUMED_DELAY_MS} ms of the simulation.\nOn a real camera this is REAL_CAMERA_DELAY_S. TA-IMM-FF takes it as "
-            "the initial estimate and then estimates the delay itself.")
-        f.addRow("Controller assumes delay, ms", self.ed_assumed)
+            "Затримка камери, яку вважають регулятор і предиктори (CAMERA_DELAY_S), мс; порожньо — "
+            f"{ASSUMED_DELAY_MS} мс симуляції.\nНа реальній камері це REAL_CAMERA_DELAY_S. TA-IMM-FF бере її як "
+            "початкову оцінку, а далі оцінює затримку сам.")
+        f.addRow("Регулятор вважає затримку, мс", self.ed_assumed)
         grid.addWidget(g, 1, 0, 1, 2)
         self._groups.append(g)
 
         # Run
-        g = QGroupBox("Run")
+        g = QGroupBox("Тест")
         f = QFormLayout(g)
         self.sp_dur = QSpinBox()
         self.sp_dur.setRange(5, 600)
-        self.sp_dur.setSuffix(" s")
+        self.sp_dur.setSuffix(" с")
         self.sp_dur.setValue(int(plan.duration_s))
-        self.sp_dur.setToolTip(f"Default {DEFAULT_DURATION_S:g} s; the first ~6 s of the run -- the initial "
-                               "transient.")
-        f.addRow("Duration of one run", self.sp_dur)
+        self.sp_dur.setToolTip(f"За замовчуванням {DEFAULT_DURATION_S:g} с; перші ~6 с тесту — стартовий "
+                               "перехідний процес.")
+        f.addRow("Тривалість одного тесту", self.sp_dur)
         self.sp_rep = QSpinBox()
         self.sp_rep.setRange(1, 20)
         self.sp_rep.setValue(plan.repeats)
-        self.sp_rep.setToolTip("How many times to repeat each combination (for statistics, paired comparisons by repeat).")
-        f.addRow("Repeats", self.sp_rep)
+        self.sp_rep.setToolTip("Скільки разів повторити кожну комбінацію (для статистики, парні порівняння за повтором).")
+        f.addRow("Повтори", self.sp_rep)
         grid.addWidget(g, 2, 0, 1, 2)
         self._groups.append(g)
 
@@ -525,8 +526,8 @@ class TestDialog(QDialog):
         self.lb_info.setWordWrap(True)
         v.addWidget(self.lb_info)
         self.buttons = QDialogButtonBox()
-        self.bt_run = self.buttons.addButton("▶  Run series", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
+        self.bt_run = self.buttons.addButton("▶  Запустити серію", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.buttons.addButton("Скасувати", QDialogButtonBox.ButtonRole.RejectRole)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         v.addWidget(self.buttons)
@@ -564,13 +565,13 @@ class TestDialog(QDialog):
             g.setEnabled(pl is None)
         self.bt_manual.setVisible(pl is not None)
         if pl is None:
-            self.lb_preset.setText("The plan is set by the fields below (or choose a preset).")
+            self.lb_preset.setText("План задається полями нижче (або оберіть пресет).")
         else:
-            lines = [f"<b>{escape(pl.name)}</b> -- blocks one after another in one series (the \"Block\" column in the results). "
-                     "The fields below show all values that occur in the blocks; each block changes only one "
-                     "factor relative to the base (A):"]
+            lines = [f"<b>{escape(pl.name)}</b> — блоки один за одним в одній серії (колонка «Блок» у результатах). "
+                     "Поля нижче показують усі значення, що трапляються в блоках; кожен блок змінює лише один "
+                     "фактор відносно базового (A):"]
             for b in pl.blocks:
-                lines.append(escape(f"{b.title}: {len(b.plan.runs())} runs of {b.plan.duration_s:g} s each -- {b.goal}"))
+                lines.append(escape(f"{b.title}: {len(b.plan.runs())} тестів по {b.plan.duration_s:g} с — {b.goal}"))
             self.lb_preset.setText("<br>".join(lines))
         self._update()
 
@@ -615,21 +616,21 @@ class TestDialog(QDialog):
         """TestPlan from the fields or ValueError with an explanation."""
         scen, pred = self._checked(self.ls_scen), self._checked(self.ls_pred)
         if not scen:
-            raise ValueError("choose at least one scenario")
+            raise ValueError("оберіть хоча б один сценарій")
         if not pred:
-            raise ValueError("choose at least one predictor")
+            raise ValueError("оберіть хоча б один предиктор")
         out = {}
-        for key, name, ed, lo, hi in (("speed_vars", "speed change", self.ed_speed_var, 0,
+        for key, name, ed, lo, hi in (("speed_vars", "зміна швидкості", self.ed_speed_var, 0,
                                        int(round(MAX_SPEED_VAR * 100))),
-                                      ("horizons_ms", "horizons", self.ed_horizon, 0, 1000),
-                                      ("latencies_ms", "camera delay", self.ed_latency, 0, 500)):
+                                      ("horizons_ms", "горизонти", self.ed_horizon, 0, 1000),
+                                      ("latencies_ms", "затримка камери", self.ed_latency, 0, 500)):
             try:
                 out[key] = _parse_list(ed.text(), int, lo, hi)
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}")
-        for key, name, ed, lo, hi in (("speeds", "speed", self.ed_speed, 0.2, 30.0),
-                                      ("distances", "distance", self.ed_dist, 1.0, 100.0),
-                                      ("heights", "height", self.ed_height, 2.5, 50.0)):
+        for key, name, ed, lo, hi in (("speeds", "швидкість", self.ed_speed, 0.2, 30.0),
+                                      ("distances", "відстань", self.ed_dist, 1.0, 100.0),
+                                      ("heights", "висота", self.ed_height, 2.5, 50.0)):
             try:
                 out[key] = _parse_list(ed.text(), float, lo, hi)
             except ValueError as exc:
@@ -637,15 +638,15 @@ class TestDialog(QDialog):
         profiles = [t.strip() for t in self.ed_lprof.text().replace(";", ",").split(",") if t.strip()]
         bad = [x for x in profiles if x not in PROFILES]
         if not profiles or bad:
-            raise ValueError(f"delay profiles: {', '.join(bad) or 'empty'} -- allowed {', '.join(PROFILES)}")
+            raise ValueError(f"профілі затримки: {', '.join(bad) or 'порожньо'} — дозволено {', '.join(PROFILES)}")
         out["latency_profiles"] = list(dict.fromkeys(profiles))
         if self.ed_assumed.text().strip():
             try:
                 assumed = int(self.ed_assumed.text().strip())
             except ValueError:
-                raise ValueError("controller-assumed delay: an integer number of ms is required")
+                raise ValueError("затримка, яку вважає регулятор: потрібне ціле число мс")
             if not 0 <= assumed <= 500:
-                raise ValueError("controller-assumed delay: 0…500 ms")
+                raise ValueError("затримка, яку вважає регулятор: 0…500 мс")
             out["assumed_delay_ms"] = assumed
         return TestPlan(scenarios=scen, predictors=pred, duration_s=float(self.sp_dur.value()),
                         repeats=self.sp_rep.value(), **out)
@@ -654,10 +655,10 @@ class TestDialog(QDialog):
         if getattr(self, "_preset", None) is not None:
             pl = self._preset
             n, m = len(pl.runs()), pl.estimate_s() / 60
-            self.lb_info.setText(f"Preset: <b>{n}</b> runs in {len(pl.blocks)} blocks · approximately "
-                                 f"<b>{m / 60:.1f} h</b> · servos: real, port {self._port or '—'}, "
-                                 "at start -- calibration (~10–20 s). "
-                                 "An interrupted series can be resumed with the \"⟲ Resume series\" button.")
+            self.lb_info.setText(f"Пресет: <b>{n}</b> тестів у {len(pl.blocks)} блоках · приблизно "
+                                 f"<b>{m / 60:.1f} год</b> · серво: справжні, порт {self._port or '—'}, "
+                                 "на старті — калібрування (~10–20 с). "
+                                 "Перервану серію можна продовжити кнопкою «⟲ Продовжити серію».")
             self._plan = pl
             self.bt_run.setEnabled(n > 0 and bool(self._port))
             return
@@ -672,14 +673,14 @@ class TestDialog(QDialog):
             return
         n = len(plan.runs())
         m = plan.estimate_s() / 60
-        self.lb_info.setText(f"Runs: <b>{n}</b> ({len(plan.scenarios)} scen. × {len(plan.predictors)} pred. × "
-                             f"{len(plan.speeds)} speeds × {len(plan.speed_vars)} speed changes × "
-                             f"{len(plan.distances)} dist. × {len(plan.heights)} height × "
-                             f"{len(plan.horizons_ms)} horiz. × {len(plan.latencies_ms)} delays × "
-                             f"{len(plan.latency_profiles)} delay prof. × {plan.repeats} reps; "
-                             f"reactive -- without horizon variation) · "
-                             f"approximately <b>{m:.0f} min</b> · servos: real, port {self._port or '—'}, "
-                             "at start -- calibration (~10–20 s)")
+        self.lb_info.setText(f"Тестів: <b>{n}</b> ({len(plan.scenarios)} сцен. × {len(plan.predictors)} пред. × "
+                             f"{len(plan.speeds)} швидк. × {len(plan.speed_vars)} змін швидк. × "
+                             f"{len(plan.distances)} відст. × {len(plan.heights)} вис. × "
+                             f"{len(plan.horizons_ms)} гориз. × {len(plan.latencies_ms)} затримок × "
+                             f"{len(plan.latency_profiles)} проф. затримки × {plan.repeats} повт.; "
+                             f"реактивні — без варіації горизонту) · "
+                             f"приблизно <b>{m:.0f} хв</b> · серво: справжні, порт {self._port or '—'}, "
+                             "на старті — калібрування (~10–20 с)")
         self._plan = plan
         self.bt_run.setEnabled(n > 0 and bool(self._port))
 
@@ -695,16 +696,16 @@ class TestDialog(QDialog):
         m = self._resume_menu
         m.clear()
         for path, plan, n_done, n_all in unfinished_series("runs"):
-            name = plan.name if isinstance(plan, PresetPlan) else "custom plan"
-            act = m.addAction(f"{os.path.basename(path)} · {name} · done {n_done} of {n_all}")
+            name = plan.name if isinstance(plan, PresetPlan) else "власний план"
+            act = m.addAction(f"{os.path.basename(path)} · {name} · виконано {n_done} з {n_all}")
             act.triggered.connect(lambda _=False, p=path: self._resume(p))
         if not m.actions():
-            m.addAction("No unfinished series found in runs/").setEnabled(False)
+            m.addAction("У runs/ незавершених серій не знайдено").setEnabled(False)
         m.addSeparator()
-        m.addAction("Choose a series folder…").triggered.connect(self._resume_pick)
+        m.addAction("Обрати папку серії…").triggered.connect(self._resume_pick)
 
     def _resume_pick(self):
-        path = QFileDialog.getExistingDirectory(self, "Folder of the interrupted series (runs/test_<time>)",
+        path = QFileDialog.getExistingDirectory(self, "Папка перерваної серії (runs/test_<час>)",
                                                 os.path.abspath("runs"))
         if path:
             self._resume(path)
@@ -712,36 +713,36 @@ class TestDialog(QDialog):
     def _resume(self, path):
         """Show what is done and what is left; "Yes" -- close the window with resume_dir()."""
         if not self._port:
-            QMessageBox.warning(self, "Resume series", "Specify the Arduino COM port in the main window.")
+            QMessageBox.warning(self, "Продовжити серію", "Вкажіть COM-порт Arduino в головному вікні.")
             return
         try:
             plan, st = resume_summary(path)
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "Resume series", f"{os.path.basename(path)}: {exc}")
+            QMessageBox.warning(self, "Продовжити серію", f"{os.path.basename(path)}: {exc}")
             return
         done, todo, aside = st["done"], st["todo"], st["aside"]
         n_all = len(done) + len(todo)
         if not todo:
-            QMessageBox.information(self, "Resume series",
-                                    f"Series {os.path.basename(path)} is complete: all {n_all} runs done.\n"
-                                    "Recalculate the summary: python analyze.py summary " + path)
+            QMessageBox.information(self, "Продовжити серію",
+                                    f"Серію {os.path.basename(path)} завершено: виконано всі {n_all} тестів.\n"
+                                    "Перерахувати зведення: python analyze.py summary " + path)
             return
         n_bad = sum(1 for _, r in done if r.get("_invalid_reason"))
         left_s = sum(r["duration_s"] + SETUP_S for _, r, _ in todo) + CALIBRATION_S
-        left = f"{left_s / 3600:.1f} h" if left_s >= 5400 else f"{left_s / 60:.0f} min"
+        left = f"{left_s / 3600:.1f} год" if left_s >= 5400 else f"{left_s / 60:.0f} хв"
         i0, r0, a0 = todo[0]
-        blk = f"block {r0['block']} · " if r0.get("block") else ""
-        lines = [f"Series: {os.path.basename(path)}" + (f" ({plan.name})" if isinstance(plan, PresetPlan) else ""),
-                 f"Done: {len(done)} of {n_all} runs" + (f" (of which spoiled after all repeats: {n_bad})"
+        blk = f"блок {r0['block']} · " if r0.get("block") else ""
+        lines = [f"Серія: {os.path.basename(path)}" + (f" ({plan.name})" if isinstance(plan, PresetPlan) else ""),
+                 f"Виконано: {len(done)} з {n_all} тестів" + (f" (з них зіпсованих після всіх повторів: {n_bad})"
                                                                  if n_bad else ""),
-                 f"Left: {len(todo)} runs, approximately {left}",
-                 f"First: №{i0} -- {blk}{r0['scenario']} · {r0['predictor']}"
-                 + (f" (attempt {a0})" if a0 > 1 else "")]
+                 f"Лишилось: {len(todo)} тестів, приблизно {left}",
+                 f"Перший: №{i0} — {blk}{r0['scenario']} · {r0['predictor']}"
+                 + (f" (спроба {a0})" if a0 > 1 else "")]
         if aside:
-            lines.append("Incomplete runs will be set aside (renamed, not deleted): "
+            lines.append("Недописані тести буде відкладено (перейменовано, не видалено): "
                          + ", ".join(os.path.basename(p) for p, _ in aside))
-        lines.append("\nResume the series with real servos (port " + self._port + ")?")
-        if QMessageBox.question(self, "Resume series", "\n".join(lines)) != QMessageBox.StandardButton.Yes:
+        lines.append("\nПродовжити серію зі справжніми серво (порт " + self._port + ")?")
+        if QMessageBox.question(self, "Продовжити серію", "\n".join(lines)) != QMessageBox.StandardButton.Yes:
             return
         self._resume_dir = path
         self._plan = plan
@@ -766,7 +767,7 @@ def make_series_worker(base_cls):
             self.series_dir = resume_dir or os.path.join(runs_dir, f"test_{stamp}")
             self.done_runs = []
             self.total = len(plan.runs())
-            self.current_text = "Test: preparing"  # plaque of the overview scene
+            self.current_text = "Тест: підготовка"  # plaque of the overview scene
 
         def _run(self):
             from tracker.pipeline import build_pipeline
@@ -781,11 +782,11 @@ def make_series_worker(base_cls):
                     self.done_runs = list(state["done"])
                     todo = state["todo"]
                     base_sim = resume_base_sim(self.series_dir, self.opts.sim_params)
-                    nxt = f", continuing from №{todo[0][0]}" if todo else ""
-                    aside = (f"; incomplete set aside: {', '.join(n for _, n in state['aside'])}"
+                    nxt = f", продовження з №{todo[0][0]}" if todo else ""
+                    aside = (f"; недописані відкладено: {', '.join(n for _, n in state['aside'])}"
                              if state["aside"] else "")
-                    self.status.emit(f"Resuming series {os.path.basename(self.series_dir)}: done "
-                                     f"{len(self.done_runs)} of {self.total}, left {len(todo)}{nxt}{aside}")
+                    self.status.emit(f"Продовження серії {os.path.basename(self.series_dir)}: виконано "
+                                     f"{len(self.done_runs)} з {self.total}, лишилось {len(todo)}{nxt}{aside}")
                 else:
                     os.makedirs(self.series_dir, exist_ok=True)
                     with open(os.path.join(self.series_dir, "plan.json"), "w", encoding="utf-8") as fh:
@@ -809,17 +810,17 @@ def make_series_worker(base_cls):
                                    calibrate=driver is None, detector="red_blob",
                                    detector_params={},
                                    camera_delay_s=None if assumed is None else assumed / 1000.0)
-                    hz = "—" if r["horizon_ms"] is None else f"{r['horizon_ms']} ms"
-                    params = (f"{r['speed']:g} m/s ±{r['speed_var']} % · {r['distance']:g} m · "
-                              f"H {r['height']:g} m · horiz. {hz} · delay {r['latency_ms']} ms"
+                    hz = "—" if r["horizon_ms"] is None else f"{r['horizon_ms']} мс"
+                    params = (f"{r['speed']:g} м/с ±{r['speed_var']} % · {r['distance']:g} м · "
+                              f"H {r['height']:g} м · гориз. {hz} · затримка {r['latency_ms']} мс"
                               + (f" ({PROFILE_NAMES[r['latency_profile']]})"
                                  if r.get("latency_profile", "const") != "const" else "")
-                              + (f", controller assumes {assumed} ms" if assumed is not None else "")
-                              + f" · repeat {r['repeat']}")
-                    blk = f"block {r['block']} · " if r.get("block") else ""
-                    self.current_text = (f"Test {i}/{self.total} · {blk}{r['scenario']} · "
+                              + (f", регулятор вважає {assumed} мс" if assumed is not None else "")
+                              + f" · повтор {r['repeat']}")
+                    blk = f"блок {r['block']} · " if r.get("block") else ""
+                    self.current_text = (f"Тест {i}/{self.total} · {blk}{r['scenario']} · "
                                          f"{PREDICTORS.meta(r['predictor'])['title']} · {params}")
-                    self.status.emit(f"Test {i}/{self.total}: {blk}{r['scenario']} · {r['predictor']} · {params}")
+                    self.status.emit(f"Тест {i}/{self.total}: {blk}{r['scenario']} · {r['predictor']} · {params}")
                     # A spoiled run (servo stall, frame loss, mcu_reset, feedback_fault --
                     # analysis/validity.py) is repeated up to SERIES_MAX_RETRIES times; spoiled attempts
                     # stay on disk with the suffix __invalid<k> and do not go into the summary.
@@ -827,15 +828,15 @@ def make_series_worker(base_cls):
                     for attempt in range(first_attempt, max(first_attempt, config.SERIES_MAX_RETRIES + 1) + 1):
                         first = driver is None
                         if first:
-                            self.current_text = "Test: servo calibration (~10–20 s)"
-                            self.status.emit("Servo calibration: both axes slowly go through their limits (~10–20 s)…")
+                            self.current_text = "Тест: калібрування серво (~10–20 с)"
+                            self.status.emit("Калібрування серво: обидві осі повільно проходять свої межі (~10–20 с)…")
                         self.pipeline = build_pipeline(opts, log=lambda *_: None, driver=driver)
                         driver = self.pipeline.driver
                         if first and not getattr(driver, "calibrated", False):
                             # CAL FAIL disables feedback until the Arduino reboots -- a series without it
                             # is not comparable with the others.
-                            raise RuntimeError("servo calibration failed (CAL FAIL) -- the series was not started. "
-                                               "Check the servo power and the A0/A1 wires.")
+                            raise RuntimeError("калібрування серво не вдалося (CAL FAIL) — серію не запущено. "
+                                               "Перевірте живлення серво і дроти A0/A1.")
                         meta = PREDICTORS.meta(r["predictor"])
                         cfg = run_config(self.pipeline, source="sim", driver=opts.driver,
                                          mode=meta.get("mode", "reactive"), horizon_s=opts.horizon_s,
@@ -863,13 +864,13 @@ def make_series_worker(base_cls):
                             record_progress(self.series_dir, path, self.done_runs[-1][1], i)
                             break
                         retired = retire_invalid(path, attempt)
-                        self.status.emit(f"Test {i}/{self.total}: run spoiled ({verdict['invalid_reason']}) -- "
-                                         f"repeat {attempt}/{config.SERIES_MAX_RETRIES}; attempt -> "
-                                         f"{os.path.basename(retired)}. Servos are parking…")
-                        self.current_text = f"Test {i}/{self.total}: repeat after {verdict['invalid_reason']}"
+                        self.status.emit(f"Тест {i}/{self.total}: зіпсований ({verdict['invalid_reason']}) — "
+                                         f"повтор {attempt}/{config.SERIES_MAX_RETRIES}; спроба -> "
+                                         f"{os.path.basename(retired)}. Серво паркуються…")
+                        self.current_text = f"Тест {i}/{self.total}: повтор після {verdict['invalid_reason']}"
                         if not wait_servo_ready(driver, settings.SIM_HOME, stop=self._stop):
-                            self.status.emit(f"Test {i}/{self.total}: servos did not get home within "
-                                             f"{config.SERIES_RETRY_PAUSE_S:.0f} s -- repeating anyway.")
+                            self.status.emit(f"Тест {i}/{self.total}: серво не доїхали додому за "
+                                             f"{config.SERIES_RETRY_PAUSE_S:.0f} с — повторюю все одно.")
             except Exception as exc:
                 traceback.print_exc()
                 error = f"{type(exc).__name__}: {exc}"
@@ -888,12 +889,12 @@ def make_series_worker(base_cls):
                 self.logger = None
             if self.done_runs:
                 try:
-                    self.status.emit(f"Counting metrics for {len(self.done_runs)} runs…")
+                    self.status.emit(f"Підрахунок метрик для {len(self.done_runs)} тестів…")
                     summarize_series(self.series_dir, sorted(self.done_runs, key=lambda x: os.path.basename(x[0])))
                     self.series_done.emit(self.series_dir)
                 except Exception as exc:
                     traceback.print_exc()
-                    error = error or f"metrics: {type(exc).__name__}: {exc}"
+                    error = error or f"метрики: {type(exc).__name__}: {exc}"
             self.finished.emit(error)
 
     return SeriesWorker
@@ -918,29 +919,29 @@ class ResultsDialog(QDialog):
         # in the "All runs" tab with the reason.
         self.df_ok = valid_only(self.df)
         n_bad = len(self.df) - len(self.df_ok)
-        self.setWindowTitle(f"Test results: {os.path.basename(series_dir)}")
+        self.setWindowTitle(f"Результати тесту: {os.path.basename(series_dir)}")
         self.resize(1100, 560)
         v = QVBoxLayout(self)
         top = QHBoxLayout()
-        bad = f" (spoiled {n_bad} -- excluded from the means)" if n_bad else ""
-        top.addWidget(QLabel(f"Runs: {len(self.df)}{bad} · folder: {series_dir}"))
+        bad = f" (зіпсованих {n_bad} — не враховано в середніх)" if n_bad else ""
+        top.addWidget(QLabel(f"Тестів: {len(self.df)}{bad} · папка: {series_dir}"))
         top.addStretch(1)
-        top.addWidget(QLabel("Group by:"))
+        top.addWidget(QLabel("Групувати за:"))
         self.cb_group = QComboBox()
         for key, title in FACTORS:
             if key in self.df and self.df[key].nunique() > 1:
                 self.cb_group.addItem(title, key)
         if self.cb_group.count() == 0:
-            self.cb_group.addItem("Predictor", "predictor")
+            self.cb_group.addItem("Предиктор", "predictor")
         self.cb_group.currentIndexChanged.connect(self._fill_group)
         top.addWidget(self.cb_group)
-        top.addWidget(QLabel("and by:"))
+        top.addWidget(QLabel("і за:"))
         self.cb_group2 = QComboBox()
         self.cb_group2.addItem("—", None)
         for key, title in FACTORS:
             if key in self.df and self.df[key].nunique() > 1:
                 self.cb_group2.addItem(title, key)
-        self.cb_group2.setToolTip("A second grouping, e.g. \"Predictor\" and \"Horizon, ms\" -- a table for each pair.")
+        self.cb_group2.setToolTip("Друге групування, напр. «Предиктор» і «Горизонт, мс» — таблиця для кожної пари.")
         self.cb_group2.currentIndexChanged.connect(self._fill_group)
         top.addWidget(self.cb_group2)
         v.addLayout(top)
@@ -948,19 +949,19 @@ class ResultsDialog(QDialog):
         tabs = QTabWidget()
         self.tb_group = QTableWidget()
         self.tb_runs = QTableWidget()
-        tabs.addTab(self.tb_group, "Summary by group (mean)")
-        tabs.addTab(self.tb_runs, "All runs")
+        tabs.addTab(self.tb_group, "Зведення за групами (середнє)")
+        tabs.addTab(self.tb_runs, "Усі тести")
         v.addWidget(tabs)
-        hint = QLabel("The best value in each column -- in bold. Full series analysis (hypotheses, charts): "
-                      "python analyze.py all <folder>; viewer: python viewer.py <folder>.")
+        hint = QLabel("Найкраще значення в кожній колонці — жирним. Повний аналіз серії (гіпотези, графіки): "
+                      "python analyze.py all <папка>; переглядач: python viewer.py <папка>.")
         hint.setWordWrap(True)
         v.addWidget(hint)
         bt = QHBoxLayout()
-        b_open = QPushButton("Open folder")
+        b_open = QPushButton("Відкрити папку")
         b_open.clicked.connect(lambda: os.startfile(os.path.abspath(series_dir)) if hasattr(os, "startfile") else None)
-        b_view = QPushButton("Open in viewer")
+        b_view = QPushButton("Відкрити в переглядачі")
         b_view.clicked.connect(self._open_viewer)
-        b_close = QPushButton("Close")
+        b_close = QPushButton("Закрити")
         b_close.clicked.connect(self.accept)
         bt.addWidget(b_open)
         bt.addWidget(b_view)
@@ -1019,7 +1020,7 @@ class ResultsDialog(QDialog):
         g = self.df_ok.groupby(keys if len(keys) > 1 else key, sort=False, dropna=False)
         agg = g[[k for k, *_ in cols]].mean(numeric_only=True)
         counts = g.size()
-        head = [dict(FACTORS).get(k, k) for k in keys] + ["Runs"] + [t for _, t, _, _ in cols]
+        head = [dict(FACTORS).get(k, k) for k in keys] + ["Тестів"] + [t for _, t, _, _ in cols]
         best = {k: self._best(agg[k], hi) for k, _, _, hi in cols}
         rows = []
         for val, r in agg.iterrows():
@@ -1035,8 +1036,8 @@ class ResultsDialog(QDialog):
         cols = self._metric_cols()
         params = [k for k, _ in FACTORS if k in self.df] + ["repeat"]
         has_valid = "valid" in self.df
-        head = (["№"] + [dict(FACTORS).get(k, "Repeat") for k in params] + [t for _, t, _, _ in cols]
-                + (["Valid"] if has_valid else []))
+        head = (["№"] + [dict(FACTORS).get(k, "Повтор") for k in params] + [t for _, t, _, _ in cols]
+                + (["Справний"] if has_valid else []))
         ok_idx = set(self.df_ok.index)
         rows = []
         for i, r in self.df.iterrows():
@@ -1045,7 +1046,7 @@ class ResultsDialog(QDialog):
             if has_valid:
                 reason = r.get("invalid_reason")
                 reason = "" if reason is None or reason != reason else str(reason)
-                row.append(("yes", False) if i in ok_idx else (f"NO: {reason}", True))
+                row.append(("так", False) if i in ok_idx else (f"НІ: {reason}", True))
             rows.append(row)
         self._fill(self.tb_runs, head, rows, {})
 
@@ -1054,7 +1055,7 @@ class ResultsDialog(QDialog):
         try:
             subprocess.Popen([sys.executable, viewer, self.series_dir])
         except OSError as exc:
-            QMessageBox.warning(self, "Viewer", f"Could not start the viewer: {exc}")
+            QMessageBox.warning(self, "Переглядач", f"Не вдалося запустити переглядач: {exc}")
 
 
 __all__ = ["TestPlan", "PlanBlock", "PresetPlan", "presets", "preset_blocks", "TestDialog", "ResultsDialog",

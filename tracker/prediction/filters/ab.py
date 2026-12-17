@@ -30,8 +30,8 @@ def benedict_bordner_beta(alpha):
 
 
 @FILTERS.register("ab", order=1, title="α-β (g-h)",
-                  tip="Position and velocity with constant coefficients α, β "
-                      "(by default β by Benedict–Bordner).")
+                  tip="Положення і швидкість зі сталими коефіцієнтами α, β "
+                      "(за замовчуванням β за Бенедиктом–Борднером).")
 class AlphaBetaFilter(StateFilter):
     """α-β filter with variable step dt, independent over the two axes.
 

@@ -6,9 +6,9 @@ from ..models import Detection
 from .base import DETECTORS, Detector
 
 
-@DETECTORS.register("red_blob", title="Red blob (HSV)",
-                    tip="Red objects by HSV thresholds (RED_HSV_RANGES), no ML. "
-                        "The simulation target is a red drone.", sim_ok=True)
+@DETECTORS.register("red_blob", title="Червона пляма (HSV)",
+                    tip="Червоні об'єкти за порогами HSV (RED_HSV_RANGES), без ML. "
+                        "Ціль у симуляції — червоний дрон.", sim_ok=True)
 class RedBlobDetector(Detector):
     """Detection of red blobs by color in HSV (test without ML).
 

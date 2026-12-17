@@ -32,6 +32,9 @@ TRUTH_FIELDS = [
     "segment", "x_world", "y_world", "z_world",
     "speed_m_s",  # true linear speed of the target, m/s (varies when SimParams.speed_var > 0)
     "latency_s",  # true frame latency, s (varies when SimParams.latency_profile != "const")
+    # Servo angles the frame was rendered with = the true optical axis (differs from the potentiometer reading
+    # only with SimParams.render_scale / render_backlash_deg); the "view" error is computed from them.
+    "cam_pan", "cam_tilt",
 ]
 
 # events.csv

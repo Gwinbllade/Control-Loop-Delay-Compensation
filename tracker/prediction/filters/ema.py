@@ -4,9 +4,9 @@ from ... import config
 from .base import FILTERS, StateFilter
 
 
-@FILTERS.register("ema", order=0, title="EMA (no velocity)",
-                  tip="Exponential smoothing of the position; does not estimate velocity, "
-                      "so the prediction equals the current estimate.")
+@FILTERS.register("ema", order=0, title="EMA (без швидкості)",
+                  tip="Експоненційне згладжування положення; швидкість не оцінює, "
+                      "тож прогноз дорівнює поточній оцінці.")
 class EmaFilter(StateFilter):
     """x_k = x_{k−1} + α·(z_k − x_{k−1}); the prediction for any moment is x_k.
 

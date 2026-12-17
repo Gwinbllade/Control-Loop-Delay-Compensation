@@ -41,9 +41,9 @@ class _AxisKF:
         self.p22 -= k2 * p12
 
 
-@FILTERS.register("kalman", order=2, title="Kalman (CV)",
-                  tip="Kalman filter, constant velocity model with white noise acceleration; "
-                      "q -- acceleration variance, (°/s²)², r -- measurement noise variance, °².")
+@FILTERS.register("kalman", order=2, title="Калман (CV)",
+                  tip="Фільтр Калмана, модель сталої швидкості з білим шумом прискорення; "
+                      "q — дисперсія прискорення, (°/с²)², r — дисперсія шуму вимірювання, °².")
 class KalmanCVFilter(StateFilter):
     """CV Kalman filter with variable dt, independent per axis.
 
